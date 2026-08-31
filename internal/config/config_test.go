@@ -282,3 +282,66 @@ func TestDetectExistingToolDirs(t *testing.T) {
 		t.Error("Expected 'claude' to be detected in " + dir)
 	}
 }
+
+func TestDetectExistingToolDirs_DedupeAndBareSkip(t *testing.T) {
+	dir := t.TempDir()
+	// .agent exists -> both "agent" (DefaultSkillsDir) and "antigravity" (.agent/skills)
+	// share the same SkillsDir; DetectExistingToolDirs must deduplicate to one entry.
+	if err := os.Mkdir(filepath.Join(dir, ".agent"), 0755); err != nil {
+		t.Fatalf("Failed to create .agent dir: %v", err)
+	}
+	// Generic top-level skills/ without slash (ClawdBot) must NOT be auto-detected.
+	if err := os.Mkdir(filepath.Join(dir, "skills"), 0755); err != nil {
+		t.Fatalf("Failed to create skills dir: %v", err)
+	}
+	detected := DetectExistingToolDirs(dir)
+
+	// Bare "skills" (ClawdBot) skip
+	for _, d := range detected {
+		if d.Name == "clawdbot" {
+			t.Errorf("clawdbot (bare 'skills') must be skipped for generic skills/ dir, got %v", detected)
+		}
+	}
+	// Dedupe: same SkillsDir must appear only once
+	seen := map[string]int{}
+	for _, d := range detected {
+		seen[d.SkillsDir]++
+	}
+	for k, v := range seen {
+		if v > 1 {
+			t.Errorf("duplicate SkillsDir %q appeared %d times in %v", k, v, detected)
+		}
+	}
+	// agent and antigravity share .agent/skills -> at most one should be present
+	hasAgent, hasAntigravity := false, false
+	for _, d := range detected {
+		if d.Name == "agent" {
+			hasAgent = true
+		}
+		if d.Name == "antigravity" {
+			hasAntigravity = true
+		}
+	}
+	if hasAgent && hasAntigravity {
+		t.Errorf("agent and antigravity share same dir, should be deduped, got %v", detected)
+	}
+}
+
+func TestDefaultToolTargets_IsPure(t *testing.T) {
+	// Must be deterministic regardless of cwd or filesystem state.
+	targets := DefaultToolTargets()
+	if len(targets) != 1 || targets[0].Name != "agent" || targets[0].SkillsDir != DefaultSkillsDir {
+		t.Fatalf("DefaultToolTargets must be pure and return single agent entry, got %v", targets)
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".claude"), 0755); err != nil {
+		t.Fatalf("Failed to create .claude dir: %v", err)
+	}
+	oldWd, _ := os.Getwd()
+	_ = os.Chdir(dir)
+	defer func() { _ = os.Chdir(oldWd) }()
+	targets2 := DefaultToolTargets()
+	if len(targets2) != 1 || targets2[0].Name != "agent" {
+		t.Errorf("DefaultToolTargets must remain pure even when cwd contains .claude, got %v", targets2)
+	}
+}

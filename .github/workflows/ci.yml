@@ -33,15 +33,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.5'
-      
+
       - name: Run go vet
         run: make vet
-      
+
       - name: Run go fmt check
         run: |
           if [ -n "$(gofmt -l .)" ]; then
@@ -49,3 +49,9 @@ jobs:
             gofmt -l .
             exit 1
           fi
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v2.1
+          args: --timeout=5m

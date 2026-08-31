@@ -43,52 +43,18 @@ type ToolTarget struct {
 	Enabled   bool   `yaml:"enabled" json:"enabled"`
 }
 
-// DefaultToolTargets returns the supported AI coding tools
+// DefaultToolTargets returns the minimal default tool targets.
+// It is intentionally pure (no filesystem or offline checks) so that
+// config loading remains deterministic. Filesystem-based detection is
+// handled explicitly by DetectExistingToolDirs and the installer layer.
 func DefaultToolTargets() []ToolTarget {
-	targets := []ToolTarget{}
-	// Add default Agent skills
-	targets = append(targets, ToolTarget{
-		Name:      "agent",
-		SkillsDir: DefaultSkillsDir,
-		Enabled:   true,
-	})
-
-	// Add DETECTED agents only, not all possible ones.
-	// This prevents showing clutter like "clawdbot" when not applicable.
-	// We use the current working directory to detect.
-
-	if !IsOffline() {
-		if cwd, err := os.Getwd(); err == nil {
-
-			// DetectExistingToolDirs returns ToolTarget structs created from DefaultToolTargets logic which was cyclical.
-			// We need a helper that creates targets from detected dirs WITHOUT calling DefaultToolTargets.
-			// Let's implement detection logic directly here or fix DetectExistingToolDirs.
-
-			// Implementation of direct detection to avoid cycle:
-			for _, name := range GetSupportedAgentNames() {
-				if agentType, ok := ResolveAgentType(name); ok {
-					config := SupportedAgents[agentType]
-					// Check if project dir exists
-					// config.ProjectDir is like ".claude/skills"
-					// We check if ".claude" exists
-					agentRootDir := filepath.Dir(config.ProjectDir)
-					if agentRootDir == "." {
-						agentRootDir = config.ProjectDir
-					}
-					if _, err := os.Stat(filepath.Join(cwd, agentRootDir)); err == nil {
-						// Found!
-						targets = append(targets, ToolTarget{
-							Name:      name,
-							SkillsDir: config.ProjectDir,
-							Enabled:   true,
-						})
-					}
-				}
-			}
-		}
+	return []ToolTarget{
+		{
+			Name:      "agent",
+			SkillsDir: DefaultSkillsDir,
+			Enabled:   true,
+		},
 	}
-
-	return targets
 }
 
 // SkillInfo represents an installed skill with metadata
@@ -154,19 +120,24 @@ func IsSourceAllowed(sourceURL string, allowedPatterns []string) bool {
 	normalized = strings.ToLower(normalized)
 
 	for _, pattern := range allowedPatterns {
-		matched, err := filepath.Match(strings.ToLower(pattern), normalized)
-		if err == nil && matched {
-			return true
-		}
-		// Simple prefix match for patterns like "company-org/*" or "company-org/**"
 		lowerPattern := strings.ToLower(pattern)
-		prefix := strings.TrimSuffix(lowerPattern, "/*")
-		if prefix != lowerPattern && strings.HasPrefix(normalized, prefix+"/") {
+		if matched, err := filepath.Match(lowerPattern, normalized); err == nil && matched {
 			return true
 		}
-		prefix2 := strings.TrimSuffix(lowerPattern, "/**")
-		if prefix2 != lowerPattern && strings.HasPrefix(normalized, prefix2+"/") {
-			return true
+		// Handle wildcard suffixes "/*" and "/**" as recursive prefix matches.
+		// Require exact prefix or prefix+"/" to avoid matching "org-evil" when
+		// pattern is "org/*".
+		if strings.HasSuffix(lowerPattern, "/*") {
+			prefix := strings.TrimSuffix(lowerPattern, "/*")
+			if normalized == prefix || strings.HasPrefix(normalized, prefix+"/") {
+				return true
+			}
+		}
+		if strings.HasSuffix(lowerPattern, "/**") {
+			prefix := strings.TrimSuffix(lowerPattern, "/**")
+			if normalized == prefix || strings.HasPrefix(normalized, prefix+"/") {
+				return true
+			}
 		}
 	}
 	return false
@@ -558,10 +529,17 @@ func (c *Config) GetEnabledSkillsDirs() []string {
 // DetectExistingToolDirs detects which AI tool directories already exist in the project
 func DetectExistingToolDirs(projectDir string) []ToolTarget {
 	var detected []ToolTarget
+	seenDirs := make(map[string]bool)
+	addUnique := func(t ToolTarget) {
+		if !seenDirs[t.SkillsDir] {
+			seenDirs[t.SkillsDir] = true
+			detected = append(detected, t)
+		}
+	}
 
 	// Check for default agent directory
 	if _, err := os.Stat(filepath.Join(projectDir, filepath.Dir(DefaultSkillsDir))); err == nil {
-		detected = append(detected, ToolTarget{
+		addUnique(ToolTarget{
 			Name:      "agent",
 			SkillsDir: DefaultSkillsDir,
 			Enabled:   true,
@@ -578,13 +556,20 @@ func DetectExistingToolDirs(projectDir string) []ToolTarget {
 	// Check for each supported agent's directory
 	for _, nameStr := range agentNames {
 		agentConfig := SupportedAgents[AgentType(nameStr)]
+		// Skip bare directories like "skills" (e.g. ClawdBot's "skills") to avoid
+		// false positives: many projects have a generic top-level "skills/" folder
+		// that is unrelated to ClawdBot. Such agents must be opted-in via
+		// ask.yaml or --agent instead of auto-detection.
+		if !strings.Contains(agentConfig.ProjectDir, "/") {
+			continue
+		}
 		// Check if the tool's parent directory exists (e.g., .claude, .cursor)
 		toolDir := filepath.Dir(agentConfig.ProjectDir)
 		if toolDir == "." {
 			toolDir = agentConfig.ProjectDir
 		}
 		if _, err := os.Stat(filepath.Join(projectDir, toolDir)); err == nil {
-			detected = append(detected, ToolTarget{
+			addUnique(ToolTarget{
 				Name:      nameStr,
 				SkillsDir: agentConfig.ProjectDir,
 				Enabled:   true,

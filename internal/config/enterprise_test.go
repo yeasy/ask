@@ -48,6 +48,33 @@ func TestIsSourceAllowed_Blocked(t *testing.T) {
 	}
 }
 
+func TestIsSourceAllowed_PrefixBoundary(t *testing.T) {
+	patterns := []string{"company-org/*"}
+	// company-orgevil shares prefix but must NOT match company-org/*
+	if IsSourceAllowed("https://github.com/company-orgevil/repo", patterns) {
+		t.Error("company-orgevil/repo must not match company-org/*")
+	}
+	// normalized == prefix (org itself) should be allowed for /* pattern
+	if !IsSourceAllowed("https://github.com/company-org", patterns) {
+		t.Error("company-org should match company-org/* via exact prefix")
+	}
+	if !IsSourceAllowed("company-org", patterns) {
+		t.Error("shorthand company-org should match company-org/*")
+	}
+	// Recursive subpath should be allowed
+	if !IsSourceAllowed("https://github.com/company-org/team/repo", patterns) {
+		t.Error("company-org/team/repo should match company-org/* recursively")
+	}
+	// Double-star variant
+	patterns2 := []string{"company-org/**"}
+	if IsSourceAllowed("https://github.com/company-orgevil/repo", patterns2) {
+		t.Error("company-orgevil/repo must not match company-org/**")
+	}
+	if !IsSourceAllowed("https://github.com/company-org", patterns2) {
+		t.Error("company-org should match company-org/**")
+	}
+}
+
 func TestEnterpriseConfig_YAMLParsing(t *testing.T) {
 	yamlContent := `
 version: "1.2"

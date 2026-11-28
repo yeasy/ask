@@ -56,6 +56,9 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request, index, login
 			writeHTML(w, r, http.StatusUnauthorized, login)
 			return
 		}
+		// #nosec G124 -- the UI is served over plain HTTP on loopback only;
+		// Secure would make browsers drop the cookie. HttpOnly and
+		// SameSite=Strict are set.
 		http.SetCookie(w, &http.Cookie{
 			Name:     s.sessionCookieName(),
 			Value:    s.session,

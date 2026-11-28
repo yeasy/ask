@@ -34,7 +34,7 @@ const (
 	// tokenPlaceholder is replaced with the API token when index.html is
 	// served. Only same-origin pages can read that response, so the token is
 	// unavailable to other local web pages.
-	tokenPlaceholder = "__ASK_API_TOKEN__"
+	tokenPlaceholder = "__ASK_API_TOKEN__" // #nosec G101 -- template marker, not a credential
 
 	// maxRequestBodySize limits the maximum size of request bodies (1MB)
 	maxRequestBodySize = 1 << 20

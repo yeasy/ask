@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+// LockFileRemovedOnUnlock reports whether releasing a lock deletes its file:
+// flock locks keep the file so a waiter never locks an unlinked inode.
+const LockFileRemovedOnUnlock = false
+
 func tryLock(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {

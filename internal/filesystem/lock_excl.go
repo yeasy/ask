@@ -13,6 +13,10 @@ import (
 // critical sections (and at most one repository sync), well below this.
 const staleLockAge = 15 * time.Minute
 
+// LockFileRemovedOnUnlock reports whether releasing a lock deletes its file:
+// the lock is an exclusively created file, removed on unlock.
+const LockFileRemovedOnUnlock = true
+
 func tryLock(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {

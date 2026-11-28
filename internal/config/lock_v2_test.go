@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yeasy/ask/internal/filesystem"
 )
 
 func chdirTemp(t *testing.T) string {
@@ -198,7 +200,20 @@ func TestLockScope_Serializes(t *testing.T) {
 	}
 	unlock()
 	unlock() // idempotent
-	if _, err := os.Stat(filepath.Join(dir, entries[0].Name())); err != nil {
+	_, err = os.Stat(filepath.Join(dir, entries[0].Name()))
+	if filesystem.LockFileRemovedOnUnlock {
+		// Exclusive-create locks (Windows): the file is the lock itself.
+		if !os.IsNotExist(err) {
+			t.Fatalf("lock file should be removed on unlock, stat err = %v", err)
+		}
+	} else if err != nil {
+		// flock: the file is kept so a waiter never locks an unlinked inode.
 		t.Fatal(err)
 	}
+	// The scope can be locked again after release.
+	unlock2, err := LockScope(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock2()
 }

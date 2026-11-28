@@ -370,6 +370,11 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 }
 
 func statErrText(err error) string {
+	// Use one wording on every OS (Windows says "The system cannot find the
+	// path specified").
+	if errors.Is(err, fs.ErrNotExist) {
+		return "no such file or directory"
+	}
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		return pe.Err.Error()

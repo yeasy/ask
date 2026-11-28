@@ -6,16 +6,35 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
 
+// watchDebounce is how long the watcher waits for further events before re-checking.
+const watchDebounce = 300 * time.Millisecond
+
 // WatchAndCheck watches a skill directory for file changes and re-runs security checks.
 // It blocks until the context is canceled or an unrecoverable error occurs.
 // The callback is invoked after each check with the result (nil result on error).
+//
+// Checks never overlap: a single worker goroutine runs them, and events that
+// arrive while a check is running are coalesced into one follow-up check, so
+// results are always delivered in order and the last result reflects the
+// latest state. The worker has exited when WatchAndCheck returns.
 func WatchAndCheck(ctx context.Context, skillPath string, callback func(event string, result *CheckResult, err error)) error {
+	return watchAndCheck(ctx, skillPath, watchDebounce, CheckSafety, callback)
+}
+
+// WatchAndCheckWithOptions is WatchAndCheck with explicit scan options.
+func WatchAndCheckWithOptions(ctx context.Context, skillPath string, opts ScanOptions, callback func(event string, result *CheckResult, err error)) error {
+	return watchAndCheck(ctx, skillPath, watchDebounce, func(p string) (*CheckResult, error) {
+		return CheckSafetyWithOptions(p, opts)
+	}, callback)
+}
+
+func watchAndCheck(ctx context.Context, skillPath string, debounce time.Duration,
+	check func(string) (*CheckResult, error), callback func(string, *CheckResult, error)) error {
 	absPath, err := filepath.Abs(skillPath)
 	if err != nil {
 		return fmt.Errorf("failed to resolve path: %w", err)
@@ -27,27 +46,19 @@ func WatchAndCheck(ctx context.Context, skillPath string, callback func(event st
 	}
 	defer func() { _ = watcher.Close() }()
 
-	// Add the skill directory and all subdirectories
 	if err := addDirRecursive(watcher, absPath); err != nil {
 		return fmt.Errorf("failed to watch directory: %w", err)
 	}
 
-	// Debounce: collect events within a short window before re-checking
-	var debounceTimer *time.Timer
-	debounceDelay := 300 * time.Millisecond
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var stopped bool
+	ctx, cancel := context.WithCancel(ctx)
+	// trigger holds at most one pending change; sends never block, so bursts
+	// of events coalesce into a single follow-up check.
+	trigger := make(chan string, 1)
+	done := make(chan struct{})
+	go checkWorker(ctx, absPath, debounce, trigger, done, check, callback)
 	defer func() {
-		mu.Lock()
-		stopped = true
-		if debounceTimer != nil {
-			if debounceTimer.Stop() {
-				wg.Done() // Timer was stopped before firing, balance the Add
-			}
-		}
-		mu.Unlock()
-		wg.Wait()
+		cancel()
+		<-done // no goroutine outlives WatchAndCheck
 	}()
 
 	for {
@@ -58,63 +69,26 @@ func WatchAndCheck(ctx context.Context, skillPath string, callback func(event st
 			if !ok {
 				return nil // Watcher closed
 			}
-
-			// Ignore non-write events
-			if !event.Has(fsnotify.Write) && !event.Has(fsnotify.Create) && !event.Has(fsnotify.Remove) {
+			if !event.Has(fsnotify.Write) && !event.Has(fsnotify.Create) &&
+				!event.Has(fsnotify.Remove) && !event.Has(fsnotify.Rename) {
 				continue
 			}
-
-			// Ignore .git directory changes
 			rel, relErr := filepath.Rel(absPath, event.Name)
 			if relErr != nil {
 				continue
 			}
-			if strings.HasPrefix(rel, ".git"+string(os.PathSeparator)) || rel == ".git" {
+			if rel == ".git" || strings.HasPrefix(rel, ".git"+string(os.PathSeparator)) {
 				continue
 			}
-
-			// Skip binary files
-			ext := strings.ToLower(filepath.Ext(event.Name))
-			if isBinaryExt(ext) {
-				continue
-			}
-
-			// If a new directory was created, watch it too
+			// Watch newly created directories too.
 			if event.Has(fsnotify.Create) {
 				if info, statErr := os.Lstat(event.Name); statErr == nil && info.IsDir() {
 					if watchErr := addDirRecursive(watcher, event.Name); watchErr != nil {
-						callback(event.Name, nil, fmt.Errorf("failed to watch new directory: %w", watchErr))
+						callback(rel, nil, fmt.Errorf("failed to watch new directory: %w", watchErr))
 					}
 				}
 			}
-
-			displayRel := rel
-			if displayRel == "" {
-				displayRel = filepath.Base(event.Name)
-			}
-
-			// Debounce: reset timer on each event
-			eventName := displayRel // capture for closure to avoid race
-			mu.Lock()
-			if debounceTimer != nil {
-				if debounceTimer.Stop() {
-					wg.Done() // Timer was stopped before firing, balance the Add
-				}
-			}
-			wg.Add(1)
-			debounceTimer = time.AfterFunc(debounceDelay, func() {
-				defer wg.Done()
-				mu.Lock()
-				if stopped {
-					mu.Unlock()
-					return
-				}
-				mu.Unlock()
-				result, checkErr := CheckSafety(absPath)
-				callback(eventName, result, checkErr)
-			})
-			mu.Unlock()
-
+			notifyLatest(trigger, filepath.ToSlash(rel))
 		case watchErr, ok := <-watcher.Errors:
 			if !ok {
 				return nil
@@ -124,21 +98,66 @@ func WatchAndCheck(ctx context.Context, skillPath string, callback func(event st
 	}
 }
 
+// notifyLatest places name in the single-slot channel, replacing any stale value.
+func notifyLatest(ch chan string, name string) {
+	for {
+		select {
+		case ch <- name:
+			return
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+		}
+	}
+}
+
+// checkWorker runs checks sequentially: wait for a trigger, debounce, check, report.
+func checkWorker(ctx context.Context, path string, debounce time.Duration, trigger chan string,
+	done chan<- struct{}, check func(string) (*CheckResult, error), callback func(string, *CheckResult, error)) {
+	defer close(done)
+	for {
+		var name string
+		select {
+		case <-ctx.Done():
+			return
+		case name = <-trigger:
+		}
+		timer := time.NewTimer(debounce)
+	quiet:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case name = <-trigger:
+				timer.Reset(debounce)
+			case <-timer.C:
+				break quiet
+			}
+		}
+		result, checkErr := check(path)
+		if ctx.Err() != nil {
+			return
+		}
+		callback(name, result, checkErr)
+	}
+}
+
 // addDirRecursive adds a directory and all its subdirectories to the watcher.
+// Like the scanner, only .git is excluded.
 func addDirRecursive(watcher *fsnotify.Watcher, root string) error {
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil // Skip errors
 		}
-		// Skip symlinks to prevent following links outside intended directory
+		// Do not follow symlinks out of the skill.
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "node_modules", "vendor", ".venv", "venv",
-				"__pycache__", ".next", ".nuxt", "dist", "build",
-				".cache", ".gradle", ".cargo", "target", ".tox":
+			if path != root && d.Name() == ".git" {
 				return filepath.SkipDir
 			}
 			return watcher.Add(path)

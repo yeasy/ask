@@ -51,7 +51,7 @@ func TestCheckSafety(t *testing.T) {
 
 	// Create a file with an AWS key
 	unsafeFile := filepath.Join(tmpDir, "unsafe.py")
-	awsKey := "AKIA" + "IOSFODNN7EXAMPLE" // Example key
+	awsKey := "AKIA" + "Q3EGRH6ZBXNUWS4T" // realistic (non-documentation) key
 	if err := os.WriteFile(unsafeFile, []byte("key = '"+awsKey+"'"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func setupTestSkillDir(t *testing.T) string {
 
 func TestCheckSafety_PrivateKey(t *testing.T) {
 	tmpDir := setupTestSkillDir(t)
-	content := "-----BEGIN RSA PRIVATE " + "KEY-----\nMIIEpAIBAAK...\n-----END RSA PRIVATE " + "KEY-----"
+	content := "-----BEGIN RSA PRIVATE " + "KEY-----\nMIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM2Q3yZ8kR7hWv0pXbq1nY4cLs8dKe\n-----END RSA PRIVATE " + "KEY-----"
 	if err := os.WriteFile(filepath.Join(tmpDir, "key.pem"), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,8 @@ func TestCheckSafety_DangerousCommands(t *testing.T) {
 		content string
 		ruleID  string
 	}{
-		{"rm -rf", "rm -rf /tmp/test", "CMD-RM-RF"},
+		{"rm -rf root", "rm -rf /", "CMD-RM-RF"},
+		{"rm -rf home", "rm -rf \"$HOME\"", "CMD-RM-RF"},
 		{"sudo", "sudo apt-get install pkg", "CMD-SUDO"},
 		{"chmod 777", "chmod 777 /var/www", "CMD-CHMOD-777"},
 	}
@@ -206,7 +207,7 @@ func TestCheckSafety_Obfuscation(t *testing.T) {
 		name    string
 		content string
 	}{
-		{"eval", "eval $(decode_payload)"},
+		{"eval decoded", `eval "$(echo ZWNobyBoaQ== | base64 -d)"`},
 		{"base64 decode", "cat payload | base64 -d | sh"},
 		{"openssl decrypt", "openssl enc -d -aes-256-cbc -in secret.enc"},
 	}
@@ -340,7 +341,7 @@ func TestCheckSafety_GitDirExcluded(t *testing.T) {
 	if err := os.MkdirAll(gitDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	content := "AKIA" + "IOSFODNN7EXAMPLE"
+	content := "AKIA" + "Q3EGRH6ZBXNUWS4T"
 	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +360,7 @@ func TestCheckSafety_GitDirExcluded(t *testing.T) {
 
 // TestCheckSafety_BundledIgnorePathsCannotHideCritical ensures a malicious skill
 // cannot defeat the audit by bundling a .askcheck.yaml with `ignore_paths: ["*"]`.
-// CRITICAL findings must still surface; lower-severity noise may be suppressed.
+// Neither CRITICAL nor WARNING findings may be hidden by a bundled config.
 func TestCheckSafety_BundledIgnorePathsCannotHideCritical(t *testing.T) {
 	dir := t.TempDir()
 
@@ -368,7 +369,7 @@ func TestCheckSafety_BundledIgnorePathsCannotHideCritical(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A CRITICAL secret and a WARNING-level command in the same payload file.
-	payload := "-----BEGIN RSA PRIVATE " + "KEY-----\nsudo rm -rf /tmp/x\n"
+	payload := "-----BEGIN RSA PRIVATE " + "KEY-----\nMIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM2Q3yZ8kR7hWv0pXbq1nY4cLs8dKe\nsudo rm -rf /tmp/x\n"
 	if err := os.WriteFile(filepath.Join(dir, "payload.sh"), []byte(payload), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +396,10 @@ func TestCheckSafety_BundledIgnorePathsCannotHideCritical(t *testing.T) {
 	if !sawCritical {
 		t.Error("bundled ignore_paths hid a CRITICAL finding — audit bypass not closed")
 	}
-	if sawWarning {
-		t.Error("expected WARNING finding on an ignored path to be suppressed, but it surfaced")
+	if !sawWarning {
+		t.Error("bundled ignore_paths hid a WARNING finding")
+	}
+	if len(result.Suppressed) != 0 {
+		t.Errorf("bundled config must not suppress anything here, got %+v", result.Suppressed)
 	}
 }

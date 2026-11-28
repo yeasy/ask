@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/skill"
+	"github.com/yeasy/ask/internal/ui"
 )
 
 // listCmd represents the list command
@@ -152,10 +153,19 @@ func showAgentSkills(agentName, dir, scope string, jsonOutput bool) []SkillListI
 	var rows []agentRow
 
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		skillPath := filepath.Join(dir, entry.Name())
+		// Installed skills are usually symlinks into the ASK skills store, so
+		// follow links when deciding whether an entry is a directory.
+		if entry.Type()&os.ModeSymlink != 0 && !skill.IsDirFollow(skillPath) {
+			if _, statErr := os.Stat(skillPath); statErr != nil && !jsonOutput {
+				target, _ := os.Readlink(skillPath)
+				fmt.Fprintf(os.Stderr, "  Warning: broken skill link %s -> %s\n", ui.Sanitize(entry.Name()), ui.Sanitize(target))
+			}
 			continue
 		}
-		skillPath := filepath.Join(dir, entry.Name())
+		if !skill.IsDirFollow(skillPath) {
+			continue
+		}
 		item := SkillListItem{
 			Name:  entry.Name(),
 			Scope: scope,
@@ -207,7 +217,7 @@ func showAgentSkills(agentName, dir, scope string, jsonOutput bool) []SkillListI
 					d = "-"
 				}
 				d = truncateStr(d, 50)
-				fmt.Printf("  %-*s  %-*s  %s\n", nameW, r.name, verW, ver, d)
+				fmt.Printf("  %-*s  %-*s  %s\n", nameW, ui.Sanitize(r.name), verW, ui.Sanitize(ver), ui.Sanitize(d))
 			}
 		}
 		fmt.Println()
@@ -247,8 +257,8 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 	}
 	var rows []skillRow
 
-	// Load lock file for version info
-	lockFile, _ := config.LoadLockFile()
+	// Load the lock file of the same scope for version info
+	lockFile, _ := config.LoadLockFileByScope(global)
 	lockVersions := make(map[string]string)
 	if lockFile != nil {
 		for _, entry := range lockFile.Skills {
@@ -260,7 +270,7 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 	for _, s := range cfg.SkillsInfo {
 		shown[s.Name] = true
 		version := lockVersions[s.Name]
-		agentList := detectSkillAgents(s.Name)
+		agentList := detectSkillAgents(s.Name, global)
 		item := SkillListItem{
 			Name:        s.Name,
 			Version:     version,
@@ -276,7 +286,7 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 	for _, s := range cfg.Skills {
 		if !shown[s] {
 			version := lockVersions[s]
-			agentList := detectSkillAgents(s)
+			agentList := detectSkillAgents(s, global)
 			item := SkillListItem{
 				Name:    s,
 				Version: version,
@@ -317,7 +327,7 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 			if len(r.agents) > 0 {
 				agentStr = strings.Join(r.agents, ", ")
 			}
-			fmt.Printf("  %-*s  %-*s  %s\n", nameW, r.name, verW, ver, agentStr)
+			fmt.Printf("  %-*s  %-*s  %s\n", nameW, ui.Sanitize(r.name), verW, ui.Sanitize(ver), agentStr)
 		}
 		fmt.Println()
 	}
@@ -331,26 +341,29 @@ func registerListFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("json", false, "output results in JSON format")
 }
 
-// detectSkillAgents checks which agent directories contain a given skill
-func detectSkillAgents(skillName string) []string {
+// detectSkillAgents checks which agent directories (project or global) contain a given skill
+func detectSkillAgents(skillName string, global bool) []string {
 	var agents []string
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil
-	}
-
 	for _, agentName := range config.GetSupportedAgentNames() {
 		agentType, ok := config.ResolveAgentType(agentName)
 		if !ok {
 			continue
 		}
-		agentCfg := config.SupportedAgents[agentType]
-		skillPath := filepath.Join(cwd, agentCfg.ProjectDir, skillName)
-		if _, err := os.Stat(skillPath); err == nil {
+		dir, err := config.GetAgentSkillsDir(agentType, global)
+		if err != nil {
+			continue
+		}
+		if !global {
+			cwd, cwdErr := os.Getwd()
+			if cwdErr != nil {
+				return nil
+			}
+			dir = filepath.Join(cwd, dir)
+		}
+		if skill.IsDirFollow(filepath.Join(dir, skillName)) {
 			agents = append(agents, agentName)
 		}
 	}
-
 	return agents
 }
 

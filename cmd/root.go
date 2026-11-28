@@ -7,15 +7,11 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/ui"
 )
 
-var (
-	cfgFile  string
-	logLevel string
-)
+var logLevel string
 
 // Custom help template with subcommand details at the end
 var rootHelpTemplate = `ASK v` + Version + `
@@ -115,10 +111,12 @@ var uninstallRootCmd = &cobra.Command{
 }
 
 var checkRootCmd = &cobra.Command{
-	Use:   "check [skill-path]",
-	Short: "Check a skill for security issues (alias for 'skill check')",
-	Long:  "Analyze a skill directory for potential security risks.\nThis is a shortcut for 'ask skill check'.",
-	Run:   runCheck,
+	Use:     checkCmd.Use,
+	Short:   "Check a skill for security issues (alias for 'skill check')",
+	Long:    checkCmd.Long + "\n\nThis is a shortcut for 'ask skill check'.",
+	Example: checkCmd.Example,
+	Args:    checkCmd.Args,
+	Run:     runCheck,
 }
 
 var syncRootCmd = &cobra.Command{
@@ -160,7 +158,6 @@ func init() {
 	// Cobra supports persistent flags, which, if defined here,
 	// will be global for your application.
 
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is ./ask.yaml)")
 	rootCmd.PersistentFlags().Bool("offline", false, "run in offline mode (no network requests)")
 	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
 	rootCmd.PersistentFlags().BoolP("global", "g", false, "use global installation (~/.ask/skills)")
@@ -186,31 +183,13 @@ func init() {
 	syncRootCmd.ValidArgsFunction = completeRepoNames
 }
 
-// initConfig reads in config file and ENV variables if set.
+// initConfig applies global flags. ASK's configuration lives in ./ask.yaml
+// (project) and ~/.ask/config.yaml (global) and is loaded by internal/config;
+// there is intentionally no --config override for it.
 func initConfig() {
 	if vid := rootCmd.PersistentFlags().Lookup("offline"); vid != nil && vid.Changed {
 		if val, _ := rootCmd.PersistentFlags().GetBool("offline"); val {
 			config.SetOffline(true)
 		}
-	}
-	if cfgFile != "" {
-		// Use config file from the flag.
-		viper.SetConfigFile(cfgFile)
-	} else {
-		// Find home directory.
-		home, err := os.UserHomeDir()
-		cobra.CheckErr(err)
-
-		// Search config in home directory with name ".ask" (without extension).
-		viper.AddConfigPath(home)
-		viper.SetConfigType("yaml")
-		viper.SetConfigName(".ask")
-	}
-
-	viper.AutomaticEnv() // read in environment variables that match
-
-	// If a config file is found, read it in.
-	if err := viper.ReadInConfig(); err == nil {
-		ui.Debug("Using config file: " + viper.ConfigFileUsed())
 	}
 }

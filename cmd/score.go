@@ -15,6 +15,7 @@ import (
 	"github.com/yeasy/ask/internal/git"
 	"github.com/yeasy/ask/internal/github"
 	"github.com/yeasy/ask/internal/skill"
+	"github.com/yeasy/ask/internal/ui"
 )
 
 const (
@@ -30,8 +31,10 @@ var scoreCmd = &cobra.Command{
   - Publisher: GitHub account reputation, stars, organization status
   - Transparency: data exfiltration patterns and obfuscated code
 
-The score ranges from 0-100 with grades A/B/C/D/F.
-Similar to Snyk or Socket.dev for the agent skill ecosystem.
+The score ranges from 0-100 with grades A/B/C/D/F (A >= 90, B >= 80,
+C >= 70, D >= 60). Any CRITICAL security finding forces grade F. When
+publisher information is unavailable (local skills) that category is not
+evaluated and does not lower the score.
 
 Use --batch to scan all skills in a directory or repository source.`,
 	Example: `  # Score a local skill directory
@@ -73,7 +76,7 @@ func runScore(cmd *cobra.Command, args []string) {
 	info, err := os.Stat(target)
 	if err != nil || !info.IsDir() {
 		// Try as a GitHub reference — clone to temp
-		fmt.Printf("Resolving %s...\n", target)
+		fmt.Fprintf(os.Stderr, "Resolving %s...\n", target)
 		cloneRoot, clonedPath, cloneErr := cloneForScore(target)
 		if cloneErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: cannot resolve '%s' as local path or GitHub repo: %v\n", target, cloneErr)
@@ -132,7 +135,7 @@ func runBatchScore(cmd *cobra.Command, args []string) {
 	info, err := os.Stat(target)
 	if err != nil || !info.IsDir() {
 		// Clone remote repo
-		fmt.Printf("Cloning %s for batch scoring...\n", target)
+		fmt.Fprintf(os.Stderr, "Cloning %s for batch scoring...\n", target)
 		root, clonedPath, cloneErr := cloneForScore(target)
 		if cloneErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: cannot resolve '%s': %v\n", target, cloneErr)
@@ -149,11 +152,11 @@ func runBatchScore(cmd *cobra.Command, args []string) {
 	// Find all skill subdirectories (those containing SKILL.md)
 	skillDirs := discoverSkillDirs(baseDir)
 	if len(skillDirs) == 0 {
-		fmt.Printf("No skills found in %s\n", target)
+		fmt.Fprintf(os.Stderr, "No skills found in %s\n", target)
 		return
 	}
 
-	fmt.Printf("Found %d skills. Scoring...\n\n", len(skillDirs))
+	fmt.Fprintf(os.Stderr, "Found %d skills. Scoring...\n\n", len(skillDirs))
 
 	batchResult := BatchScoreResult{
 		Source: target,
@@ -202,10 +205,13 @@ func discoverSkillDirs(baseDir string) []string {
 	}
 
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		subDir := filepath.Join(baseDir, e.Name())
+		if !skill.IsDirFollow(subDir) {
+			continue
+		}
 		// Check if this subdirectory looks like a skill (has SKILL.md)
 		if skill.FindSkillMD(subDir) {
 			dirs = append(dirs, subDir)
@@ -248,7 +254,7 @@ func printBatchResult(batch *BatchScoreResult) {
 			issues += len(cat.Deducts)
 		}
 
-		name := truncateStr(r.SkillName, 30)
+		name := truncateStr(ui.Sanitize(r.SkillName), 30)
 		fmt.Printf("  %-30s  %5.1f   %s      %d\n", name, r.TotalScore, gradeStr, issues)
 	}
 
@@ -274,8 +280,16 @@ func printScoreResult(result *skill.ScoreResult) {
 	red := color.New(color.FgRed, color.Bold)
 
 	fmt.Println()
-	_, _ = bold.Printf("  Trust Score: %s %s\n", result.SkillName, formatGrade(result))
+	_, _ = bold.Printf("  Trust Score: %s %s\n", ui.Sanitize(result.SkillName), formatGrade(result))
 	fmt.Println()
+
+	if len(result.Blockers) > 0 {
+		_, _ = red.Println("  Blocking issues (grade forced to F):")
+		for _, b := range result.Blockers {
+			fmt.Printf("    ✗ %s\n", ui.Sanitize(b))
+		}
+		fmt.Println()
+	}
 
 	// Score bar
 	barLen := 40
@@ -288,6 +302,14 @@ func printScoreResult(result *skill.ScoreResult) {
 
 	// Category breakdown
 	for _, cat := range result.Categories {
+		if cat.Skipped {
+			fmt.Printf("  - %-14s    n/a          (not evaluated)\n", cat.Name)
+			if cat.Details != "" {
+				fmt.Printf("    %s\n", cat.Details)
+			}
+			fmt.Println()
+			continue
+		}
 		icon := "✓"
 		printer := green
 		if cat.Score < 70 {
@@ -307,7 +329,7 @@ func printScoreResult(result *skill.ScoreResult) {
 		}
 		for _, d := range cat.Deducts {
 			_, _ = red.Printf("    -%.*f  ", 0, d.Points)
-			fmt.Printf("%s\n", d.Reason)
+			fmt.Printf("%s\n", ui.Sanitize(d.Reason))
 		}
 		fmt.Println()
 	}

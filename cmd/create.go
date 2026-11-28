@@ -12,7 +12,9 @@ import (
 	"github.com/yeasy/ask/internal/skill"
 )
 
-var validSkillName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9-]*$")
+// validSkillName follows the Agent Skills specification: lowercase letters,
+// digits and single hyphens, starting with a letter or digit, at most 64 chars.
+var validSkillName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // createCmd represents the create command
 var createCmd = &cobra.Command{
@@ -44,8 +46,8 @@ func runCreate(cmd *cobra.Command, args []string) {
 	}
 
 	// Validate name
-	if !validSkillName.MatchString(name) {
-		fmt.Fprintln(os.Stderr, "Error: Skill name must start with an alphanumeric character and contain only alphanumeric characters and dashes.")
+	if len(name) > 64 || !validSkillName.MatchString(name) {
+		fmt.Fprintln(os.Stderr, "Error: Skill name must be 1-64 lowercase letters, digits and single hyphens (e.g. my-skill), per the Agent Skills specification.")
 		os.Exit(1)
 	}
 
@@ -95,7 +97,16 @@ func runCreate(cmd *cobra.Command, args []string) {
 	}
 
 	// Create .askcheck.yaml
-	checkContent := "# ASK security check configuration\nignore: []\nignore_paths:\n  - assets/**\nrules: []\n"
+	checkContent := `# ASK security check configuration shipped with this skill.
+#
+# A config inside a skill is untrusted by design: it may add custom rules
+# and silence INFO-level rules only. It cannot hide warnings or criticals and
+# cannot exclude paths. Put suppressions in a trusted config instead (your
+# project-root .askcheck.yaml, ~/.ask/askcheck.yaml, or ask check --config),
+# or use an inline comment:  # ask:ignore RULE-ID reason
+ignore: []
+rules: []
+`
 	if err := os.WriteFile(filepath.Join(cwd, name, ".askcheck.yaml"), []byte(checkContent), 0600); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to create .askcheck.yaml: %v\n", err)
 	}

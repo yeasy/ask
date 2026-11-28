@@ -104,6 +104,10 @@ func runDoctor(_ *cobra.Command, _ []string) {
 		encoder.SetIndent("", "  ")
 		if err := encoder.Encode(report); err != nil {
 			fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", err)
+			os.Exit(1)
+		}
+		if report.Summary.FailedChecks > 0 {
+			os.Exit(1)
 		}
 		return
 	}

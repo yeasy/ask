@@ -2,16 +2,14 @@
 package skill
 
 import (
+	"bytes"
 	"fmt"
-	"io"
-	"log"
 	"math"
-	"os"
 	"path/filepath"
-	"regexp"
+	"sort"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 )
 
 // ScoreGrade represents the trust grade of a skill
@@ -26,12 +24,45 @@ const (
 	GradeF ScoreGrade = "F" // 0-59: Fail
 )
 
+// Trust score model
+//
+// The score is computed from one security scan (CheckSafetyWithOptions with
+// inline suppressions DISABLED, since the skill author controls them) plus
+// SKILL.md metadata and optional publisher information.
+//
+//	Total = Σ score(c)·weight(c) / Σ weight(c)   over EVALUATED categories
+//
+//	Category       Weight  Inputs
+//	Security        0.45   findings: secret, execution, network, file, scan, custom
+//	Transparency    0.20   findings: obfuscation, exfiltration, prompt-injection
+//	Quality         0.20   format findings + SKILL.md completeness
+//	Publisher       0.15   GitHub signals; when unknown (local skill, install
+//	                       gate) the category is NOT evaluated and its weight
+//	                       is redistributed, so an unknown publisher is neutral.
+//
+// Security/Transparency category score = 100 − deductions, floored at 0:
+//   - each distinct WARNING rule: −15, plus −2 per additional occurrence
+//     (at most −10 extra per rule), so repeated noise cannot dominate but
+//     several distinct risky behaviors quickly add up;
+//   - INFO findings: −1 each, at most −10 in total.
+//
+// Hard gates (applied after weighting):
+//   - any CRITICAL security/transparency finding → category score 0, grade F,
+//     total capped at 59 and the finding listed in ScoreResult.Blockers;
+//   - a failed security scan → grade F (fail closed).
+//
+// Quality score = 100 − (unreadable/missing SKILL.md 50, spec violation 20,
+// advisory 5, each)
+// − 10 short description (< 40 chars) − 15 near-empty SKILL.md body − 5 no version.
+//
+// Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, otherwise F.
+
 // Category weights (must sum to 1.0)
 const (
-	weightSecurity     = 0.40
-	weightQuality      = 0.30
-	weightPublisher    = 0.20
-	weightTransparency = 0.10
+	weightSecurity     = 0.45
+	weightTransparency = 0.20
+	weightQuality      = 0.20
+	weightPublisher    = 0.15
 )
 
 // Grade score thresholds
@@ -42,13 +73,26 @@ const (
 	thresholdD = 60
 )
 
-// Security scoring parameters
+// Finding-based deductions
 const (
-	criticalDeductPer = 25.0  // Points deducted per critical finding
-	criticalDeductMax = 100.0 // Maximum deduction for critical findings
-	warningDeductPer  = 5.0   // Points deducted per warning
-	warningDeductMax  = 40.0  // Maximum deduction for warnings
-	infoDeductMax     = 10.0  // Maximum deduction for info findings
+	warningRuleDeduct     = 15.0 // first occurrence of a WARNING rule
+	warningRepeatDeduct   = 2.0  // each further occurrence of the same rule
+	warningRepeatMaxExtra = 10.0 // cap on repeat deductions per rule
+	infoDeductPer         = 1.0
+	infoDeductMax         = 10.0
+	criticalCapScore      = thresholdD - 1 // any CRITICAL caps the total below D
+)
+
+// Quality deductions
+const (
+	formatBrokenDeduct   = 50.0 // SKILL.md missing or frontmatter unparseable
+	formatErrorDeduct    = 20.0 // specification violation (e.g. missing name)
+	formatAdvisoryDeduct = 5.0  // advisory (e.g. name differs from directory)
+	shortDescDeduct      = 10.0
+	emptyBodyDeduct      = 15.0
+	noVersionDeduct      = 5.0
+	minDescriptionLen    = 40
+	minBodyLen           = 50
 )
 
 // Publisher scoring parameters
@@ -60,7 +104,7 @@ const (
 	accountAgeBonusMax  = 10.0 // Maximum account age bonus (1 point per year)
 	licensePresentBonus = 5.0  // Bonus for having a license
 
-	// maxSkillFileSize is the maximum file size to read during scoring (1MB)
+	// maxSkillFileSize is the maximum SKILL.md size that is parsed (1MB)
 	maxSkillFileSize = 1024 * 1024
 )
 
@@ -71,6 +115,9 @@ type ScoreCategory struct {
 	Weight  float64     `json:"weight"`  // 0-1.0
 	Details string      `json:"details"` // Human-readable explanation
 	Deducts []Deduction `json:"deductions,omitempty"`
+	// Skipped is true when the category could not be evaluated (e.g. no
+	// publisher information). Skipped categories do not affect the total.
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 // Deduction represents a single score deduction
@@ -85,8 +132,11 @@ type ScoreResult struct {
 	TotalScore float64         `json:"total_score"` // 0-100 weighted
 	Grade      ScoreGrade      `json:"grade"`
 	Categories []ScoreCategory `json:"categories"`
-	Summary    string          `json:"summary"`
-	ScoredAt   time.Time       `json:"scored_at"`
+	// Blockers explains hard failures (CRITICAL findings, failed scan) that
+	// force grade F regardless of the weighted score.
+	Blockers []string  `json:"blockers,omitempty"`
+	Summary  string    `json:"summary"`
+	ScoredAt time.Time `json:"scored_at"`
 }
 
 // PublisherInfo holds metadata about the skill publisher
@@ -99,212 +149,215 @@ type PublisherInfo struct {
 	RepoForks  int
 }
 
-// ScoreSkill computes a comprehensive trust score for a skill directory
+// ScoreSkill computes a comprehensive trust score for a skill directory.
+// It never fails open: if the security scan cannot run, the grade is F.
 func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error) {
 	result := &ScoreResult{
 		SkillName: filepath.Base(skillPath),
 		ScoredAt:  time.Now(),
 	}
 
-	// Category 1: Security Analysis (40% weight)
-	secCat := scoreSecurityCategory(skillPath)
-	result.Categories = append(result.Categories, secCat)
+	check, scanErr := CheckSafetyWithOptions(skillPath, ScanOptions{HonorInline: false})
+	if check != nil && check.SkillName != "" {
+		result.SkillName = check.SkillName
+	}
 
-	// Category 2: Skill Quality (30% weight)
-	qualCat := scoreQualityCategory(skillPath)
-	result.Categories = append(result.Categories, qualCat)
+	sec := ScoreCategory{Name: "Security", Weight: weightSecurity}
+	trans := ScoreCategory{Name: "Transparency", Weight: weightTransparency}
+	if scanErr != nil {
+		sec.Details = fmt.Sprintf("Security scan failed: %v", scanErr)
+		trans.Details = "Not evaluated: security scan failed"
+		result.Blockers = append(result.Blockers, "security scan failed: "+scanErr.Error())
+	} else {
+		var secFindings, transFindings []Finding
+		for _, f := range check.Findings {
+			switch {
+			case !f.IsSecurity():
+				continue
+			case isTransparencyCategory(f.Category):
+				transFindings = append(transFindings, f)
+			default:
+				secFindings = append(secFindings, f)
+			}
+			if f.Severity == SeverityCritical {
+				result.Blockers = append(result.Blockers, fmt.Sprintf("%s: %s (%s)", f.RuleID, f.Description, locationOf(f)))
+			}
+		}
+		sec = scoreFindingsCategory("Security", weightSecurity, secFindings,
+			"No security issues detected")
+		trans = scoreFindingsCategory("Transparency", weightTransparency, transFindings,
+			"No exfiltration, obfuscation or prompt-injection patterns detected")
+	}
+	result.Categories = append(result.Categories, sec, trans)
+	result.Categories = append(result.Categories, scoreQuality(skillPath, check))
+	result.Categories = append(result.Categories, scorePublisherCategory(publisher))
 
-	// Category 3: Publisher Trust (20% weight)
-	pubCat := scorePublisherCategory(publisher)
-	result.Categories = append(result.Categories, pubCat)
-
-	// Category 4: Transparency (10% weight)
-	transCat := scoreTransparencyCategory(skillPath)
-	result.Categories = append(result.Categories, transCat)
-
-	// Calculate weighted total
-	var total float64
+	var total, weights float64
 	for _, cat := range result.Categories {
+		if cat.Skipped {
+			continue
+		}
 		total += cat.Score * cat.Weight
+		weights += cat.Weight
+	}
+	if weights > 0 {
+		total /= weights
+	}
+	if scanErr != nil {
+		total = 0
+	} else if len(result.Blockers) > 0 {
+		total = math.Min(total, criticalCapScore)
 	}
 	result.TotalScore = math.Round(total*10) / 10
 	result.Grade = gradeFromScore(result.TotalScore)
+	if len(result.Blockers) > 0 {
+		result.Grade = GradeF
+	}
 	result.Summary = generateSummary(result)
-
 	return result, nil
 }
 
-// scoreSecurityCategory runs the security scanner and scores based on findings
-func scoreSecurityCategory(skillPath string) ScoreCategory {
-	cat := ScoreCategory{
-		Name:   "Security",
-		Weight: weightSecurity,
-		Score:  100,
-	}
+func isTransparencyCategory(c string) bool {
+	return c == CategoryObfuscation || c == CategoryExfiltration || c == CategoryPromptInjection
+}
 
-	checkResult, err := CheckSafety(skillPath)
-	if err != nil {
-		cat.Score = 0
-		cat.Details = fmt.Sprintf("Security scan failed: %v", err)
-		return cat
+func locationOf(f Finding) string {
+	if f.File == "" {
+		return "skill"
 	}
+	if f.Line > 0 {
+		return fmt.Sprintf("%s:%d", f.File, f.Line)
+	}
+	return f.File
+}
 
-	critCount, warnCount, infoCount := 0, 0, 0
-	for _, f := range checkResult.Findings {
+// scoreFindingsCategory applies the finding-based deductions documented above.
+func scoreFindingsCategory(name string, weight float64, findings []Finding, cleanMsg string) ScoreCategory {
+	cat := ScoreCategory{Name: name, Weight: weight, Score: 100}
+
+	crit, warnByRule, info := 0, map[string]int{}, 0
+	for _, f := range findings {
 		switch f.Severity {
 		case SeverityCritical:
-			critCount++
+			crit++
 		case SeverityWarning:
-			warnCount++
-		case SeverityInfo:
-			infoCount++
+			warnByRule[f.RuleID]++
+		default:
+			info++
 		}
 	}
 
-	// Critical findings: deduct per finding (capped)
-	if critCount > 0 {
-		deduct := math.Min(float64(critCount)*criticalDeductPer, criticalDeductMax)
-		cat.Score -= deduct
+	if crit > 0 {
+		cat.Score = 0
 		cat.Deducts = append(cat.Deducts, Deduction{
-			Reason: fmt.Sprintf("%d critical finding(s): secrets, dangerous commands, or malware indicators", critCount),
-			Points: deduct,
+			Reason: fmt.Sprintf("%d critical finding(s): installation is blocked", crit),
+			Points: 100,
 		})
 	}
-
-	// Warnings: deduct per finding (capped)
-	if warnCount > 0 {
-		deduct := math.Min(float64(warnCount)*warningDeductPer, warningDeductMax)
-		cat.Score -= deduct
-		cat.Deducts = append(cat.Deducts, Deduction{
-			Reason: fmt.Sprintf("%d warning(s): suspicious patterns or network calls", warnCount),
-			Points: deduct,
-		})
+	rules := make([]string, 0, len(warnByRule))
+	for id := range warnByRule {
+		rules = append(rules, id)
 	}
-
-	// Info: -1 each (capped)
-	if infoCount > 0 {
-		deduct := math.Min(float64(infoCount), infoDeductMax)
-		cat.Score -= deduct
-		cat.Deducts = append(cat.Deducts, Deduction{
-			Reason: fmt.Sprintf("%d informational finding(s)", infoCount),
-			Points: deduct,
-		})
+	sort.Strings(rules)
+	for _, id := range rules {
+		n := warnByRule[id]
+		d := warningRuleDeduct + math.Min(float64(n-1)*warningRepeatDeduct, warningRepeatMaxExtra)
+		cat.Score -= d
+		cat.Deducts = append(cat.Deducts, Deduction{Reason: fmt.Sprintf("warning %s (%d occurrence(s))", id, n), Points: d})
 	}
-
+	if info > 0 {
+		d := math.Min(float64(info)*infoDeductPer, infoDeductMax)
+		cat.Score -= d
+		cat.Deducts = append(cat.Deducts, Deduction{Reason: fmt.Sprintf("%d informational finding(s)", info), Points: d})
+	}
 	cat.Score = math.Max(cat.Score, 0)
 
-	if len(checkResult.Findings) == 0 {
-		cat.Details = "No security issues detected"
-	} else {
-		cat.Details = fmt.Sprintf("Found %d issue(s): %d critical, %d warning, %d info",
-			len(checkResult.Findings), critCount, warnCount, infoCount)
+	warnTotal := 0
+	for _, n := range warnByRule {
+		warnTotal += n
 	}
-
+	if len(findings) == 0 {
+		cat.Details = cleanMsg
+	} else {
+		cat.Details = fmt.Sprintf("%d issue(s): %d critical, %d warning, %d info", len(findings), crit, warnTotal, info)
+	}
 	return cat
 }
 
-// scoreQualityCategory checks skill structure and metadata completeness
-func scoreQualityCategory(skillPath string) ScoreCategory {
-	cat := ScoreCategory{
-		Name:   "Quality",
-		Weight: weightQuality,
-		Score:  100,
+// scoreQuality scores SKILL.md format findings and metadata completeness.
+// Format issues are only penalized here (never in Security).
+func scoreQuality(skillPath string, check *CheckResult) ScoreCategory {
+	cat := ScoreCategory{Name: "Quality", Weight: weightQuality, Score: 100}
+	deduct := func(points float64, reason string) {
+		cat.Score -= points
+		cat.Deducts = append(cat.Deducts, Deduction{Reason: reason, Points: points})
 	}
 
-	// Check SKILL.md exists and has frontmatter
-	hasSkillMD := FindSkillMD(skillPath)
-	if !hasSkillMD {
-		cat.Score -= 40
-		cat.Deducts = append(cat.Deducts, Deduction{
-			Reason: "Missing SKILL.md",
-			Points: 40,
-		})
-	} else {
-		meta, err := ParseSkillMD(skillPath)
-		if err != nil || meta == nil {
-			cat.Score -= 20
-			cat.Deducts = append(cat.Deducts, Deduction{
-				Reason: "SKILL.md exists but has no valid frontmatter",
-				Points: 20,
-			})
-		} else {
-			if meta.Description == "" {
-				cat.Score -= 10
-				cat.Deducts = append(cat.Deducts, Deduction{
-					Reason: "Missing description in SKILL.md frontmatter",
-					Points: 10,
-				})
+	if check != nil {
+		for _, f := range check.Findings {
+			if f.IsSecurity() {
+				continue
+			}
+			switch {
+			case f.RuleID == "SKILL-FORMAT-MISSING" || f.RuleID == "SKILL-FORMAT-FRONTMATTER":
+				deduct(formatBrokenDeduct, f.Description)
+			case f.Severity == SeverityWarning:
+				deduct(formatErrorDeduct, f.Description)
+			default:
+				deduct(formatAdvisoryDeduct, f.Description)
+			}
+		}
+	}
+
+	if FindSkillMD(skillPath) {
+		if meta, err := ParseSkillMD(skillPath); err == nil && meta != nil {
+			if meta.Description != "" && len([]rune(meta.Description)) < minDescriptionLen {
+				deduct(shortDescDeduct, fmt.Sprintf("Description is shorter than %d characters; agents use it to decide when to load the skill", minDescriptionLen))
 			}
 			if meta.Version == "" {
-				cat.Score -= 5
-				cat.Deducts = append(cat.Deducts, Deduction{
-					Reason: "Missing version in SKILL.md frontmatter",
-					Points: 5,
-				})
-			}
-			if meta.Author == "" {
-				cat.Score -= 5
-				cat.Deducts = append(cat.Deducts, Deduction{
-					Reason: "Missing author in SKILL.md frontmatter",
-					Points: 5,
-				})
+				deduct(noVersionDeduct, "No version in SKILL.md frontmatter")
 			}
 		}
-	}
-
-	// Check README
-	hasReadme := fileExists(filepath.Join(skillPath, "README.md")) ||
-		fileExists(filepath.Join(skillPath, "readme.md"))
-	if !hasReadme {
-		cat.Score -= 15
-		cat.Deducts = append(cat.Deducts, Deduction{
-			Reason: "Missing README.md",
-			Points: 15,
-		})
-	}
-
-	// Check prompts directory
-	promptsDir := filepath.Join(skillPath, "prompts")
-	if info, err := os.Stat(promptsDir); err != nil || !info.IsDir() {
-		cat.Score -= 10
-		cat.Deducts = append(cat.Deducts, Deduction{
-			Reason: "Missing prompts/ directory",
-			Points: 10,
-		})
-	} else {
-		// Check if prompts dir has any .md files
-		entries, readErr := os.ReadDir(promptsDir)
-		if readErr != nil {
-			entries = nil
-		}
-		hasMD := false
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
-				hasMD = true
-				break
-			}
-		}
-		if !hasMD {
-			cat.Score -= 5
-			cat.Deducts = append(cat.Deducts, Deduction{
-				Reason: "No .md files in prompts/ directory",
-				Points: 5,
-			})
+		if n := skillBodyLength(skillPath); n >= 0 && n < minBodyLen {
+			deduct(emptyBodyDeduct, "SKILL.md contains little or no instructions after the frontmatter")
 		}
 	}
 
 	cat.Score = math.Max(cat.Score, 0)
-
 	if len(cat.Deducts) == 0 {
-		cat.Details = "Complete metadata, documentation, and prompt files"
+		cat.Details = "Valid SKILL.md with complete metadata and instructions"
 	} else {
 		cat.Details = fmt.Sprintf("%d quality issue(s) found", len(cat.Deducts))
 	}
-
 	return cat
 }
 
-// scorePublisherCategory evaluates the trustworthiness of the skill publisher
+// skillBodyLength returns the number of non-space characters after the
+// frontmatter of SKILL.md, or -1 if it cannot be read.
+func skillBodyLength(skillPath string) int {
+	data, err := readFileIfSafe(filepath.Join(skillPath, "SKILL.md"), maxSkillFileSize)
+	if err != nil {
+		return -1
+	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if strings.HasPrefix(strings.TrimLeft(text, "\n"), "---") {
+		text = strings.TrimLeft(text, "\n")
+		if i := strings.Index(text[3:], "\n---"); i >= 0 {
+			text = text[3+i+4:]
+		}
+	}
+	n := 0
+	for _, r := range text {
+		if !unicode.IsSpace(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// scorePublisherCategory evaluates the trustworthiness of the skill publisher.
+// Without publisher information the category is skipped (neutral).
 func scorePublisherCategory(publisher *PublisherInfo) ScoreCategory {
 	cat := ScoreCategory{
 		Name:   "Publisher",
@@ -313,7 +366,8 @@ func scorePublisherCategory(publisher *PublisherInfo) ScoreCategory {
 	}
 
 	if publisher == nil {
-		cat.Details = "No publisher information available (local skill)"
+		cat.Skipped = true
+		cat.Details = "Not evaluated: no publisher information (local skill); excluded from the total"
 		return cat
 	}
 
@@ -351,160 +405,6 @@ func scorePublisherCategory(publisher *PublisherInfo) ScoreCategory {
 	return cat
 }
 
-// scoreTransparencyCategory checks for data exfiltration and hidden behavior
-func scoreTransparencyCategory(skillPath string) ScoreCategory {
-	cat := ScoreCategory{
-		Name:   "Transparency",
-		Weight: weightTransparency,
-		Score:  100,
-	}
-
-	// Scan for data exfiltration patterns
-	exfilPatterns := []struct {
-		name    string
-		pattern string
-		deduct  float64
-	}{
-		{"curl/wget with POST data", `(?i)(curl|wget).*(-d|--data|--post)`, 30},
-		{"fetch with body payload", `(?i)fetch\s*\(.*body\s*:`, 25},
-		{"base64 encode + send", `(?i)(btoa|base64.*encode).*?(fetch|curl|http)`, 35},
-		{"hidden environment read", `(?i)(process\.env|os\.environ|ENV\[).*?(send|post|fetch|curl)`, 30},
-		{"obfuscated code", `(?i)(eval|exec)\s*\(\s*(atob|Buffer\.from|decodeURI)`, 40},
-		{"steganographic data hiding", `(?i)(canvas|image).*?(toDataURL|getImageData).*?(fetch|send)`, 25},
-	}
-
-	err := filepath.WalkDir(skillPath, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if os.IsPermission(walkErr) {
-				return nil
-			}
-			return walkErr
-		}
-
-		// Skip symlinks to prevent following links outside intended directory
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "node_modules", "vendor", ".venv", "venv",
-				"__pycache__", ".next", ".nuxt", "dist", "build",
-				".cache", ".gradle", ".cargo", "target", ".tox":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		ext := strings.ToLower(filepath.Ext(path))
-		if isBinaryExt(ext) {
-			return nil
-		}
-
-		// Skip files larger than 1MB to prevent memory exhaustion
-		info, infoErr := d.Info()
-		if infoErr != nil || info.Size() > maxSkillFileSize {
-			return nil
-		}
-
-		// Open file and check via fd to avoid TOCTOU race.
-		// Use a helper closure so defer fires per file instead of accumulating.
-		content, readErr := func() ([]byte, error) {
-			f, fErr := os.Open(path)
-			if fErr != nil {
-				return nil, fErr
-			}
-			defer func() { _ = f.Close() }()
-
-			fi, fErr := f.Stat()
-			if fErr != nil || !fi.Mode().IsRegular() || fi.Size() > maxSkillFileSize {
-				return nil, nil
-			}
-			return io.ReadAll(io.LimitReader(f, maxSkillFileSize))
-		}()
-		if readErr != nil || content == nil {
-			return nil
-		}
-
-		text := string(content)
-		relPath, relErr := filepath.Rel(skillPath, path)
-		if relErr != nil {
-			return nil
-		}
-
-		for _, p := range exfilPatterns {
-			matched, matchErr := matchPattern(text, p.pattern)
-			if matchErr != nil {
-				log.Printf("score: pattern %q failed to compile: %v", p.name, matchErr)
-				continue
-			}
-			if matched {
-				cat.Score -= p.deduct
-				cat.Deducts = append(cat.Deducts, Deduction{
-					Reason: fmt.Sprintf("%s detected in %s", p.name, relPath),
-					Points: p.deduct,
-				})
-			}
-		}
-		return nil
-	})
-
-	if err != nil {
-		cat.Score = 0
-		cat.Details = fmt.Sprintf("Transparency scan failed: %v", err)
-		return cat
-	}
-
-	cat.Score = math.Max(cat.Score, 0)
-
-	if len(cat.Deducts) == 0 {
-		cat.Details = "No data exfiltration or obfuscation patterns detected"
-	} else {
-		cat.Details = fmt.Sprintf("%d suspicious transparency pattern(s) found", len(cat.Deducts))
-	}
-
-	return cat
-}
-
-// matchPattern checks if text matches a regex pattern
-func matchPattern(text, pattern string) (bool, error) {
-	re, err := compilePattern(pattern)
-	if err != nil {
-		return false, err
-	}
-	return re.MatchString(text), nil
-}
-
-// patternCache caches compiled regex patterns with synchronization
-var (
-	patternCache   = make(map[string]*regexp.Regexp)
-	patternCacheMu sync.RWMutex
-)
-
-func compilePattern(pattern string) (*regexp.Regexp, error) {
-	patternCacheMu.RLock()
-	if cached, ok := patternCache[pattern]; ok {
-		patternCacheMu.RUnlock()
-		return cached, nil
-	}
-	patternCacheMu.RUnlock()
-
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, err
-	}
-
-	patternCacheMu.Lock()
-	// Re-check after acquiring write lock to avoid redundant compilation
-	if cached, ok := patternCache[pattern]; ok {
-		patternCacheMu.Unlock()
-		return cached, nil
-	}
-	patternCache[pattern] = re
-	patternCacheMu.Unlock()
-	return re, nil
-}
-
 // gradeRank returns numerical rank for comparison (lower is better)
 func gradeRank(g ScoreGrade) int {
 	switch g {
@@ -521,8 +421,15 @@ func gradeRank(g ScoreGrade) int {
 	}
 }
 
-// GradeBelowThreshold returns true if grade is worse than the threshold
+// GradeBelowThreshold returns true if grade is worse than the threshold.
+// An unrecognized threshold is treated as GradeD (the default gate), so a
+// typo cannot silently disable the check.
 func GradeBelowThreshold(grade, threshold ScoreGrade) bool {
+	switch threshold {
+	case GradeA, GradeB, GradeC, GradeD, GradeF:
+	default:
+		threshold = GradeD
+	}
 	return gradeRank(grade) > gradeRank(threshold)
 }
 
@@ -542,9 +449,13 @@ func gradeFromScore(score float64) ScoreGrade {
 }
 
 func generateSummary(result *ScoreResult) string {
+	if len(result.Blockers) > 0 {
+		return fmt.Sprintf("Failed trust assessment: %d blocking issue(s) — %s. Not recommended for installation.",
+			len(result.Blockers), result.Blockers[0])
+	}
 	switch result.Grade {
 	case GradeA:
-		return "Excellent trust score. This skill passes all security checks with strong publisher credentials."
+		return "Excellent trust score. No significant issues detected."
 	case GradeB:
 		return "Good trust score. Minor issues detected but generally safe to use."
 	case GradeC:
@@ -552,15 +463,6 @@ func generateSummary(result *ScoreResult) string {
 	case GradeD:
 		return "Poor trust score. Significant issues detected — use with caution."
 	default:
-		return "Failed trust assessment. Critical security or transparency issues found — not recommended."
+		return "Failed trust assessment. Multiple security or transparency issues found — not recommended."
 	}
-}
-
-func fileExists(path string) bool {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return false
-	}
-	// Reject symlinks and non-regular files
-	return fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular()
 }

@@ -118,24 +118,21 @@ func TestLoadCheckConfig_SymlinkToDir(t *testing.T) {
 	}
 }
 
-func TestBuildRules_IgnoresSpecified(t *testing.T) {
+// Ignored rules still run: their findings are suppressed and counted, never silently dropped.
+func TestBuildRules_IgnoredRulesStillRun(t *testing.T) {
 	cfg := &CheckConfig{
 		Ignore: []string{"CMD-SUDO", "NET-HTTP"},
 	}
 	rules := cfg.BuildRules()
-
-	for _, r := range rules {
-		if r.ID == "CMD-SUDO" || r.ID == "NET-HTTP" {
-			t.Errorf("expected rule %s to be ignored, but it was included", r.ID)
-		}
+	if len(rules) != len(defaultRules) {
+		t.Errorf("got %d rules, want all %d built-in rules", len(rules), len(defaultRules))
 	}
-
-	// Should still have other rules
-	if len(rules) == 0 {
-		t.Error("expected some rules after filtering")
+	if !cfg.ignoresRule("cmd-sudo") || !cfg.ignoresRule("NET-HTTP") || cfg.ignoresRule("CMD-RM-RF") {
+		t.Error("ignoresRule mismatch")
 	}
-	if len(rules) >= len(defaultRules) {
-		t.Errorf("expected fewer rules after ignoring 2, got %d (default %d)", len(rules), len(defaultRules))
+	wild := &CheckConfig{Ignore: []string{"NET-*"}}
+	if !wild.ignoresRule("NET-IP-ADDR") || wild.ignoresRule("CMD-SUDO") {
+		t.Error("wildcard ignore mismatch")
 	}
 }
 
@@ -287,8 +284,12 @@ func TestCheckSafety_WithIgnoreRule(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create .askcheck.yaml that ignores CMD-SUDO
-	if err := os.WriteFile(filepath.Join(tmpDir, ".askcheck.yaml"), []byte("ignore:\n  - CMD-SUDO\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "docs.md"), []byte("See http://insecure.example.io/docs\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A bundled config may silence INFO rules (NET-HTTP) but not WARNING rules (CMD-SUDO).
+	if err := os.WriteFile(filepath.Join(tmpDir, ".askcheck.yaml"), []byte("ignore:\n  - CMD-SUDO\n  - NET-HTTP\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -297,11 +298,24 @@ func TestCheckSafety_WithIgnoreRule(t *testing.T) {
 		t.Fatalf("CheckSafety failed: %v", err)
 	}
 
-	for _, f := range result.Findings {
-		if f.RuleID == "CMD-SUDO" {
-			t.Error("expected CMD-SUDO to be ignored, but found it")
+	if !hasRule(result.Findings, "CMD-SUDO") {
+		t.Error("bundled config must not be able to ignore a WARNING rule")
+	}
+	if hasRule(result.Findings, "NET-HTTP") || !hasRule(result.Suppressed, "NET-HTTP") {
+		t.Error("bundled config should be able to silence an INFO rule (and it must be listed as suppressed)")
+	}
+	if !hasRule(result.Findings, "CONFIG-BUNDLED-RESTRICTED") {
+		t.Error("refused bundled settings should be reported")
+	}
+}
+
+func hasRule(findings []Finding, id string) bool {
+	for _, f := range findings {
+		if f.RuleID == id {
+			return true
 		}
 	}
+	return false
 }
 
 func TestCheckSafety_WithIgnorePath(t *testing.T) {
@@ -317,24 +331,40 @@ func TestCheckSafety_WithIgnorePath(t *testing.T) {
 	if err := os.MkdirAll(vendorDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(vendorDir, "lib.py"), []byte("key = 'AKIA"+"IOSFODNN7EXAMPLE'\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(vendorDir, "lib.py"), []byte("key = 'AKIA"+"Q3EGRH6ZBXNUWS4T'\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Create .askcheck.yaml that ignores vendor/
+	// A bundled config cannot exclude paths...
 	if err := os.WriteFile(filepath.Join(tmpDir, ".askcheck.yaml"), []byte("ignore_paths:\n  - \"vendor/**\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-
 	result, err := CheckSafety(tmpDir)
 	if err != nil {
 		t.Fatalf("CheckSafety failed: %v", err)
 	}
+	if !hasRule(result.Findings, "SECRET-AWS-KEY") {
+		t.Error("bundled ignore_paths must not hide findings")
+	}
 
-	for _, f := range result.Findings {
-		if f.RuleID == "SECRET-AWS-KEY" {
-			t.Error("expected AWS key in vendor/ to be ignored, but found it")
-		}
+	// ...but a trusted user config can; the finding is then listed as suppressed.
+	userCfgPath := filepath.Join(t.TempDir(), "askcheck.yaml")
+	if err := os.WriteFile(userCfgPath, []byte("ignore_paths:\n  - \"vendor/**\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	userCfg, err := LoadCheckConfigFile(userCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = CheckSafetyWithOptions(tmpDir, ScanOptions{UserConfig: userCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasRule(result.Findings, "SECRET-AWS-KEY") {
+		t.Error("trusted ignore_paths should suppress the finding")
+	}
+	if !hasRule(result.Suppressed, "SECRET-AWS-KEY") {
+		t.Error("suppressed finding must still be reported in Suppressed")
 	}
 }
 

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,17 +17,50 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/skill"
+	"github.com/yeasy/ask/internal/ui"
+)
+
+// Exit codes of `ask check` (also used by `ask audit`).
+const (
+	exitCheckClean    = 0 // no finding at or above the fail threshold
+	exitCheckFindings = 1 // findings at or above the fail threshold
+	exitCheckError    = 2 // usage error, target not found, or a skill could not be scanned
 )
 
 // checkCmd represents the check command
 var checkCmd = &cobra.Command{
-	Use:   "check [skill-path]",
+	Use:   "check [skill-path | project-path | owner/repo[/path]]",
 	Short: "Check a skill for security issues",
-	Long: `Analyze a skill directory for potential security risks, 
-including hardcoded secrets, dangerous commands, and network activity.
+	Long: `Scan agent skills for security risks: hardcoded secrets, dangerous or
+obfuscated commands, data exfiltration, prompt injection (including hidden
+Unicode), disguised binaries, symlinks escaping the skill, and SKILL.md
+format problems.
 
-If skill-path is not provided, the current directory is checked.
-If the current directory is not a skill, all installed skills across all agents are checked.`,
+TARGET
+  A skill directory (contains SKILL.md) is scanned directly. Any other
+  directory is scanned as a project: every skill in .agent/skills, skills/,
+  agent directories (.claude/skills, ...) and the tree below it is checked.
+  Without an argument the current directory is used. A GitHub reference
+  (owner/repo[/path] or https://github.com/owner/repo) is cloned to a
+  temporary directory and scanned.
+
+EXIT CODES
+  0  no findings at or above the fail threshold
+  1  findings at or above the fail threshold
+  2  usage error, target not found, or a skill could not be scanned
+  The fail threshold is CRITICAL by default; with --ci it is --severity.
+
+SUPPRESSIONS
+  A trusted .askcheck.yaml (--config, else ./.askcheck.yaml or the project
+  root's, else ~/.ask/askcheck.yaml) may suppress any finding by rule ID,
+  path or both. A .askcheck.yaml inside a skill may only add rules and
+  silence INFO rules. Inline "ask:ignore RULE-ID reason" comments suppress
+  non-CRITICAL findings on that line and the next (disable with --strict).
+  Suppressed findings are always listed separately and never hidden.`,
+	Example: `  ask check ./my-skill
+  ask check . --ci                      # fail on warnings and criticals
+  ask check . --format sarif -o ask.sarif
+  ask check anthropics/skills/skills/pdf --format json`,
 	Args: cobra.MaximumNArgs(1),
 	Run:  runCheck,
 }
@@ -32,131 +68,269 @@ If the current directory is not a skill, all installed skills across all agents 
 var outputFile string
 
 func init() {
-	checkCmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write report to file (supports .md, .html/.htm, .json, .sarif)")
-	checkCmd.Flags().Bool("ci", false, "CI mode: exit with non-zero code on any findings at or above severity threshold")
+	checkCmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write report to file (format from --format or extension: .md, .html, .json, .sarif)")
+	checkCmd.Flags().Bool("ci", false, "CI mode: exit 1 on any finding at or above --severity (default: only CRITICAL fails)")
 	checkCmd.Flags().String("severity", "warning", "Minimum severity to report: info, warning, critical")
 	checkCmd.Flags().String("format", "", "Output format: console (default), json, html, markdown, sarif")
+	checkCmd.Flags().String("config", "", "Trusted .askcheck.yaml with suppressions and custom rules")
+	checkCmd.Flags().Bool("strict", false, "Ignore inline ask:ignore comments (recommended for third-party skills)")
 	checkCmd.Flags().Bool("watch", false, "Watch mode: re-check on file changes")
 }
 
-func filterBySeverity(result *skill.CheckResult, minSeverity string) *skill.CheckResult {
-	filtered := &skill.CheckResult{
-		SkillName:      result.SkillName,
-		ScannedModules: result.ScannedModules,
-	}
-	for _, f := range result.Findings {
-		switch minSeverity {
-		case "critical":
-			if f.Severity == skill.SeverityCritical {
-				filtered.Findings = append(filtered.Findings, f)
-			}
-		case "warning":
-			if f.Severity == skill.SeverityCritical || f.Severity == skill.SeverityWarning {
-				filtered.Findings = append(filtered.Findings, f)
-			}
-		default: // "info"
-			filtered.Findings = append(filtered.Findings, f)
-		}
-	}
-	return filtered
+type checkOptions struct {
+	target     string
+	hasArg     bool
+	output     string
+	format     string
+	severity   string
+	configPath string
+	ci         bool
+	strict     bool
+	watch      bool
 }
 
 func runCheck(cmd *cobra.Command, args []string) {
-	var targetPath string
-	var err error
-
-	// Determine target path
+	o := checkOptions{output: outputFile}
 	if len(args) > 0 {
-		targetPath, err = filepath.Abs(args[0])
+		o.target, o.hasArg = args[0], true
+	}
+	o.ci, _ = cmd.Flags().GetBool("ci")
+	o.severity, _ = cmd.Flags().GetString("severity")
+	o.format, _ = cmd.Flags().GetString("format")
+	o.configPath, _ = cmd.Flags().GetString("config")
+	o.strict, _ = cmd.Flags().GetBool("strict")
+	o.watch, _ = cmd.Flags().GetBool("watch")
+
+	if code := executeCheck(o, os.Stdout, os.Stderr); code != exitCheckClean {
+		os.Exit(code)
+	}
+}
+
+// filterBySeverity returns a copy of result keeping findings at or above
+// minSeverity (unknown values keep everything).
+func filterBySeverity(result *skill.CheckResult, minSeverity string) *skill.CheckResult {
+	filtered := *result
+	minSev, err := skill.ParseSeverity(minSeverity)
+	if err != nil {
+		minSev = skill.SeverityInfo
+	}
+	keep := func(in []skill.Finding) []skill.Finding {
+		var out []skill.Finding
+		for _, f := range in {
+			if f.Severity.AtLeast(minSev) {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	filtered.Findings = keep(result.Findings)
+	filtered.Suppressed = keep(result.Suppressed)
+	return &filtered
+}
+
+func hasCriticalIssues(result *skill.CheckResult) bool {
+	return result.HasFindingsAtOrAbove(skill.SeverityCritical)
+}
+
+// reportFormatForFile infers the report format from a file extension.
+func reportFormatForFile(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".html", ".htm":
+		return "html"
+	case ".json":
+		return "json"
+	case ".sarif":
+		return "sarif"
+	default:
+		return "markdown"
+	}
+}
+
+var remoteTargetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]*/[A-Za-z0-9_.\-]+(?:/[^\s]*)?$`)
+
+// looksRemote reports whether target is a GitHub reference rather than a local path.
+func looksRemote(target string) bool {
+	if strings.HasPrefix(target, "https://github.com/") {
+		return true
+	}
+	if strings.HasPrefix(target, ".") || strings.HasPrefix(target, "/") || strings.HasPrefix(target, "~") ||
+		filepath.IsAbs(target) || strings.Contains(target, `\`) {
+		return false
+	}
+	return remoteTargetRe.MatchString(target)
+}
+
+func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
+	minSev, err := skill.ParseSeverity(o.severity)
+	if err != nil {
+		fprintf(stderr, "Error: --severity: %v\n", err)
+		return exitCheckError
+	}
+	format := strings.ToLower(strings.TrimSpace(o.format))
+	if format == "console" {
+		format = ""
+	}
+	if format != "" {
+		if format = skill.NormalizeReportFormat(format); format == "" {
+			fprintf(stderr, "Error: --format %q is not supported (use console, json, html, markdown or sarif)\n", o.format)
+			return exitCheckError
+		}
+	}
+	if format == "" && o.output != "" {
+		format = reportFormatForFile(o.output)
+	}
+	failOn := skill.SeverityCritical
+	if o.ci {
+		failOn = minSev
+	}
+
+	// Resolve the target.
+	var targetPath, label string
+	remote := false
+	switch {
+	case !o.hasArg:
+		if targetPath, err = os.Getwd(); err != nil {
+			fprintf(stderr, "Error getting current directory: %v\n", err)
+			return exitCheckError
+		}
+		label = formatPathForDisplay(targetPath)
+	default:
+		if _, statErr := os.Stat(o.target); statErr == nil {
+			if targetPath, err = filepath.Abs(o.target); err != nil {
+				fprintf(stderr, "Error resolving path: %v\n", err)
+				return exitCheckError
+			}
+			label = formatPathForDisplay(targetPath)
+			break
+		} else if !looksRemote(o.target) {
+			fprintf(stderr, "Error: %s: no such file or directory\n", o.target)
+			return exitCheckError
+		}
+		if config.IsOffline() {
+			fprintf(stderr, "Error: %s is not a local path and offline mode prevents cloning it\n", o.target)
+			return exitCheckError
+		}
+		fprintf(stderr, "Fetching %s...\n", o.target)
+		cloneRoot, clonedPath, cloneErr := cloneForScore(o.target)
+		if cloneErr != nil {
+			fprintf(stderr, "Error: %s is neither a local path nor a cloneable GitHub repository: %v\n", o.target, cloneErr)
+			return exitCheckError
+		}
+		defer func() { _ = os.RemoveAll(cloneRoot) }()
+		targetPath, label, remote = clonedPath, o.target, true
+	}
+	if fi, statErr := os.Stat(targetPath); statErr != nil || !fi.IsDir() {
+		fprintf(stderr, "Error: %s is not a directory\n", label)
+		return exitCheckError
+	}
+
+	isSkill := skill.FindSkillMD(targetPath)
+	userCfg, err := loadCheckUserConfig(o.configPath, targetPath, isSkill, remote, stderr)
+	if err != nil {
+		fprintf(stderr, "Error: %v\n", err)
+		return exitCheckError
+	}
+	scanOpts := skill.ScanOptions{UserConfig: userCfg, HonorInline: !o.strict}
+
+	if o.watch {
+		runWatchMode(targetPath, o.severity, scanOpts)
+		return exitCheckClean
+	}
+
+	var result *skill.CheckResult
+	if isSkill {
+		result, err = skill.CheckSafetyWithOptions(targetPath, scanOpts)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error resolving path: %v\n", err)
-			os.Exit(1)
+			fprintf(stderr, "Error checking skill: %v\n", err)
+			return exitCheckError
 		}
 	} else {
-		targetPath, err = os.Getwd()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error getting current directory: %v\n", err)
-			os.Exit(1)
+		var found int
+		result, found = scanProject(targetPath, label, scanOpts, stderr)
+		if found == 0 {
+			fprintf(stderr, "No skills found in %s.\n", label)
 		}
 	}
 
-	// Get new flags
-	ciMode, _ := cmd.Flags().GetBool("ci")
-	severityFilter, _ := cmd.Flags().GetString("severity")
-	format, _ := cmd.Flags().GetString("format")
-	watchMode, _ := cmd.Flags().GetBool("watch")
+	filtered := filterBySeverity(result, o.severity)
+	opts := skill.ReportOptions{ToolVersion: Version, FailOn: failOn, MinSeverity: minSev}
 
-	// Watch mode
-	if watchMode {
-		runWatchMode(targetPath, severityFilter)
-		return
-	}
-
-	// Check if the target itself is a skill
-	if skill.FindSkillMD(targetPath) {
-		if len(args) == 0 {
-			fmt.Printf("Checking skill in current directory...\n")
+	if format == "" {
+		printConsoleReport(stdout, filtered, opts, !isSkill)
+	} else {
+		content, renderErr := skill.RenderReport(filtered, format, opts)
+		if renderErr != nil {
+			fprintf(stderr, "Error generating report: %v\n", renderErr)
+			return exitCheckError
 		}
-
-		result, err := checkSingleSkill(targetPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error checking skill: %v\n", err)
-			os.Exit(1)
-		}
-
-		// Ensure module name is set
-		for i := range result.Findings {
-			if result.Findings[i].Module == "" {
-				result.Findings[i].Module = result.SkillName
+		if o.output != "" {
+			if writeErr := os.WriteFile(o.output, []byte(content), 0600); writeErr != nil {
+				fprintf(stderr, "Error writing report to %s: %v\n", o.output, writeErr)
+				return exitCheckError
 			}
-		}
-
-		// Filter by severity
-		result = filterBySeverity(result, severityFilter)
-
-		// Handle output based on format
-		if format == "sarif" {
-			content, err := skill.GenerateSARIFReport(result, Version)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error generating SARIF report: %v\n", err)
-				os.Exit(1)
-			}
-			if outputFile != "" {
-				if err := os.WriteFile(outputFile, []byte(content), 0600); err != nil {
-					fmt.Fprintf(os.Stderr, "Error writing report: %v\n", err)
-					os.Exit(1)
-				}
-				fmt.Fprintf(os.Stderr, "SARIF report saved to %s\n", outputFile)
-			} else {
-				fmt.Println(content)
-			}
-		} else if outputFile != "" {
-			handleReport(result, outputFile)
+			c, w, i := filtered.CountBySeverity()
+			fprintf(stderr, "%s report saved to %s (%d critical, %d warning, %d info, %d suppressed)\n",
+				strings.ToUpper(format), o.output, c, w, i, len(filtered.Suppressed))
 		} else {
-			printReport(result)
+			fprintln(stdout, content)
 		}
-
-		// Handle CI mode
-		if ciMode && len(result.Findings) > 0 {
-			os.Exit(1)
-		}
-
-		// Default behavior: exit on critical issues
-		if !ciMode && hasCriticalIssues(result) {
-			os.Exit(1)
-		}
-		return
 	}
 
-	// Not a skill? Scan as a project
-	label := "project skills"
-	if len(args) > 0 {
-		label = args[0]
-	} else {
-		fmt.Println("Current directory is not a skill. Scanning project skills...")
+	if len(result.Errors) > 0 {
+		fprintf(stderr, "Error: %d skill(s) could not be scanned.\n", len(result.Errors))
+		return exitCheckError
 	}
+	if !skill.Passed(filtered, failOn) {
+		return exitCheckFindings
+	}
+	return exitCheckClean
+}
 
-	scanProject(targetPath, label)
+// loadCheckUserConfig returns the trusted check configuration: --config, else
+// .askcheck.yaml in the project root (project scans of local paths) or the
+// current directory (when it is not inside the scanned skill), else
+// ~/.ask/askcheck.yaml. Configs inside cloned remote repositories are never trusted.
+func loadCheckUserConfig(explicit, targetPath string, isSkill, remote bool, stderr io.Writer) (*skill.CheckConfig, error) {
+	if explicit != "" {
+		cfg, err := skill.LoadCheckConfigFile(explicit)
+		if err != nil {
+			return nil, fmt.Errorf("--config: %w", err)
+		}
+		return cfg, nil
+	}
+	var candidates []string
+	if !remote && !isSkill {
+		candidates = append(candidates, skill.FindCheckConfig(targetPath))
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		inside := false
+		if isSkill {
+			if rel, relErr := filepath.Rel(targetPath, cwd); relErr == nil && !strings.HasPrefix(rel, "..") {
+				inside = true
+			}
+		}
+		if !inside {
+			candidates = append(candidates, skill.FindCheckConfig(cwd))
+		}
+	}
+	if dir, err := config.GetGlobalConfigDir(); err == nil {
+		p := filepath.Join(dir, "askcheck.yaml")
+		if fi, statErr := os.Stat(p); statErr == nil && fi.Mode().IsRegular() {
+			candidates = append(candidates, p)
+		}
+	}
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		cfg, err := skill.LoadCheckConfigFile(p)
+		if err != nil {
+			return nil, err
+		}
+		fprintf(stderr, "Using check configuration %s\n", formatPathForDisplay(cfg.Path()))
+		return cfg, nil
+	}
+	return nil, nil
 }
 
 func formatPathForDisplay(path string) string {
@@ -164,6 +338,9 @@ func formatPathForDisplay(path string) string {
 	if err == nil {
 		rel, err := filepath.Rel(cwd, path)
 		if err == nil && !strings.HasPrefix(rel, "..") {
+			if rel == "." {
+				return "."
+			}
 			return rel
 		}
 	}
@@ -176,345 +353,273 @@ func formatPathForDisplay(path string) string {
 	return path
 }
 
-func checkSingleSkill(absPath string) (*skill.CheckResult, error) {
-	return skill.CheckSafety(absPath)
-}
-
-func hasCriticalIssues(result *skill.CheckResult) bool {
-	if result == nil {
-		return false
+// installedSkillRoots returns the directories where skills are installed for
+// a project (or globally): the ASK skills dir, the configured skills_dir and
+// tool targets, and every supported agent's directory.
+func installedSkillRoots(projectRoot string, global bool) []string {
+	var roots []string
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(projectRoot, p)
+		}
+		roots = append(roots, filepath.Clean(p))
 	}
-	for _, f := range result.Findings {
-		if f.Severity == skill.SeverityCritical {
-			return true
+	agents := config.GetSupportedAgentNames()
+	if global {
+		if dir, err := config.GetGlobalSkillsDir(); err == nil {
+			add(dir)
+		}
+		for _, name := range agents {
+			if dir, err := config.GetAgentSkillsDir(config.AgentType(name), true); err == nil {
+				add(dir)
+			}
+		}
+		return dedupeStrings(roots)
+	}
+	add(config.DefaultSkillsDir)
+	if cwd, err := os.Getwd(); err == nil && sameDir(cwd, projectRoot) {
+		// ask.yaml is resolved relative to the working directory.
+		if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+			add(cfg.GetSkillsDir())
+			for _, d := range cfg.GetEnabledSkillsDirs() {
+				add(d)
+			}
 		}
 	}
-	return false
+	for _, name := range agents {
+		add(config.SupportedAgents[config.AgentType(name)].ProjectDir)
+	}
+	return dedupeStrings(roots)
 }
 
-func handleReport(result *skill.CheckResult, filename string) {
-	ext := filepath.Ext(filename)
+func sameDir(a, b string) bool {
+	ai, err1 := os.Stat(a)
+	bi, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(ai, bi)
+}
 
-	var content string
-	var err error
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := in[:0]
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
-	if ext == ".sarif" {
-		content, err = skill.GenerateSARIFReport(result, Version)
+// scanProject scans every skill in a project and aggregates the results.
+// Skills that cannot be scanned are recorded in result.Errors (never ignored).
+func scanProject(rootDir, label string, opts skill.ScanOptions, progress io.Writer) (*skill.CheckResult, int) {
+	roots := append(installedSkillRoots(rootDir, false), rootDir, filepath.Join(rootDir, "skills"))
+	found, broken := skill.DiscoverSkills(dedupeStrings(roots))
+
+	aggregated := &skill.CheckResult{SkillName: label, Findings: []skill.Finding{}}
+	for _, b := range broken {
+		fprintf(progress, "Warning: broken skill link %s -> %s\n", ui.Sanitize(formatPathForDisplay(b.Path)), ui.Sanitize(b.Target))
+	}
+	for _, d := range found {
+		display := formatPathForDisplay(d.Path)
+		fprintf(progress, "Checking %s...\n", ui.Sanitize(display))
+		prefix, relErr := filepath.Rel(rootDir, d.Path)
+		if relErr != nil || strings.HasPrefix(prefix, "..") {
+			prefix = filepath.Base(d.Path)
+		}
+		skillOpts := opts
+		skillOpts.PathPrefix = filepath.ToSlash(prefix)
+		result, err := skill.CheckSafetyWithOptions(d.Path, skillOpts)
+		if err != nil {
+			msg := fmt.Sprintf("%s: %v", display, err)
+			fprintf(progress, "  %s %s\n", color.RedString("error:"), ui.Sanitize(msg))
+			aggregated.Errors = append(aggregated.Errors, msg)
+			continue
+		}
+		// Label modules by their path: unique, and not controlled by the
+		// (untrusted) name in SKILL.md.
+		label := filepath.ToSlash(prefix)
+		result.SkillName = label
+		for i := range result.Findings {
+			result.Findings[i].Module = label
+		}
+		for i := range result.Suppressed {
+			result.Suppressed[i].Module = label
+		}
+		result.ScannedModules = []string{label}
+		aggregated.Merge(result, prefix)
+	}
+	return aggregated, len(found)
+}
+
+// ------------------------------------------------------------ console
+
+// fprintf and fprintln write console output; write errors (e.g. a closed
+// pipe) are deliberately ignored, as for fmt.Printf.
+func fprintf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+
+func fprintln(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
+
+func severityLabel(s skill.Severity) string {
+	switch s {
+	case skill.SeverityCritical:
+		return color.New(color.FgRed, color.Bold).Sprint("CRITICAL")
+	case skill.SeverityWarning:
+		return color.YellowString("WARNING ")
+	default:
+		return color.BlueString("INFO    ")
+	}
+}
+
+// printConsoleReport prints a human-readable report. All untrusted text is
+// sanitized so file content cannot inject terminal escape sequences.
+func printConsoleReport(w io.Writer, result *skill.CheckResult, opts skill.ReportOptions, project bool) {
+	title := ui.Sanitize(result.SkillName)
+	if project {
+		fprintf(w, "\nSecurity report for %s (%d skill(s))\n", color.CyanString(title), len(result.ScannedModules))
 	} else {
-		format := "md"
-		switch ext {
-		case ".html", ".htm":
-			format = "html"
-		case ".json":
-			format = "json"
+		fprintf(w, "\nSecurity report for %s\n", color.CyanString(title))
+	}
+	rule := strings.Repeat("─", 60)
+	fprintln(w, rule)
+
+	findings := sortFindingsForConsole(result.Findings)
+	if len(findings) == 0 {
+		fprintf(w, "%s No findings at or above %s.\n", color.GreenString("✓"), strings.ToLower(string(opts.MinSeverity)))
+	}
+	currentModule := ""
+	for _, f := range findings {
+		if project && f.Module != currentModule {
+			currentModule = f.Module
+			fprintf(w, "\n%s\n", color.New(color.Bold).Sprint(ui.Sanitize(currentModule)))
 		}
-		content, err = skill.GenerateReport(result, format)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error generating report: %v\n", err)
-		os.Exit(1)
-	}
-
-	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
-		fmt.Fprintf(os.Stderr, "Error writing report to %s: %v\n", filename, err)
-		os.Exit(1)
-	}
-
-	fmt.Printf("\n%s Security report saved to %s\n", color.GreenString("✓"), filename)
-
-	if hasCriticalIssues(result) {
-		fmt.Printf("%s Found critical issues. Please review the report.\n", color.RedString("!"))
-	}
-}
-
-func printReport(result *skill.CheckResult) {
-	fmt.Printf("\nSecurity Report for: %s\n", color.CyanString(result.SkillName))
-	fmt.Println("----------------------------------------")
-
-	if len(result.Findings) == 0 {
-		color.Green("✓ No issues found. Skill appears safe.\n")
-		return
-	}
-
-	criticals := 0
-	warnings := 0
-	infos := 0
-
-	for _, finding := range result.Findings {
-		switch finding.Severity {
-		case skill.SeverityCritical:
-			criticals++
-			printFinding(color.RedString("[CRITICAL]"), finding)
-		case skill.SeverityWarning:
-			warnings++
-			printFinding(color.YellowString("[WARNING] "), finding)
-		case skill.SeverityInfo:
-			infos++
-			printFinding(color.BlueString("[INFO]    "), finding)
+		fprintf(w, "%s %s %s\n", severityLabel(f.Severity), color.New(color.Faint).Sprint(ui.Sanitize(f.RuleID)), ui.Sanitize(f.Description))
+		fprintf(w, "         at %s\n", ui.Sanitize(consoleLocation(f)))
+		if f.Match != "" {
+			fprintf(w, "         match: %s\n", ui.Sanitize(f.Match))
+		}
+		if f.Remediation != "" && f.Severity != skill.SeverityInfo {
+			fprintf(w, "         fix: %s\n", ui.Sanitize(f.Remediation))
 		}
 	}
 
-	fmt.Println("----------------------------------------")
-	fmt.Printf("Summary: %d Critical, %d Warning, %d Info\n", criticals, warnings, infos)
-}
-
-func printCompactReport(result *skill.CheckResult) {
-	if result == nil {
-		return
-	}
-	if len(result.Findings) == 0 {
-		fmt.Printf("  %s %s: No issues\n", color.GreenString("✓"), result.SkillName)
-		return
-	}
-
-	criticals := 0
-	warnings := 0
-	for _, f := range result.Findings {
-		switch f.Severity {
-		case skill.SeverityCritical:
-			criticals++
-		case skill.SeverityWarning:
-			warnings++
-		}
-	}
-
-	if criticals > 0 {
-		fmt.Printf("  %s %s: %d Critical, %d Warnings\n", color.RedString("!"), result.SkillName, criticals, warnings)
+	if project {
+		var clean []string
+		with := map[string]bool{}
 		for _, f := range result.Findings {
-			if f.Severity == skill.SeverityCritical {
-				fmt.Printf("    - %s: %s\n", f.RuleID, f.Description)
+			with[f.Module] = true
+		}
+		for _, m := range result.ScannedModules {
+			if !with[m] {
+				clean = append(clean, ui.Sanitize(m))
 			}
 		}
-	} else if warnings > 0 {
-		fmt.Printf("  %s %s: %d Warnings\n", color.YellowString("!"), result.SkillName, warnings)
-	} else {
-		// Only info
-		fmt.Printf("  %s %s: OK (Info only)\n", color.GreenString("✓"), result.SkillName)
-	}
-}
-
-func printFinding(prefix string, finding skill.Finding) {
-	fmt.Printf("%s %s\n", prefix, finding.Description)
-	fmt.Printf("  File: %s:%d\n", finding.File, finding.Line)
-	fmt.Printf("  Match: %s\n\n", finding.Match)
-}
-
-// scanProject scans a project root for skills in known directories
-func scanProject(rootDir string, label string) {
-	// Define directories to check. Order matters for precedence implicitly if we were deduplicating skills by name,
-	// but here we report everything.
-	// 1. .agent/skills (Default)
-	// 2. <agent> project dirs (e.g. .claude/skills)
-	// 3. skills (Generic)
-	// 4. . (Root - for flat repos)
-	searchDirs := []string{config.DefaultSkillsDir, "skills", "."}
-	for _, agentConfig := range config.SupportedAgents {
-		searchDirs = append(searchDirs, agentConfig.ProjectDir)
-	}
-
-	// Deduplicate search dirs
-	uniqueDirs := make(map[string]bool)
-	var dirs []string
-	for _, d := range searchDirs {
-		if !uniqueDirs[d] {
-			uniqueDirs[d] = true
-			dirs = append(dirs, d)
+		if len(clean) > 0 {
+			sort.Strings(clean)
+			fprintf(w, "\n%s Clean: %s\n", color.GreenString("✓"), strings.Join(clean, ", "))
 		}
 	}
 
-	foundSkills := 0
-	issuesFound := false
-	cwd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error getting current directory: %v\n", err)
-		return
-	}
-
-	// Aggregate results
-	// Use formatted path for display if it looks like a path
-	displayLabel := label
-	if filepath.IsAbs(label) || strings.Contains(label, string(os.PathSeparator)) || label == "." {
-		displayLabel = formatPathForDisplay(label)
-	}
-
-	// If display label resolves to ".", it's confusing in a static report. Use absolute or home-relative path instead.
-	if displayLabel == "." {
-		if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(rootDir, home) {
-			displayLabel = "~" + strings.TrimPrefix(rootDir, home)
-		} else {
-			displayLabel = rootDir
-		}
-	}
-
-	aggregatedResult := &skill.CheckResult{
-		SkillName: displayLabel,
-		Findings:  []skill.Finding{},
-	}
-
-	// Track examined paths to avoid duplicate scans if nested dirs overlap
-	// (e.g. scanning "." and "skills" - "." covers "skills")
-	scannedPaths := make(map[string]bool)
-
-	for _, relDir := range dirs {
-		startDir := filepath.Join(rootDir, relDir)
-
-		// If we already scanned this directory (or a parent of it) as part of "." scan, strictly speaking we might double scan.
-		// However, "WalkDir" on "." will cover everything.
-		// If "." is in the list, it effectively supersedes others if they are subdirs of it.
-		// To keep it simple and robust: we will walk each requested dir.
-		// Inside walk, we check unique SKILL.md paths.
-
-		if walkErr := filepath.WalkDir(startDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil // Skip errors
+	if len(result.Suppressed) > 0 {
+		fprintf(w, "\nSuppressed (%d):\n", len(result.Suppressed))
+		for i, f := range sortFindingsForConsole(result.Suppressed) {
+			if i == 10 {
+				fprintf(w, "  … %d more (use --format json to list all)\n", len(result.Suppressed)-10)
+				break
 			}
-
-			if d.IsDir() {
-				// Optimization: Skip large non-skill directories
-				switch d.Name() {
-				case ".git", "node_modules", "vendor", ".venv", "venv",
-					"__pycache__", ".next", ".nuxt", "dist", "build",
-					".cache", ".gradle", ".cargo", "target", ".tox":
-					return filepath.SkipDir
-				}
-
-				// Check if this directory is a skill
-				if skill.FindSkillMD(path) {
-					// Use absolute path for uniqueness check
-					absPath, absErr := filepath.Abs(path)
-					if absErr != nil {
-						return nil // Skip this path on error
-					}
-					if scannedPaths[absPath] {
-						return filepath.SkipDir // Already scanned this skill
-					}
-					scannedPaths[absPath] = true
-
-					foundSkills++
-					displayPath := formatPathForDisplay(path)
-					fmt.Printf("Checking %s...\n", displayPath)
-
-					result, err := checkSingleSkill(path)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "  Error checking skill: %v\n", err)
-						return nil
-					}
-
-					printCompactReport(result)
-					if hasCriticalIssues(result) {
-						issuesFound = true
-					}
-
-					// Add to aggregated results
-					relSkillPath, relErr := filepath.Rel(cwd, path)
-					if relErr != nil || relSkillPath == "" || strings.HasPrefix(relSkillPath, "..") {
-						relSkillPath, relErr = filepath.Rel(rootDir, path)
-					}
-					if relErr != nil || relSkillPath == "" || strings.HasPrefix(relSkillPath, "..") {
-						relSkillPath = filepath.Base(path)
-					}
-
-					for _, f := range result.Findings {
-						if f.Module == "" {
-							f.Module = result.SkillName
-						}
-						f.File = filepath.Join(relSkillPath, f.File)
-						aggregatedResult.Findings = append(aggregatedResult.Findings, f)
-					}
-
-					// Track scanned module
-					aggregatedResult.ScannedModules = append(aggregatedResult.ScannedModules, result.SkillName)
-
-					// If we found a skill, we typically don't scan subdirectories of a skill
-					// (nested skills are rare/discouraged), but to be safe we can continue or skip.
-					// Let's SkipDir to avoid scanning internal directories of a skill as potential skills.
-					return filepath.SkipDir
+			by := ""
+			if f.Suppression != nil {
+				by = f.Suppression.Kind
+				if f.Suppression.Reason != "" {
+					by += ": " + f.Suppression.Reason
 				}
 			}
-			return nil
-		}); walkErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to scan %s: %v\n", startDir, walkErr)
+			fprintf(w, "  %-8s %s at %s (%s)\n", f.Severity, ui.Sanitize(f.RuleID), ui.Sanitize(consoleLocation(f)), ui.Sanitize(by))
 		}
 	}
+	for _, e := range result.Errors {
+		fprintf(w, "%s %s\n", color.RedString("Scan error:"), ui.Sanitize(e))
+	}
 
-	if foundSkills == 0 {
-		fmt.Printf("No skills found in %s (checked recursively).\n", rootDir)
+	fprintln(w, rule)
+	c, wn, i := result.CountBySeverity()
+	fprintf(w, "Summary: %d critical, %d warning, %d info · %d suppressed · %d file(s) scanned\n",
+		c, wn, i, len(result.Suppressed), result.Stats.FilesScanned)
+	if skill.Passed(result, opts.FailOn) {
+		fprintf(w, "Result: %s\n", color.GreenString("PASS"))
 	} else {
-		fmt.Printf("\nScanned %d skills.\n", foundSkills)
-
-		if outputFile != "" {
-			handleReport(aggregatedResult, outputFile)
-		}
-	}
-
-	if issuesFound {
-		fmt.Println(color.RedString("\nCritical issues found in one or more skills."))
-		os.Exit(1)
+		fprintf(w, "Result: %s (findings at or above %s)\n", color.RedString("FAIL"), strings.ToLower(string(opts.FailOn)))
 	}
 }
 
-func runWatchMode(targetPath, severityFilter string) {
+func consoleLocation(f skill.Finding) string {
+	switch {
+	case f.File == "":
+		return "(skill)"
+	case f.Line > 0:
+		return fmt.Sprintf("%s:%d", f.File, f.Line)
+	default:
+		return f.File
+	}
+}
+
+func sortFindingsForConsole(in []skill.Finding) []skill.Finding {
+	out := append([]skill.Finding(nil), in...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Module != out[j].Module {
+			return out[i].Module < out[j].Module
+		}
+		ri, rj := skill.SeverityRank(out[i].Severity), skill.SeverityRank(out[j].Severity)
+		if ri != rj {
+			return ri > rj
+		}
+		if out[i].File != out[j].File {
+			return out[i].File < out[j].File
+		}
+		return out[i].Line < out[j].Line
+	})
+	return out
+}
+
+// ------------------------------------------------------------ watch
+
+func runWatchMode(targetPath, severityFilter string, opts skill.ScanOptions) {
 	displayPath := formatPathForDisplay(targetPath)
-	fmt.Printf("Watching for changes in %s... (Ctrl+C to stop)\n\n", color.CyanString(displayPath))
+	fmt.Printf("Watching for changes in %s... (Ctrl+C to stop)\n\n", color.CyanString(ui.Sanitize(displayPath)))
 
 	// Run initial check
-	printWatchResult("initial scan", targetPath, severityFilter)
+	printWatchResult("initial scan", targetPath, severityFilter, opts)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	err := skill.WatchAndCheck(ctx, targetPath, func(event string, result *skill.CheckResult, checkErr error) {
+	err := skill.WatchAndCheckWithOptions(ctx, targetPath, opts, func(event string, result *skill.CheckResult, checkErr error) {
 		timestamp := time.Now().Format("15:04:05")
+		event = ui.Sanitize(event)
 		if checkErr != nil {
-			fmt.Fprintf(os.Stderr, "[%s] %s error: %v\n", color.YellowString(timestamp), event, checkErr)
+			fmt.Fprintf(os.Stderr, "[%s] %s error: %v\n", color.YellowString(timestamp), event, ui.Sanitize(checkErr.Error()))
 			return
 		}
 
-		// Filter by severity
 		filtered := filterBySeverity(result, severityFilter)
-
-		if len(filtered.Findings) == 0 {
-			fmt.Printf("[%s] %s modified → %s\n",
-				color.YellowString(timestamp),
-				event,
-				color.GreenString("0 issues ✓"))
-		} else {
-			criticals := 0
-			warnings := 0
-			infos := 0
-			for _, f := range filtered.Findings {
-				switch f.Severity {
-				case skill.SeverityCritical:
-					criticals++
-				case skill.SeverityWarning:
-					warnings++
-				case skill.SeverityInfo:
-					infos++
-				}
-			}
-			summary := fmt.Sprintf("%d critical, %d warning, %d info",
-				criticals, warnings, infos)
-			if criticals > 0 {
-				fmt.Printf("[%s] %s modified → %s\n",
-					color.YellowString(timestamp),
-					event,
-					color.RedString(summary))
-			} else {
-				fmt.Printf("[%s] %s modified → %s\n",
-					color.YellowString(timestamp),
-					event,
-					color.YellowString(summary))
-			}
-			// Show critical findings inline
-			for _, f := range filtered.Findings {
-				if f.Severity == skill.SeverityCritical {
-					fmt.Printf("    %s %s: %s (%s:%d)\n",
-						color.RedString("!"),
-						f.RuleID,
-						f.Description,
-						f.File,
-						f.Line)
-				}
+		criticals, warnings, infos := filtered.CountBySeverity()
+		if criticals+warnings+infos == 0 {
+			fmt.Printf("[%s] %s modified → %s\n", color.YellowString(timestamp), event, color.GreenString("0 issues ✓"))
+			return
+		}
+		summary := fmt.Sprintf("%d critical, %d warning, %d info", criticals, warnings, infos)
+		paint := color.YellowString
+		if criticals > 0 {
+			paint = color.RedString
+		}
+		fmt.Printf("[%s] %s modified → %s\n", color.YellowString(timestamp), event, paint(summary))
+		for _, f := range filtered.Findings {
+			if f.Severity == skill.SeverityCritical {
+				fmt.Printf("    %s %s: %s (%s)\n", color.RedString("!"), ui.Sanitize(f.RuleID),
+					ui.Sanitize(f.Description), ui.Sanitize(consoleLocation(f)))
 			}
 		}
 	})
@@ -522,13 +627,13 @@ func runWatchMode(targetPath, severityFilter string) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "Watch error: %v\n", err)
 		stop()
-		os.Exit(1)
+		os.Exit(exitCheckError)
 	}
 }
 
-func printWatchResult(event, targetPath, severityFilter string) {
+func printWatchResult(event, targetPath, severityFilter string, opts skill.ScanOptions) {
 	timestamp := time.Now().Format("15:04:05")
-	result, err := skill.CheckSafety(targetPath)
+	result, err := skill.CheckSafetyWithOptions(targetPath, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] %s error: %v\n", color.YellowString(timestamp), event, err)
 		return
@@ -536,14 +641,8 @@ func printWatchResult(event, targetPath, severityFilter string) {
 
 	filtered := filterBySeverity(result, severityFilter)
 	if len(filtered.Findings) == 0 {
-		fmt.Printf("[%s] %s → %s\n",
-			color.YellowString(timestamp),
-			event,
-			color.GreenString("0 issues ✓"))
+		fmt.Printf("[%s] %s → %s\n", color.YellowString(timestamp), event, color.GreenString("0 issues ✓"))
 	} else {
-		fmt.Printf("[%s] %s → %d issues found\n",
-			color.YellowString(timestamp),
-			event,
-			len(filtered.Findings))
+		fmt.Printf("[%s] %s → %d issues found\n", color.YellowString(timestamp), event, len(filtered.Findings))
 	}
 }

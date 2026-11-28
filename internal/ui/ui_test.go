@@ -5,6 +5,27 @@ import (
 	"testing"
 )
 
+func TestSanitize(t *testing.T) {
+	cases := map[string]string{
+		"plain text":            "plain text",
+		"tab\there":             "tab here",
+		"\x1b]0;title\x07":      `\x1b]0;title\x07`,
+		"red\x1b[31mtext":       `red\x1b[31mtext`,
+		"line1\nline2\r":        `line1\x0aline2\x0d`,
+		"bidi\u202eevil":        `bidi\u202eevil`,
+		"zero\u200bwidth":       `zero\u200bwidth`,
+		"tag\U000E0041":         `tag\U000e0041`,
+		"bad\xffbyte":           `bad\xffbyte`,
+		"c1\u009bcontrol":       `c1\x9bcontrol`,
+		"unicode ok: caf\u00e9": "unicode ok: caf\u00e9",
+	}
+	for in, want := range cases {
+		if got := Sanitize(in); got != want {
+			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestNewSpinner(t *testing.T) {
 	description := "Testing spinner..."
 	spinner := NewSpinner(description)

@@ -4,290 +4,232 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="ask-api-token" content="__ASK_API_TOKEN__">
     <title>ASK - Agent Skills Kit</title>
     <link rel="stylesheet" href="css/style.css">
-    <link rel="shortcut icon" type="image/png" href="img/logo.png">
+    <link rel="icon" type="image/png" href="img/logo.png">
+    <script src="js/app.js" defer></script>
 </head>
 
 <body>
-    <div class="sidebar">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <aside class="sidebar">
         <div class="logo">
-            <img src="img/logo.png" alt="ASK Logo" class="logo-img">
+            <img src="img/logo.png" alt="" class="logo-img">
             <span>ASK</span>
         </div>
 
-        <nav class="nav-menu">
-            <a class="nav-item active" data-view="dashboard" id="nav-dashboard">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                        d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
+        <nav class="nav-menu" aria-label="Main">
+            <button type="button" class="nav-item active" data-action="navigate" data-view="dashboard">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
                 </svg>
                 <span data-i18n="dashboard">Dashboard</span>
-            </a>
-            <a class="nav-item" data-view="skills" id="nav-skills">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                        d="M19.428 15.428a2 2 0 00-1.022-.547l-2.384-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
+            </button>
+            <button type="button" class="nav-item" data-action="navigate" data-view="skills">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.384-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
                 </svg>
                 <span data-i18n="skills">Skills</span>
-            </a>
-            <a class="nav-item" data-view="repos" id="nav-repos">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                        d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z" />
+            </button>
+            <button type="button" class="nav-item" data-action="navigate" data-view="repos">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z" />
                 </svg>
                 <span data-i18n="repos">Repositories</span>
-            </a>
-            <a class="nav-item" data-view="agents" id="nav-agents">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                        d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+            </button>
+            <button type="button" class="nav-item" data-action="navigate" data-view="agents">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                 </svg>
                 <span data-i18n="agents">Agents</span>
-            </a>
-            <a class="nav-item" data-view="settings" id="nav-settings">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                        d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                        d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </button>
+            <button type="button" class="nav-item" data-action="navigate" data-view="settings">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                 </svg>
                 <span data-i18n="settings">Settings</span>
-            </a>
+            </button>
         </nav>
 
         <div class="sidebar-footer">
-            <a href="https://github.com/yeasy/ask" target="_blank" class="github-link">
-                <svg height="20" width="20" viewBox="0 0 16 16" fill="currentColor">
-                    <path
-                        d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z">
-                    </path>
+            <a href="https://github.com/yeasy/ask" target="_blank" rel="noopener noreferrer" class="github-link">
+                <svg aria-hidden="true" height="20" width="20" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path>
                 </svg>
                 <span>GitHub Project</span>
             </a>
-            <div class="server-status">
-                <span class="status-indicator"></span>
-                <span style="flex:1">Online</span>
-                <span id="server-version" style="opacity:0.7"></span>
+            <div class="server-status" id="server-status" title="Connection to the local ASK server">
+                <span class="status-indicator" aria-hidden="true"></span>
+                <span class="status-text" id="server-status-text">Online</span>
+                <span id="server-version" class="status-version"></span>
             </div>
         </div>
-    </div>
+    </aside>
 
-    <div class="main-content">
+    <main class="main-content" id="main" tabindex="-1">
         <!-- Dashboard View -->
-        <div id="view-dashboard" class="view-section">
+        <section id="view-dashboard" class="view-section" aria-labelledby="dashboard-heading">
             <div class="header">
                 <div class="page-title">
-                    <div style="display:flex; align-items:center; gap:1rem;">
-                        <img src="img/logo.png" alt="Logo"
-                            style="width:48px; height:48px; border-radius:12px; box-shadow:0 4px 12px rgba(0,0,0,0.1);">
+                    <div class="page-title-brand">
+                        <img src="img/logo.png" alt="" class="brand-img">
                         <div>
-                            <h1 data-i18n="dashboard_title">Welcome to ASK</h1>
-                            <p data-i18n="dashboard_desc" style="opacity:0.8; font-size:1rem;">Overview of your agent
-                                skills environment.</p>
+                            <h1 id="dashboard-heading" data-i18n="dashboard_title">Welcome to ASK</h1>
+                            <p class="page-subtitle" data-i18n="dashboard_desc">Overview of your agent skills environment.</p>
                         </div>
                     </div>
                 </div>
-                <div style="display: flex; gap: 0.5rem; align-items:center;">
-                    <button class="btn btn-secondary" onclick="refreshDashboard()" title="Refresh Dashboard">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M23 4v6h-6"></path>
-                            <path d="M1 20v-6h6"></path>
-                            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-                        </svg>
+                <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" data-action="refresh-dashboard">
+                        <svg class="refresh-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                         <span data-i18n="refresh_btn">Refresh</span>
                     </button>
                 </div>
             </div>
 
             <div class="stats-grid">
-                <div class="stat-card" onclick="navigate('skills')" style="cursor: pointer;">
-                    <div class="stat-icon">🧩</div>
-                    <div class="stat-content">
-                        <div class="stat-title" data-i18n="installed_skills">INSTALLED SKILLS</div>
-                        <div class="stat-value" id="stat-skills">-</div>
-                    </div>
-                </div>
-                <div class="stat-card" onclick="navigate('repos')" style="cursor: pointer;">
-                    <div class="stat-icon">📦</div>
-                    <div class="stat-content">
-                        <div class="stat-title" data-i18n="configured_repos">CONFIGURED REPOS</div>
-                        <div class="stat-value" id="stat-repos">-</div>
-                    </div>
-                </div>
-                <div class="stat-card" onclick="navigate('repos')" style="cursor: pointer;">
-                    <div class="stat-icon">🔄</div>
-                    <div class="stat-content">
-                        <div class="stat-title" data-i18n="synced_repos">SYNCED REPOS</div>
-                        <div class="stat-value" id="stat-synced">-</div>
-                    </div>
-                </div>
+                <button type="button" class="stat-card" data-action="navigate" data-view="skills">
+                    <span class="stat-icon" aria-hidden="true">🧩</span>
+                    <span class="stat-content">
+                        <span class="stat-title" data-i18n="installed_skills">INSTALLED SKILLS</span>
+                        <span class="stat-value" id="stat-skills">-</span>
+                    </span>
+                </button>
+                <button type="button" class="stat-card" data-action="navigate" data-view="repos">
+                    <span class="stat-icon" aria-hidden="true">📦</span>
+                    <span class="stat-content">
+                        <span class="stat-title" data-i18n="configured_repos">CONFIGURED REPOS</span>
+                        <span class="stat-value" id="stat-repos">-</span>
+                    </span>
+                </button>
+                <button type="button" class="stat-card" data-action="navigate" data-view="repos">
+                    <span class="stat-icon" aria-hidden="true">🔄</span>
+                    <span class="stat-content">
+                        <span class="stat-title" data-i18n="synced_repos">SYNCED REPOS</span>
+                        <span class="stat-value" id="stat-synced">-</span>
+                    </span>
+                </button>
             </div>
 
-            <!-- Quick Actions -->
             <div class="dashboard-section">
-                <h3 class="section-title">Quick Actions</h3>
+                <h2 class="section-title" data-i18n="quick_actions">Quick Actions</h2>
                 <div class="quick-actions">
-
-                    <button class="action-card" onclick="openScanModal()">
-                        <div class="action-icon">📂</div>
-                        <div class="action-text">
-                            <div class="action-title">Scan Local Skills</div>
-                            <div class="action-desc">Import from disk</div>
-                        </div>
+                    <button type="button" class="action-card" data-action="open-scan">
+                        <span class="action-icon" aria-hidden="true">📂</span>
+                        <span class="action-text">
+                            <span class="action-title">Scan Local Skills</span>
+                            <span class="action-desc">Import from disk</span>
+                        </span>
                     </button>
-                    <button class="action-card" onclick="navigate('skills'); switchSkillTab('available')">
-                        <div class="action-icon">🔍</div>
-                        <div class="action-text">
-                            <div class="action-title">Browse Skills</div>
-                            <div class="action-desc">Explore available skills</div>
-                        </div>
+                    <button type="button" class="action-card" data-action="browse-skills">
+                        <span class="action-icon" aria-hidden="true">🔍</span>
+                        <span class="action-text">
+                            <span class="action-title">Browse Skills</span>
+                            <span class="action-desc">Explore available skills</span>
+                        </span>
                     </button>
-                    <button class="action-card" onclick="syncRepos()">
-                        <div class="action-icon">🔄</div>
-                        <div class="action-text">
-                            <div class="action-title">Sync Repos</div>
-                            <div class="action-desc">Update skill sources</div>
-                        </div>
+                    <button type="button" class="action-card" data-action="sync-all">
+                        <span class="action-icon" aria-hidden="true">🔄</span>
+                        <span class="action-text">
+                            <span class="action-title">Sync Repos</span>
+                            <span class="action-desc">Update skill sources</span>
+                        </span>
                     </button>
-                    <button class="action-card" onclick="navigate('agents')">
-                        <div class="action-icon">🤖</div>
-                        <div class="action-text">
-                            <div class="action-title">Manage Agents</div>
-                            <div class="action-desc">Configure integrations</div>
-                        </div>
+                    <button type="button" class="action-card" data-action="navigate" data-view="agents">
+                        <span class="action-icon" aria-hidden="true">🤖</span>
+                        <span class="action-text">
+                            <span class="action-title">Manage Agents</span>
+                            <span class="action-desc">Configure integrations</span>
+                        </span>
                     </button>
                 </div>
             </div>
 
-            <!-- Recent Skills -->
             <div class="dashboard-section">
-                <h3 class="section-title">Recently Installed Skills</h3>
+                <h2 class="section-title" data-i18n="installed_skills_title">Installed Skills</h2>
                 <div class="recent-skills" id="recent-skills-list">
-                    <div class="empty-state-inline">Loading...</div>
+                    <div class="empty-state-inline">Loading…</div>
                 </div>
             </div>
-        </div>
+        </section>
 
         <!-- Skills View -->
-        <div id="view-skills" class="view-section" style="display: none;">
+        <section id="view-skills" class="view-section" aria-labelledby="skills-heading" hidden>
             <div class="header">
                 <div class="page-title">
-                    <h1 data-i18n="skills_title">Skills Manager</h1>
+                    <h1 id="skills-heading" data-i18n="skills_title">Skills Manager</h1>
                     <p data-i18n="skills_desc">Find, install, and manage agent capabilities.</p>
                 </div>
-                <div class="skills-heading-row"
-                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
-                    <div class="tabs">
-                        <button class="tab-btn active" data-tab="installed"
-                            onclick="switchSkillTab('installed')">Installed</button>
-                        <button class="tab-btn" data-tab="available"
-                            onclick="switchSkillTab('available')">Available</button>
+            </div>
+            <div class="skills-toolbar">
+                <div class="tabs" role="tablist" aria-label="Skill lists">
+                    <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="installed" data-action="skill-tab">Installed</button>
+                    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="available" data-action="skill-tab">Available</button>
+                </div>
+                <div class="toolbar-actions">
+                    <button type="button" class="btn btn-secondary" data-action="open-scan">
+                        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                        <span>Scan</span>
+                    </button>
+                    <div class="skill-filters">
+                        <label class="sr-only" for="filter-agent">Filter by agent</label>
+                        <select id="filter-agent" class="form-select filter-select" data-change="filter" hidden>
+                            <option value="">All Agents</option>
+                        </select>
+                        <label class="sr-only" for="filter-repo">Filter by repository</label>
+                        <select id="filter-repo" class="form-select filter-select" data-change="filter" hidden>
+                            <option value="">All Repos</option>
+                        </select>
                     </div>
-
-                    <div style="display: flex; gap: 0.5rem; align-items: center;">
-                         <button class="btn btn-secondary" onclick="openScanModal()" title="Scan Local Skills">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                            <span>Scan</span>
+                    <button type="button" class="btn btn-secondary" data-action="refresh-skills">
+                        <svg class="refresh-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                        <span data-i18n="refresh_btn">Refresh</span>
+                    </button>
+                    <span class="toolbar-divider" aria-hidden="true"></span>
+                    <div class="view-toggle" role="group" aria-label="Layout">
+                        <button type="button" class="btn-icon active" id="view-grid" data-action="view-mode" data-mode="grid" aria-label="Grid view" aria-pressed="true" title="Grid view">
+                            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
                         </button>
-                        <!-- Filters -->
-                        <div id="skill-filters" style="display:flex; gap:0.5rem; margin-right: 0.5rem;">
-                            <select id="filter-agent" class="form-select" onchange="applyFilters()"
-                                style="padding:0.4rem 2rem 0.4rem 0.8rem; font-size:0.85rem; width:130px; display:none;">
-                                <option value="">All Agents</option>
-                            </select>
-                            <select id="filter-repo" class="form-select" onchange="applyFilters()"
-                                style="padding:0.4rem 2rem 0.4rem 0.8rem; font-size:0.85rem; width:130px; display:none;">
-                                <option value="">All Repos</option>
-                            </select>
-                        </div>
-
-                        <button class="btn btn-secondary" onclick="refreshSkills()" id="refresh-btn" title="Refresh">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-                                fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                                stroke-linejoin="round">
-                                <path d="M23 4v6h-6"></path>
-                                <path d="M1 20v-6h6"></path>
-                                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-                            </svg>
-                            <span data-i18n="refresh_btn">Refresh</span>
+                        <button type="button" class="btn-icon" id="view-list" data-action="view-mode" data-mode="list" aria-label="List view" aria-pressed="false" title="List view">
+                            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
                         </button>
-                        <div style="width: 1px; height: 24px; background: var(--border-color); margin: 0 0.25rem;">
-                        </div>
-                        <div class="view-toggle">
-                            <button class="btn-icon active" id="view-grid" onclick="toggleView('grid')"
-                                title="Grid View">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
-                                    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                                    stroke-linejoin="round">
-                                    <rect x="3" y="3" width="7" height="7"></rect>
-                                    <rect x="14" y="3" width="7" height="7"></rect>
-                                    <rect x="14" y="14" width="7" height="7"></rect>
-                                    <rect x="3" y="14" width="7" height="7"></rect>
-                                </svg>
-                            </button>
-                            <button class="btn-icon" id="view-list" onclick="toggleView('list')" title="List View">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
-                                    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                                    stroke-linejoin="round">
-                                    <line x1="8" y1="6" x2="21" y2="6"></line>
-                                    <line x1="8" y1="12" x2="21" y2="12"></line>
-                                    <line x1="8" y1="18" x2="21" y2="18"></line>
-                                    <line x1="3" y1="6" x2="3.01" y2="6"></line>
-                                    <line x1="3" y1="12" x2="3.01" y2="12"></line>
-                                    <line x1="3" y1="18" x2="3.01" y2="18"></line>
-                                </svg>
-                            </button>
-                        </div>
                     </div>
                 </div>
             </div>
 
             <div class="search-container">
                 <div class="search-input-wrapper">
-                    <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                        stroke="currentColor">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                            d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                    <svg class="search-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
-                    <input type="text" id="skill-search" class="search-input" placeholder="Search skills...">
-                    <button class="search-clear-btn" id="search-clear" onclick="clearSearch()" style="display:none;"
-                        title="Clear search">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2">
-                            <line x1="18" y1="6" x2="6" y2="18"></line>
-                            <line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
+                    <input type="text" role="searchbox" id="skill-search" class="search-input" placeholder="Search skills..." aria-label="Search skills" autocomplete="off" spellcheck="false">
+                    <button type="button" class="search-clear-btn" id="search-clear" data-action="clear-search" aria-label="Clear search" title="Clear search" hidden>
+                        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                 </div>
             </div>
 
-            <div class="skills-grid" id="skills-list">
-                <!-- Skills populated by JS -->
-            </div>
-        </div>
+            <div class="search-notice" id="search-notice" role="status" hidden></div>
+            <div class="skills-grid" id="skills-list" aria-live="polite" aria-busy="false"></div>
+        </section>
 
         <!-- Repos View -->
-        <div id="view-repos" class="view-section" style="display: none;">
+        <section id="view-repos" class="view-section" aria-labelledby="repos-heading" hidden>
             <div class="header">
                 <div class="page-title">
-                    <h1 data-i18n="repos_title">Repository Management</h1>
+                    <h1 id="repos-heading" data-i18n="repos_title">Repository Management</h1>
                     <p data-i18n="repos_desc">Configure and sync skill sources.</p>
                 </div>
-                <div style="display: flex; gap: 0.5rem;">
-                    <button class="btn btn-secondary" onclick="refreshRepos()" title="Refresh Repositories">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M23 4v6h-6"></path>
-                            <path d="M1 20v-6h6"></path>
-                            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-                        </svg>
+                <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" data-action="refresh-repos">
+                        <svg class="refresh-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                         <span data-i18n="refresh_btn">Refresh</span>
                     </button>
-                    <button class="btn btn-secondary" onclick="syncRepos()" data-i18n="sync_all_btn">Sync All</button>
-                    <button class="btn btn-primary" onclick="openModal('add-repo-modal')" data-i18n="add_repo_btn">Add
-                        Repository</button>
+                    <button type="button" class="btn btn-secondary" data-action="sync-all" data-i18n="sync_all_btn">Sync All</button>
+                    <button type="button" class="btn btn-primary" data-action="open-add-repo" data-i18n="add_repo_btn">Add Repository</button>
                 </div>
             </div>
 
@@ -295,62 +237,52 @@
                 <table>
                     <thead>
                         <tr>
-                            <th data-i18n="table_name">Name</th>
-                            <th data-i18n="table_url">URL</th>
-                            <th data-i18n="table_stars">Stars</th>
-                            <th data-i18n="table_actions">Actions</th>
+                            <th scope="col" data-i18n="table_name">Name</th>
+                            <th scope="col" data-i18n="table_url">URL</th>
+                            <th scope="col" data-i18n="table_stars">Stars</th>
+                            <th scope="col" data-i18n="table_actions">Actions</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        <!-- Repos populated by JS -->
-                    </tbody>
+                    <tbody></tbody>
                 </table>
             </div>
-        </div>
+        </section>
 
         <!-- Agents View -->
-        <div id="view-agents" class="view-section" style="display: none;">
+        <section id="view-agents" class="view-section" aria-labelledby="agents-heading" hidden>
             <div class="header">
                 <div class="page-title">
-                    <h1 data-i18n="settings_agents_title">Agent Integrations</h1>
+                    <h1 id="agents-heading" data-i18n="settings_agents_title">Agent Integrations</h1>
                     <p data-i18n="settings_agents_desc">Manage which AI agents are enabled for skill installation.</p>
                 </div>
-                <div style="display: flex; gap: 0.5rem;">
-                    <button class="btn btn-secondary" onclick="refreshAgents()" title="Refresh Agents">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M23 4v6h-6"></path>
-                            <path d="M1 20v-6h6"></path>
-                            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-                        </svg>
+                <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" data-action="refresh-agents">
+                        <svg class="refresh-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                         <span data-i18n="refresh_btn">Refresh</span>
                     </button>
                 </div>
             </div>
-            <div class="agents-grid" id="agent-settings-list">
-                <!-- Agents populated by JS -->
-            </div>
-        </div>
+            <div class="agents-grid" id="agent-settings-list"></div>
+        </section>
 
-        <!-- View: Settings -->
-        <div id="view-settings" class="view-section" style="display: none;">
+        <!-- Settings View -->
+        <section id="view-settings" class="view-section" aria-labelledby="settings-heading" hidden>
             <div class="header">
                 <div class="page-title">
-                    <h2 class="title" data-i18n="settings_title">Settings</h2>
+                    <h1 id="settings-heading" data-i18n="settings_title">Settings</h1>
                     <p data-i18n="settings_desc">Configure web interface preferences.</p>
                 </div>
             </div>
 
-            <!-- Appearance & Language -->
             <div class="settings-section">
                 <div class="settings-header">
-                    <div class="settings-title">General Preferences</div>
+                    <h2 class="settings-title">General Preferences</h2>
                     <div class="settings-desc">Customize the look, feel, and behavior.</div>
                 </div>
                 <div class="settings-row">
-                    <label class="form-label" style="margin:0" data-i18n="setting_theme">Theme</label>
-                    <div style="width: 200px;">
-                        <select id="theme-select" class="form-select" onchange="changeTheme(this.value)">
+                    <label class="form-label form-label-inline" for="theme-select" data-i18n="setting_theme">Theme</label>
+                    <div class="settings-control">
+                        <select id="theme-select" class="form-select" data-change="theme">
                             <option value="system">System Default</option>
                             <option value="light">Light</option>
                             <option value="dark">Dark</option>
@@ -358,23 +290,21 @@
                     </div>
                 </div>
                 <div class="settings-row">
-                    <label class="form-label" style="margin:0" data-i18n="setting_language">Language</label>
-                    <div style="width: 200px;">
-                        <select id="lang-select" class="form-select" onchange="changeLanguage(this.value)">
+                    <label class="form-label form-label-inline" for="lang-select" data-i18n="setting_language">Language</label>
+                    <div class="settings-control">
+                        <select id="lang-select" class="form-select" data-change="language">
                             <option value="en">English (Default)</option>
                             <option value="zh">中文 (Chinese)</option>
                         </select>
                     </div>
                 </div>
                 <div class="settings-row">
-                    <label class="form-label" style="margin:0" data-i18n="setting_refresh_interval">Auto-Refresh
-                        Interval</label>
-                    <div style="width: 200px;">
-                        <select id="refresh-interval-select" class="form-select"
-                            onchange="changeRefreshInterval(this.value)">
+                    <label class="form-label form-label-inline" for="refresh-interval-select" data-i18n="setting_refresh_interval">Auto-Refresh Interval</label>
+                    <div class="settings-control">
+                        <select id="refresh-interval-select" class="form-select" data-change="refresh-interval">
                             <option value="0">Off (Manual only)</option>
                             <option value="60000">1 Minute</option>
-                            <option value="300000" selected>5 Minutes</option>
+                            <option value="300000">5 Minutes</option>
                             <option value="600000">10 Minutes</option>
                             <option value="1800000">30 Minutes</option>
                         </select>
@@ -382,213 +312,187 @@
                 </div>
             </div>
 
-            <!-- System Information -->
             <div class="settings-section">
                 <div class="settings-header">
-                    <div class="settings-title">System Information</div>
-                    <div class="settings-desc">Details about the running environment.</div>
+                    <h2 class="settings-title">Project</h2>
+                    <div class="settings-desc">The directory whose ask.yaml and agent folders the UI manages.</div>
                 </div>
-                <div class="settings-row">
-                    <span class="settings-label">Project Root</span>
-                    <div style="flex:1; display:flex; gap:0.5rem; align-items:center; margin-left: 2rem;">
-                        <input type="text" id="system-project-root" class="search-input"
-                            style="padding:0.4rem; font-size:0.85rem; font-family:monospace;"
-                            placeholder="Project path...">
-                        <button class="btn btn-primary" onclick="saveProjectRoot()"
-                            style="padding:0.4rem 0.8rem; font-size:0.8rem;">Save</button>
+                <form class="settings-row" id="project-root-form" data-submit="project-root">
+                    <label class="settings-label" for="system-project-root">Project Root</label>
+                    <div class="settings-inline">
+                        <input type="text" id="system-project-root" class="text-input input-compact mono" placeholder="Project path..." autocomplete="off" spellcheck="false">
+                        <button type="submit" class="btn btn-primary btn-sm">Save</button>
                     </div>
-                </div>
+                </form>
                 <div class="settings-row">
                     <span class="settings-label">Version</span>
-                    <span class="settings-value" id="system-version">Loading...</span>
+                    <span class="settings-value" id="system-version">Loading…</span>
                 </div>
-
             </div>
 
-            <!-- Data Management -->
             <div class="settings-section">
                 <div class="settings-header">
-                    <div class="settings-title">Data Management</div>
+                    <h2 class="settings-title">Data Management</h2>
                     <div class="settings-desc">Manage local cache and preferences.</div>
                 </div>
                 <div class="settings-row">
                     <div>
-                        <div class="settings-label">Clear API Cache</div>
-                        <div class="settings-desc" style="font-size:0.8rem">Clears local repository and search cache.
-                        </div>
+                        <div class="settings-label">Clear Cache</div>
+                        <div class="settings-desc settings-hint">Clears cached GitHub search results and the repository index (star counts). Synced repositories are kept.</div>
                     </div>
-                    <button class="btn btn-secondary" onclick="clearCache()">Clear Cache</button>
+                    <button type="button" class="btn btn-secondary" data-action="clear-cache">Clear Cache</button>
                 </div>
                 <div class="settings-row">
                     <div>
                         <div class="settings-label">Reset Preferences</div>
-                        <div class="settings-desc" style="font-size:0.8rem">Resets theme and local storage.</div>
+                        <div class="settings-desc settings-hint">Resets theme, language and layout preferences stored in this browser.</div>
                     </div>
-                    <button class="btn btn-secondary" style="color:var(--error-color); border-color:var(--error-color)"
-                        onclick="resetWebPreferences()">Reset</button>
+                    <button type="button" class="btn btn-secondary btn-danger-outline" data-action="reset-preferences">Reset</button>
                 </div>
             </div>
 
-            <!-- About -->
             <div class="settings-section">
                 <div class="settings-header">
-                    <div class="settings-title">About</div>
+                    <h2 class="settings-title">About</h2>
                 </div>
                 <div class="settings-row">
                     <span class="settings-label">Links</span>
-                    <div style="display:flex; gap:1rem;">
-                        <a href="https://github.com/yeasy/ask" target="_blank" class="github-link">GitHub</a>
-                        <a href="https://github.com/yeasy/ask/issues" target="_blank" class="github-link">Issues</a>
+                    <div class="link-row">
+                        <a href="https://github.com/yeasy/ask" target="_blank" rel="noopener noreferrer" class="github-link">GitHub</a>
+                        <a href="https://github.com/yeasy/ask/issues" target="_blank" rel="noopener noreferrer" class="github-link">Issues</a>
                     </div>
                 </div>
             </div>
-        </div>
-    </div>
-    </div>
+        </section>
+    </main>
 
     <!-- Modal: Add Repo -->
-    <div class="modal-overlay" id="add-repo-modal">
-        <div class="modal">
+    <div class="modal-overlay" id="add-repo-modal" hidden>
+        <form class="modal" role="dialog" aria-modal="true" aria-labelledby="add-repo-title" data-submit="add-repo">
             <div class="modal-header">
-                <h3 class="modal-title" data-i18n="modal_add_repo_title">Add Repository</h3>
+                <h2 class="modal-title" id="add-repo-title" data-i18n="modal_add_repo_title">Add Repository</h2>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label class="form-label" data-i18n="modal_repo_label">Repository URL or Owner/Repo</label>
-                    <input type="text" id="repo-url" class="search-input" placeholder="e.g. anthropics/skills">
+                    <label class="form-label" for="repo-url" data-i18n="modal_repo_label">Repository URL or Owner/Repo</label>
+                    <input type="text" id="repo-url" class="text-input" placeholder="e.g. anthropics/skills" autocomplete="off" spellcheck="false" required>
+                    <p class="form-hint">HTTPS GitHub URL or owner/repo[/path]. The repository is synced after it is added.</p>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeModal('add-repo-modal')"
-                    data-i18n="btn_cancel">Cancel</button>
-                <button class="btn btn-primary" onclick="addRepo(document.getElementById('repo-url').value)"
-                    data-i18n="btn_add">Add</button>
+                <button type="button" class="btn btn-secondary" data-action="close-modal" data-i18n="btn_cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" data-i18n="btn_add">Add</button>
             </div>
-        </div>
+        </form>
     </div>
 
     <!-- Modal: Install Skill -->
-    <div class="modal-overlay" id="install-skill-modal">
-        <div class="modal">
+    <div class="modal-overlay" id="install-skill-modal" hidden>
+        <form class="modal" role="dialog" aria-modal="true" aria-labelledby="install-title" data-submit="install">
             <div class="modal-header">
-                <h3 class="modal-title" data-i18n="modal_install_skill_title">Install Skill</h3>
+                <h2 class="modal-title" id="install-title" data-i18n="modal_install_skill_title">Install Skill</h2>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label class="form-label" data-i18n="modal_skill_label">Skill Name, URL, or Owner/Repo</label>
-                    <input type="text" id="install-skill-name" class="search-input"
-                        placeholder="e.g. browser-use or anthropics/browser-use">
+                    <label class="form-label" for="install-skill-name" data-i18n="modal_skill_label">Skill Name, URL, or Owner/Repo</label>
+                    <input type="text" id="install-skill-name" class="text-input" placeholder="e.g. browser-use or anthropics/skills/skills/pdf" autocomplete="off" spellcheck="false" required>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">Target Agent</label>
+                    <label class="form-label" for="install-skill-agent">Target Agent</label>
                     <select id="install-skill-agent" class="form-select">
-                        <option value="">Default / All</option>
+                        <option value="">All enabled agents</option>
                     </select>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeModal('install-skill-modal')"
-                    data-i18n="btn_cancel">Cancel</button>
-                <button class="btn btn-primary" onclick="performInstall()" data-i18n="btn_install">Install</button>
+                <button type="button" class="btn btn-secondary" data-action="close-modal" data-i18n="btn_cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" data-i18n="btn_install">Install</button>
             </div>
-        </div>
+        </form>
     </div>
 
     <!-- Modal: Scan Skills -->
-    <div class="modal-overlay" id="scan-skill-modal">
-        <div class="modal" style="max-width: 700px;">
+    <div class="modal-overlay" id="scan-skill-modal" hidden>
+        <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="scan-title">
             <div class="modal-header">
-                <h3 class="modal-title">Scan Local Skills</h3>
+                <h2 class="modal-title" id="scan-title">Scan Local Skills</h2>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
             </div>
             <div class="modal-body">
-                <div class="form-group">
-                    <label class="form-label">Directory to Scan</label>
-                    <div style="display:flex; gap:0.5rem">
-                         <input type="text" id="scan-path" class="search-input" placeholder="/Users/username/skills_folder">
-                         <button class="btn btn-primary" onclick="performScan()" id="scan-btn">Scan</button>
+                <form class="form-group" data-submit="scan">
+                    <label class="form-label" for="scan-path">Directory to Scan</label>
+                    <div class="input-row">
+                        <input type="text" id="scan-path" class="text-input" placeholder="~/skills" autocomplete="off" spellcheck="false" required>
+                        <button type="submit" class="btn btn-primary" id="scan-btn">Scan</button>
                     </div>
+                    <p class="form-hint">Folders containing a SKILL.md (up to 3 levels deep) are listed. Paths must be inside your home or project directory.</p>
+                </form>
+                <div id="scan-results-area" class="scan-results" hidden>
+                    <div class="scan-results-header">
+                        <span class="form-label" id="scan-results-label">Found Skills</span>
+                        <button type="button" class="btn btn-secondary btn-xs" data-action="scan-select-all">Select All</button>
+                    </div>
+                    <div class="scan-list" id="scan-results-list" role="group" aria-labelledby="scan-results-label"></div>
                 </div>
-                <div id="scan-results-area" style="display:none; margin-top:1rem;">
-                    <div style="display:flex; justify-content:space-between; margin-bottom:0.5rem;">
-                         <label class="form-label">Found Skills</label>
-                         <button class="btn btn-sm btn-secondary" onclick="selectAllScanResults(true)" style="padding:0.2rem 0.5rem; font-size:0.8rem">Select All</button>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-action="close-modal" data-i18n="btn_close">Close</button>
+                <button type="button" class="btn btn-primary" id="btn-import-selected" data-action="import-selected" disabled>Import Selected</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Skill Detail -->
+    <div class="modal-overlay" id="skill-detail-modal" hidden>
+        <div class="modal modal-detail" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
+            <div class="modal-header">
+                <h2 class="modal-title" id="detail-modal-title">Skill Info</h2>
+                <div class="tabs detail-tabs" role="tablist" aria-label="Skill details">
+                    <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-detail-tab="info" data-action="detail-tab">Info</button>
+                    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-detail-tab="files" data-action="detail-tab">Files</button>
+                </div>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
+            </div>
+            <div class="detail-body">
+                <div id="detail-tab-info" class="detail-panel" role="tabpanel">
+                    <div id="detail-content" class="markdown-body"></div>
+                </div>
+                <div id="detail-tab-files" class="detail-panel file-split" role="tabpanel" hidden>
+                    <div class="file-tree-sidebar">
+                        <div id="file-tree-root" class="file-tree" role="tree" aria-label="Skill files"></div>
                     </div>
-                    <div class="scan-list-container" style="max-height: 300px; overflow-y:auto; border:1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card);">
-                         <div id="scan-results-list">
-                            <!-- populated by js -->
-                         </div>
+                    <div class="file-content-area">
+                        <div id="file-content-header" class="file-content-header">Select a file to view</div>
+                        <pre id="file-content-code" class="file-content-code" tabindex="0"></pre>
                     </div>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeModal('scan-skill-modal')"
-                    data-i18n="btn_cancel">Close</button>
-                <button class="btn btn-primary" id="btn-import-selected" onclick="importSelectedSkills()" disabled>Import Selected</button>
+                <div id="detail-sync-status" class="detail-sync-status" aria-label="Agents"></div>
+                <button type="button" class="btn btn-secondary" data-action="close-modal" data-i18n="btn_close">Close</button>
             </div>
         </div>
     </div>
-
-    <!-- Modal: Skill Detail (Upgraded) -->
-    <div class="modal-overlay" id="skill-detail-modal">
-        <div class="modal" style="max-width: 900px; height: 80vh; display:flex; flex-direction:column;">
-            <div class="modal-header">
-                <h3 class="modal-title" id="detail-modal-title">Skill Info</h3>
-                <div class="tabs" style="margin-left: auto;">
-                    <button class="tab-btn active" data-detail-tab="info" onclick="switchDetailTab('info')">Info</button>
-                    <button class="tab-btn" data-detail-tab="files" onclick="switchDetailTab('files')">Files</button>
-                </div>
-            </div>
-            <div class="modal-body" style="flex:1; overflow:hidden; display:flex; padding:0;">
-                <!-- Tab: Info -->
-                <div id="detail-tab-info" style="padding: 1.5rem; overflow-y:auto; width:100%; height:100%;">
-                    <div id="detail-content" class="markdown-body"
-                        style="white-space: pre-wrap; font-family: monospace; font-size: 14px; line-height: 1.6;">
-                    </div>
-                </div>
-
-                <!-- Tab: Files (Split View) -->
-                <div id="detail-tab-files" style="display:none; width:100%; height:100%; flex-direction:row;">
-                    <div class="file-tree-sidebar" style="width: 250px; border-right:1px solid var(--border-color); overflow-y:auto; background: var(--bg-secondary);">
-                        <div id="file-tree-root" style="padding: 0.5rem;">Loading...</div>
-                    </div>
-                    <div class="file-content-area" style="flex:1; overflow-y:auto; background: var(--bg-primary); display:flex; flex-direction:column;">
-                        <div id="file-content-header" style="padding:0.5rem 1rem; border-bottom:1px solid var(--border-color); font-size:0.8rem; color:var(--text-secondary); background: var(--bg-card);">Select a file to view</div>
-                        <pre id="file-content-code" style="padding:1rem; margin:0; font-family:'Menlo', monospace; font-size:13px; color:var(--text-primary); flex:1; overflow:auto;"></pre>
-                    </div>
-                </div>
-            </div>
-            <div class="modal-footer" style="flex-shrink:0;">
-                <div id="detail-sync-status" style="margin-right:auto; display:flex; gap:0.5rem; align-items:center;">
-                    <!-- Agent Sync Badges injected here -->
-                </div>
-                <button class="btn btn-secondary" onclick="closeModal('skill-detail-modal')"
-                    data-i18n="btn_close">Close</button>
-            </div>
-        </div>
-    </div>
-
-
-    <!-- Toast Container -->
-    <div id="toast-container" class="toast-container"></div>
 
     <!-- Confirmation Modal -->
-    <div class="modal-overlay" id="confirm-modal">
-        <div class="modal" style="max-width: 400px;">
+    <div class="modal-overlay" id="confirm-modal" hidden>
+        <div class="modal modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
             <div class="modal-header">
-                <h3 class="modal-title" id="confirm-title">Confirm Action</h3>
+                <h2 class="modal-title" id="confirm-title">Confirm Action</h2>
             </div>
             <div class="modal-body">
-                <p id="confirm-message" style="color: var(--text-secondary); line-height: 1.6;"></p>
+                <p id="confirm-message" class="confirm-message"></p>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="closeConfirmModal(false)">Cancel</button>
-                <button class="btn btn-danger" id="confirm-action-btn"
-                    onclick="closeConfirmModal(true)">Confirm</button>
+                <button type="button" class="btn btn-secondary" data-action="confirm-cancel">Cancel</button>
+                <button type="button" class="btn btn-danger" id="confirm-action-btn" data-action="confirm-ok">Confirm</button>
             </div>
         </div>
     </div>
 
-    <script src="js/app.js"></script>
+    <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 </body>
 
 </html>

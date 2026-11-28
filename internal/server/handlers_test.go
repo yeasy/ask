@@ -48,26 +48,30 @@ func TestValidateSkillName(t *testing.T) {
 	}
 }
 
-func TestCorsMiddleware(t *testing.T) {
-	handler := corsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+func TestOriginMiddleware(t *testing.T) {
+	allowed := []string{"http://127.0.0.1:8125", "http://localhost:8125"}
+	handler := originMiddleware(allowed, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
 	tests := []struct {
-		name           string
-		origin         string
-		method         string
-		wantAllowed    bool
-		wantStatusCode int
+		name       string
+		origin     string
+		method     string
+		wantStatus int
+		wantACAO   string
 	}{
-		{"localhost origin", "http://localhost:8080", "GET", true, http.StatusOK},
-		{"127.0.0.1 origin", "http://127.0.0.1:8080", "GET", true, http.StatusOK},
-		{"app://wails.localhost origin", "app://wails.localhost", "GET", true, http.StatusOK},
-		{"app://ask origin", "app://ask", "GET", true, http.StatusOK},
-		{"unknown app:// origin rejected", "app://myapp", "GET", false, http.StatusOK},
-		{"external origin", "https://evil.com", "GET", false, http.StatusOK},
-		{"no origin", "", "GET", true, http.StatusOK},
-		{"options preflight localhost", "http://localhost:8080", "OPTIONS", true, http.StatusOK},
+		{"own origin GET", "http://127.0.0.1:8125", "GET", http.StatusOK, "http://127.0.0.1:8125"},
+		{"own localhost origin POST", "http://localhost:8125", "POST", http.StatusOK, "http://localhost:8125"},
+		{"own origin preflight", "http://127.0.0.1:8125", "OPTIONS", http.StatusNoContent, "http://127.0.0.1:8125"},
+		{"other localhost port rejected", "http://localhost:3000", "POST", http.StatusForbidden, ""},
+		{"other 127.0.0.1 port rejected", "http://127.0.0.1:9999", "GET", http.StatusForbidden, ""},
+		{"other localhost preflight rejected", "http://localhost:3000", "OPTIONS", http.StatusForbidden, ""},
+		{"external origin rejected", "https://evil.com", "POST", http.StatusForbidden, ""},
+		{"null origin rejected", "null", "POST", http.StatusForbidden, ""},
+		{"lookalike origin rejected", "http://127.0.0.1:8125.evil.com", "POST", http.StatusForbidden, ""},
+		{"https variant rejected", "https://127.0.0.1:8125", "POST", http.StatusForbidden, ""},
+		{"no origin allowed", "", "POST", http.StatusOK, ""},
 	}
 
 	for _, tt := range tests {
@@ -76,20 +80,17 @@ func TestCorsMiddleware(t *testing.T) {
 			if tt.origin != "" {
 				req.Header.Set("Origin", tt.origin)
 			}
-
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, req)
 
-			if rr.Code != tt.wantStatusCode {
-				t.Errorf("status = %d, want %d", rr.Code, tt.wantStatusCode)
+			if rr.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", rr.Code, tt.wantStatus)
 			}
-
-			corsHeader := rr.Header().Get("Access-Control-Allow-Origin")
-			if tt.wantAllowed && corsHeader != tt.origin && tt.origin != "" {
-				t.Errorf("CORS header = %q, want %q", corsHeader, tt.origin)
+			if got := rr.Header().Get("Access-Control-Allow-Origin"); got != tt.wantACAO {
+				t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, tt.wantACAO)
 			}
-			if !tt.wantAllowed && corsHeader != "" {
-				t.Errorf("CORS header should be empty for external origin, got %q", corsHeader)
+			if tt.wantACAO != "" && !strings.Contains(rr.Header().Get("Access-Control-Allow-Headers"), tokenHeader) {
+				t.Errorf("Access-Control-Allow-Headers should include %s", tokenHeader)
 			}
 		})
 	}
@@ -440,7 +441,7 @@ func TestSanitizeAndRestrictPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := sanitizeAndRestrictPath(tt.input)
+			result, err := sanitizeAndRestrictPath(tt.input, cwd)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("sanitizeAndRestrictPath(%q) error = %v, wantErr %v", tt.input, err, tt.wantErr)
 				return

@@ -1,10 +1,16 @@
 package cmd
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,14 +20,18 @@ import (
 
 const (
 	// serviceShutdownTimeout is the maximum time to wait for the service to
-	// exit gracefully after sending SIGTERM (the server's internal shutdown
-	// deadline is 5 s, so 6 s gives it a comfortable margin).
+	// exit gracefully after SIGTERM (the server's internal shutdown deadline
+	// is 5 s, so 6 s gives it a comfortable margin).
 	serviceShutdownTimeout = 6 * time.Second
 
-	// portReleaseDelay is the short pause between stop and start during a
-	// restart to allow the OS to release the listening port.
-	portReleaseDelay = 1 * time.Second
+	// serviceStartTimeout bounds how long `service start` waits for the
+	// background server to answer its health check.
+	serviceStartTimeout = 10 * time.Second
+
+	servicePollInterval = 150 * time.Millisecond
 )
+
+var servicePort int
 
 var serviceCmd = &cobra.Command{
 	Use:   "service",
@@ -30,27 +40,35 @@ var serviceCmd = &cobra.Command{
 }
 
 var startCmd = &cobra.Command{
-	Use:   "start",
-	Short: "Start the ASK service in background",
-	Run:   runServiceStart,
+	Use:          "start",
+	Short:        "Start the ASK service in background",
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE:         runServiceStart,
 }
 
 var stopCmd = &cobra.Command{
-	Use:   "stop",
-	Short: "Stop the ASK service",
-	Run:   runServiceStop,
+	Use:          "stop",
+	Short:        "Stop the ASK service",
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE:         runServiceStop,
 }
 
 var statusCmd = &cobra.Command{
-	Use:   "status",
-	Short: "Check the status of the ASK service",
-	Run:   runServiceStatus,
+	Use:          "status",
+	Short:        "Check the status of the ASK service",
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE:         runServiceStatus,
 }
 
 var restartCmd = &cobra.Command{
-	Use:   "restart",
-	Short: "Restart the ASK service",
-	Run:   runServiceRestart,
+	Use:          "restart",
+	Short:        "Restart the ASK service",
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE:         runServiceRestart,
 }
 
 func init() {
@@ -59,150 +77,222 @@ func init() {
 	serviceCmd.AddCommand(stopCmd)
 	serviceCmd.AddCommand(statusCmd)
 	serviceCmd.AddCommand(restartCmd)
+
+	for _, c := range []*cobra.Command{startCmd, restartCmd} {
+		c.Flags().IntVarP(&servicePort, "port", "p", 8125, "Port for the web UI server")
+	}
 }
 
-func getServiceManager() *service.Manager {
-	// Find home directory config path
+func getServiceManager() (*service.Manager, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		ui.Error("Failed to get home directory: " + err.Error())
-		os.Exit(1)
+		return nil, fmt.Errorf("failed to get home directory: %w", err)
 	}
 	configDir := filepath.Join(home, ".ask")
 	if err := os.MkdirAll(configDir, 0755); err != nil {
-		ui.Error("Failed to create config directory: " + err.Error())
-		os.Exit(1)
+		return nil, fmt.Errorf("failed to create config directory: %w", err)
 	}
-	return service.NewManager(configDir)
+	return service.NewManager(configDir), nil
 }
 
-func runServiceStart(_ *cobra.Command, _ []string) {
-	mgr := getServiceManager()
+func runServiceStart(_ *cobra.Command, _ []string) error {
+	if servicePort < 1 || servicePort > 65535 {
+		return fmt.Errorf("invalid port %d: must be between 1 and 65535", servicePort)
+	}
+	mgr, err := getServiceManager()
+	if err != nil {
+		return err
+	}
 
 	pid, running, err := mgr.GetStatus()
 	if err != nil {
-		ui.Error("Failed to check service status: " + err.Error())
-		return
+		return fmt.Errorf("failed to check service status: %w", err)
 	}
-
 	if running {
 		fmt.Printf("Service is already running (PID: %d)\n", pid)
-		return
+		return nil
 	}
 
-	fmt.Printf("Starting ASK service...\n")
+	fmt.Println("Starting ASK service...")
 
-	// Prepare the command to run "ask serve"
-	// We use os.Executable to find the current binary
 	exe, err := os.Executable()
 	if err != nil {
-		ui.Error("Failed to find executable: " + err.Error())
-		return
+		return fmt.Errorf("failed to find executable: %w", err)
 	}
-
-	launchArgs := []string{"serve", "--no-open"}
-	// Pass through flags if needed, for now we presume default config or flags set via files
-
+	launchArgs := append(append([]string{}, service.ServeArgs...), "--port", strconv.Itoa(servicePort))
 	bgCmd := exec.Command(exe, launchArgs...)
 
-	// Open log file
 	logPath := mgr.GetLogFilePath()
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
-		ui.Error("Failed to open log file: " + err.Error())
-		return
+		return fmt.Errorf("failed to open log file: %w", err)
 	}
+	logOffset, _ := logFile.Seek(0, io.SeekEnd)
 
 	devNull, err := os.Open(os.DevNull)
 	if err != nil {
 		_ = logFile.Close()
-		ui.Error("Failed to open /dev/null: " + err.Error())
-		return
+		return fmt.Errorf("failed to open %s: %w", os.DevNull, err)
 	}
 	bgCmd.Stdin = devNull
 	bgCmd.Stdout = logFile
 	bgCmd.Stderr = logFile
-
-	// Create new process group to ensure it survives parent exit (Unix only)
+	// New process group so the service survives the parent's exit (Unix).
 	bgCmd.SysProcAttr = sysProcAttr()
 
-	if err := bgCmd.Start(); err != nil {
-		_ = devNull.Close()
-		_ = logFile.Close()
-		ui.Error("Failed to start service: " + err.Error())
-		return
-	}
-	// Close file handles in the parent process now that the child has inherited them
+	startErr := bgCmd.Start()
+	// The child has inherited the handles; the parent no longer needs them.
 	_ = devNull.Close()
 	_ = logFile.Close()
+	if startErr != nil {
+		return fmt.Errorf("failed to start service: %w", startErr)
+	}
+
+	exited := make(chan error, 1)
+	go func() { exited <- bgCmd.Wait() }()
+
+	if err := waitForService(servicePort, bgCmd.Process.Pid, exited); err != nil {
+		_ = bgCmd.Process.Kill() // no-op if it already exited
+		if tail := readLogTail(logPath, logOffset); tail != "" {
+			return fmt.Errorf("%w\n%s", err, tail)
+		}
+		return err
+	}
 
 	if err := mgr.WritePID(bgCmd.Process.Pid); err != nil {
-		ui.Error("Failed to write PID file: " + err.Error())
-		// Try to kill the process since we failed to track it
 		_ = bgCmd.Process.Kill()
-		_ = bgCmd.Wait()
-		return
+		return fmt.Errorf("failed to write PID file: %w", err)
 	}
 
-	fmt.Printf("Service started successfully (PID: %d)\n", bgCmd.Process.Pid)
-	fmt.Printf("Logs available at: %s\n", logPath)
+	fmt.Printf("Service started (PID: %d)\n", bgCmd.Process.Pid)
+	fmt.Printf("Web UI: http://127.0.0.1:%d/\n", servicePort)
+	fmt.Printf("Logs:   %s\n", logPath)
+	return nil
 }
 
-func runServiceStop(_ *cobra.Command, _ []string) {
-	mgr := getServiceManager()
+// waitForService polls the server's health endpoint until the process with
+// the given pid answers it, the process exits, or serviceStartTimeout elapses.
+// Matching the pid matters: another ASK server may already own the port.
+func waitForService(port, pid int, exited <-chan error) error {
+	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
+	client := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(serviceStartTimeout)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-exited:
+			if err == nil {
+				err = errors.New("exited")
+			}
+			return fmt.Errorf("service failed to start (%v); is port %d already in use?", err, port)
+		default:
+		}
+		if healthy(client, url, pid) {
+			return nil
+		}
+		time.Sleep(servicePollInterval)
+	}
+	return fmt.Errorf("service did not become ready on port %d within %s", port, serviceStartTimeout)
+}
+
+func healthy(client *http.Client, url string, pid int) bool {
+	resp, err := client.Get(url)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var body struct {
+		Service string `json:"service"`
+		PID     int    `json:"pid"`
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil &&
+		body.Service == "ask" && body.PID == pid
+}
+
+// readLogTail returns the last lines the service wrote to its log since
+// offset, for inclusion in a startup error.
+func readLogTail(path string, offset int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > 8 {
+		lines = lines[len(lines)-8:]
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func runServiceStop(_ *cobra.Command, _ []string) error {
+	mgr, err := getServiceManager()
+	if err != nil {
+		return err
+	}
+	// GetStatus verifies the PID still belongs to `ask serve`, so an
+	// unrelated process that reused the PID is never signaled.
 	pid, running, err := mgr.GetStatus()
 	if err != nil {
-		ui.Error("Error checking status: " + err.Error())
-		return
+		return fmt.Errorf("failed to check service status: %w", err)
 	}
-
 	if !running {
-		fmt.Printf("Service is not running.\n")
-		return
+		fmt.Println("Service is not running.")
+		return nil
 	}
 
 	fmt.Printf("Stopping service (PID: %d)...\n", pid)
+	if err := signalTerm(pid); err != nil && mgr.IsRunning(pid) {
+		return fmt.Errorf("failed to stop service: %w", err)
+	}
 
-	process, err := os.FindProcess(pid)
-	if err == nil {
-		// Try graceful shutdown
-		_ = signalTerm(pid)
-
-		// Poll until process exits or timeout (server uses a 5s shutdown internally)
-		deadline := time.Now().Add(serviceShutdownTimeout)
-		for time.Now().Before(deadline) && mgr.IsRunning(pid) {
-			time.Sleep(200 * time.Millisecond)
-		}
-		if mgr.IsRunning(pid) {
-			_ = process.Kill()
-			_, _ = process.Wait()
+	deadline := time.Now().Add(serviceShutdownTimeout)
+	for time.Now().Before(deadline) && mgr.IsRunning(pid) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if mgr.IsService(pid) {
+		ui.Warn("Service did not exit gracefully; killing it")
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
 		}
 	}
 
-	if err := mgr.ClearPID(); err != nil {
+	if err := mgr.ClearPID(); err != nil && !os.IsNotExist(err) {
 		ui.Warn("Failed to clear PID file: %s", err)
 	}
-	fmt.Printf("Service stopped.\n")
+	fmt.Println("Service stopped.")
+	return nil
 }
 
-func runServiceStatus(_ *cobra.Command, _ []string) {
-	mgr := getServiceManager()
+func runServiceStatus(_ *cobra.Command, _ []string) error {
+	mgr, err := getServiceManager()
+	if err != nil {
+		return err
+	}
 	pid, running, err := mgr.GetStatus()
 	if err != nil {
-		ui.Error("Error checking status: " + err.Error())
-		return
+		return fmt.Errorf("failed to check service status: %w", err)
 	}
-
 	if running {
 		fmt.Printf("Service is running (PID: %d)\n", pid)
 		fmt.Printf("Log file: %s\n", mgr.GetLogFilePath())
 	} else {
-		fmt.Printf("Service is not running.\n")
+		fmt.Println("Service is not running.")
 	}
+	return nil
 }
 
-func runServiceRestart(cmd *cobra.Command, args []string) {
-	runServiceStop(cmd, args)
-	time.Sleep(portReleaseDelay) // Give it a moment to release ports
-	runServiceStart(cmd, args)
+func runServiceRestart(cmd *cobra.Command, args []string) error {
+	if err := runServiceStop(cmd, args); err != nil {
+		return err
+	}
+	return runServiceStart(cmd, args)
 }

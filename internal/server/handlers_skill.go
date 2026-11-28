@@ -3,24 +3,23 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/github"
+	"github.com/yeasy/ask/internal/repository"
 	"github.com/yeasy/ask/internal/skill"
 )
-
-// subprocessTimeout is the maximum time allowed for subprocess execution in HTTP handlers.
-const subprocessTimeout = 2 * time.Minute
 
 // maxSkillFileSize is the maximum file size allowed when reading skill file content (1MB)
 const maxSkillFileSize = 1024 * 1024
@@ -46,6 +45,9 @@ func readFileNoSymlink(path string, maxSize int64) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stat failed: %w", err)
 	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %w", os.ErrPermission)
+	}
 	if info.Size() > maxSize {
 		return nil, fmt.Errorf("file too large (%d bytes)", info.Size())
 	}
@@ -67,41 +69,166 @@ type SkillInfo struct {
 
 func getRepoFromGitConfig(path string) string {
 	// Only check the skill's own .git directory
-	// Skills are typically cloned directly, so .git should be at the skill path
 	gitConfigPath := filepath.Join(path, ".git", "config")
 	return parseGitConfigForRepo(gitConfigPath)
 }
 
+// parseGitConfigForRepo returns the owner/repo slug of the "origin" remote in
+// a git config file, or "" if it is missing or not hosted on GitHub.
 func parseGitConfigForRepo(gitConfigPath string) string {
-	// Use readFileNoSymlink to atomically open without following symlinks,
-	// avoiding TOCTOU race between Lstat and ReadFile.
+	// readFileNoSymlink opens without following symlinks (no TOCTOU window).
 	data, err := readFileNoSymlink(gitConfigPath, 1024*1024)
 	if err != nil {
 		return ""
 	}
-	content := string(data)
-	// Simple parsing for remote "origin" url
-	// [remote "origin"]
-	// 	url = https://github.com/owner/repo.git or git@github.com:owner/repo.git
-	if idx := strings.Index(content, "[remote \"origin\"]"); idx != -1 {
-		rest := content[idx:]
-		if urlIdx := strings.Index(rest, "url = "); urlIdx != -1 {
-			start := urlIdx + 6
-			end := strings.Index(rest[start:], "\n")
-			if end != -1 {
-				url := strings.TrimSpace(rest[start : start+end])
-				// Clean up URL to get owner/repo
-				url = strings.TrimSuffix(url, ".git")
-				if strings.Contains(url, "github.com") {
-					parts := strings.Split(url, "github.com")
-					if len(parts) > 1 {
-						return strings.Trim(parts[1], "/:")
+	inOrigin := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inOrigin = line == `[remote "origin"]`
+			continue
+		}
+		if !inOrigin {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(key) == "url" {
+			if slug, ok := githubRepoSlug(strings.TrimSpace(value)); ok {
+				return slug
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// collectSkills returns every skill known to the project — from ask.yaml and
+// from the enabled agent directories — sorted by name.
+func collectSkills(root string, cfg *config.Config) []SkillInfo {
+	skillMap := make(map[string]*SkillInfo)
+	getOrCreate := func(name string) *SkillInfo {
+		if info, ok := skillMap[name]; ok {
+			return info
+		}
+		info := &SkillInfo{Name: name, Agents: []string{}}
+		skillMap[name] = info
+		return info
+	}
+
+	lockURLs := make(map[string]string)
+	if lock := loadProjectLock(root); lock != nil {
+		for _, entry := range lock.Skills {
+			lockURLs[entry.Name] = entry.URL
+		}
+	}
+
+	// 1. Skills recorded in ask.yaml provide base metadata.
+	for _, si := range cfg.SkillsInfo {
+		info := getOrCreate(si.Name)
+		info.Description = si.Description
+		info.URL = si.URL
+		if slug, ok := githubRepoSlug(si.URL); ok && strings.Contains(strings.ToLower(si.URL), "github.com") {
+			info.Repo = slug
+		}
+	}
+	for _, name := range cfg.Skills {
+		getOrCreate(name)
+	}
+
+	// 2. Scan each enabled agent directory for installed skills. Entries may
+	// be real directories or symlinks into the central store.
+	roots := skillRoots(root, cfg)
+	for _, target := range cfg.GetEnabledToolTargets() {
+		dir := resolveIn(root, target.SkillsDir)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue // missing or unreadable directory
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			skillPath, ok := resolveSkillDir(filepath.Join(dir, name), roots)
+			if !ok || !skill.FindSkillMD(skillPath) {
+				// Only folders with SKILL.md are skills; this also skips
+				// repository roots and dangling or escaping symlinks.
+				continue
+			}
+
+			info := getOrCreate(name)
+			if !containsString(info.Agents, target.Name) {
+				info.Agents = append(info.Agents, target.Name)
+			}
+			if info.Path == "" {
+				info.Path = skillPath
+			}
+			if info.Repo == "" {
+				info.Repo = getRepoFromGitConfig(skillPath)
+			}
+			if info.Repo == "" && info.URL == "" {
+				info.URL = lockURLs[name]
+			}
+			if info.Repo == "" && strings.Contains(strings.ToLower(info.URL), "github.com") {
+				if slug, ok := githubRepoSlug(info.URL); ok {
+					info.Repo = slug
+				}
+			}
+			if info.Version == "" || info.Description == "" {
+				if meta, err := skill.ParseSkillMD(skillPath); err == nil && meta != nil {
+					if info.Version == "" {
+						info.Version = meta.Version
+					}
+					if info.Description == "" {
+						info.Description = meta.Description
 					}
 				}
 			}
 		}
 	}
-	return ""
+
+	skills := make([]SkillInfo, 0, len(skillMap))
+	for _, info := range skillMap {
+		info.Repo = canonicalRepoName(cfg, info.Repo)
+		skills = append(skills, *info)
+	}
+	sort.Slice(skills, func(i, j int) bool {
+		a, b := strings.ToLower(skills[i].Name), strings.ToLower(skills[j].Name)
+		if a != b {
+			return a < b
+		}
+		return skills[i].Name < skills[j].Name
+	})
+	return skills
+}
+
+// canonicalRepoName maps an owner/repo slug to the configured repository
+// name (e.g. "anthropics/skills" -> "anthropics") so the UI can filter by it.
+func canonicalRepoName(cfg *config.Config, repo string) string {
+	if repo == "" {
+		return ""
+	}
+	for _, r := range cfg.Repos {
+		if strings.EqualFold(repo, r.Name) {
+			return r.Name
+		}
+		if slug, ok := githubRepoSlug(r.URL); ok && strings.EqualFold(repo, slug) {
+			return r.Name
+		}
+	}
+	return repo
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
@@ -109,289 +236,236 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
-
-	cfg, err := config.LoadConfig()
+	root := s.ProjectRoot()
+	cfg, _, err := loadProjectConfig(root)
 	if err != nil {
-		if os.IsNotExist(err) {
-			def := config.DefaultConfig()
-			cfg = &def
-		} else {
-			jsonError(w, "Failed to load configuration", http.StatusInternalServerError)
-			return
-		}
+		log.Printf("failed to load configuration in %s: %v", root, err)
+		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
+		return
 	}
-
-	// Map to aggregate skill info by name
-	skillMap := make(map[string]*SkillInfo)
-
-	// Helper to get or create skill info
-	getOrCreate := func(name string) *SkillInfo {
-		if _, exists := skillMap[name]; !exists {
-			skillMap[name] = &SkillInfo{Name: name, Agents: []string{}}
-		}
-		return skillMap[name]
-	}
-
-	// Load lockfile for additional metadata
-	lockFile, _ := config.LoadLockFile() // Ignore error, file might not exist
-	lockMap := make(map[string]string)   // map name -> url
-	if lockFile != nil {
-		for _, entry := range lockFile.Skills {
-			lockMap[entry.Name] = entry.URL
-		}
-	}
-
-	// 1. Scan Configured/Legacy Skills first (base metadata)
-	for _, si := range cfg.SkillsInfo {
-		info := getOrCreate(si.Name)
-		info.Description = si.Description
-		info.URL = si.URL
-		// Try to deduce repo from URL if present
-		if si.URL != "" && strings.Contains(si.URL, "github.com") {
-			parts := strings.Split(si.URL, "github.com/")
-			if len(parts) > 1 {
-				repoName := strings.TrimSuffix(parts[1], ".git")
-				info.Repo = repoName
-			}
-		}
-	}
-	for _, name := range cfg.Skills {
-		getOrCreate(name)
-	}
-
-	// 2. Scan each Agent directory for installed skills
-	// We want to verify which agents actually have the skill installed
-	toolTargets := cfg.GetEnabledToolTargets()
-
-	for _, target := range toolTargets {
-		// List subdirectories in the agent's skills dir
-		entries, err := os.ReadDir(target.SkillsDir)
-		if err != nil {
-			continue // Skip if dir doesn't exist or is unreadable
-		}
-
-		for _, entry := range entries {
-			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-				name := entry.Name()
-				skillPath := filepath.Join(target.SkillsDir, name)
-
-				// Only consider it a skill if it contains SKILL.md
-				// This prevents repo root directories from being mistakenly treated as skills
-				if !skill.FindSkillMD(skillPath) {
-					continue
-				}
-
-				info := getOrCreate(name)
-
-				// Add this agent to the list (deduplicate just in case)
-				found := false
-				for _, a := range info.Agents {
-					if a == target.Name {
-						found = true
-						break
-					}
-				}
-				if !found {
-					info.Agents = append(info.Agents, target.Name)
-				}
-
-				// If we don't have a path yet (or if this is the first one found), set it
-				// This might be ambiguous if installed in multiple locations, but just picking one for "Path" is fine for basic file ops
-				if info.Path == "" {
-					info.Path = skillPath
-				}
-
-				// Try to deduce repo from .git/config if not present
-				if info.Repo == "" {
-					info.Repo = getRepoFromGitConfig(skillPath)
-				}
-
-				// Try to deduce repo from lockfile if still missing
-				if info.Repo == "" && info.URL == "" {
-					if url, ok := lockMap[name]; ok {
-						info.URL = url
-					}
-				}
-
-				// Ensure info.Repo is populated if URL is present (from lockfile or other source)
-				if info.Repo == "" && info.URL != "" && strings.Contains(info.URL, "github.com") {
-					// Cleaner logic:
-					// If contains "github.com/", get everything after the LAST occurrence.
-					lastIdx := strings.LastIndex(info.URL, "github.com/")
-					if lastIdx != -1 {
-						repoName := info.URL[lastIdx+11:] // len("github.com/") = 11
-						repoName = strings.TrimSuffix(repoName, ".git")
-						// Clean up optional /tree/... path if present (deep link)
-						if idx := strings.Index(repoName, "/tree/"); idx != -1 {
-							repoName = repoName[:idx]
-						}
-						info.Repo = repoName
-					}
-				}
-
-				// Try to read SKILL.md for metadata if missing
-				if info.Version == "" || info.Description == "" || info.Repo == "" {
-					if meta, err := skill.ParseSkillMD(skillPath); err == nil && meta != nil {
-						if meta.Version != "" {
-							info.Version = meta.Version
-						}
-						if info.Description == "" && meta.Description != "" {
-							info.Description = meta.Description
-						}
-						// If SKILL.md has repository info (hypothetically), we could use it.
-						// Currently skill.Metadata might not have it, but we can assume descriptions are meaningful.
-					}
-				}
-			}
-		}
-	}
-
-	// Convert map to slice
-	skills := make([]SkillInfo, 0, len(skillMap))
-	for _, info := range skillMap {
-		// Normalize Repo Name to match configured aliases
-		// If info.Repo matches a configured repo URL or Name, use the Name.
-		if info.Repo != "" {
-			for _, repo := range cfg.Repos {
-				// Check specific name match
-				if strings.EqualFold(info.Repo, repo.Name) {
-					info.Repo = repo.Name
-					break
-				}
-				// Check URL match
-				// Repo URL might be "https://github.com/owner/repo" or "owner/repo"
-				// info.Repo (deduced) is usually "owner/repo"
-
-				// Normalize repo.URL to owner/repo for comparison if possible
-				repoURL := repo.URL
-				if strings.HasPrefix(repoURL, "https://github.com/") {
-					repoURL = strings.TrimPrefix(repoURL, "https://github.com/")
-					repoURL = strings.TrimSuffix(repoURL, ".git")
-				}
-				// Also strip /tree/... if present
-				if idx := strings.Index(repoURL, "/tree/"); idx != -1 {
-					repoURL = repoURL[:idx]
-				}
-
-				// Check matches
-				if strings.EqualFold(info.Repo, repoURL) {
-					info.Repo = repo.Name
-					break
-				}
-			}
-		}
-
-		// Only include skills that are either in config OR installed in at least one agent
-		// Actually, if it's in config but directory not found, it might be "broken" or uninstalled properly
-		// But let's show everything we know about.
-		skills = append(skills, *info)
-	}
-
-	jsonResponse(w, skills)
+	jsonResponse(w, collectSkills(root, cfg))
 }
 
 // SearchResult represents a search result
 type SearchResult struct {
-	Name        string   `json:"name"`
-	FullName    string   `json:"full_name"`
-	Description string   `json:"description"`
-	Stars       int      `json:"stars"`
-	URL         string   `json:"url"`
-	Source      string   `json:"source"`
-	RepoName    string   `json:"repo,omitempty"`
-	Agents      []string `json:"agents,omitempty"`
+	Name        string `json:"name"`
+	FullName    string `json:"full_name"`
+	Description string `json:"description"`
+	Stars       int    `json:"stars"`
+	URL         string `json:"url"`
+	// Source is "local" for the synced repository cache or "remote" for a
+	// live query against the configured sources.
+	Source   string `json:"source"`
+	RepoName string `json:"repo,omitempty"`
+	// Install is the argument to pass to the install endpoint.
+	Install string `json:"install"`
 }
 
+// SearchResponse is the body of GET /api/skills/search.
+type SearchResponse struct {
+	Results []SearchResult `json:"results"`
+	// Source is "local" when results came from the synced repository cache,
+	// "remote" when the configured sources were queried, or "" when neither
+	// was searched.
+	Source   string   `json:"source"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+const (
+	remoteSearchTimeout     = 25 * time.Second
+	maxConcurrentRemoteRepo = 5
+)
+
+// remoteSearch queries the configured sources. It is a variable so tests can
+// run without network access.
+var remoteSearch = searchConfiguredRepos
+
+// handleSkillSearch mirrors `ask skill search`: the synced repository cache
+// is searched first; only when it has no matches are the configured sources
+// (cfg.Repos) queried live. A repo filter applies to both. Source failures are
+// reported as warnings; the request itself still succeeds.
 func (s *Server) handleSkillSearch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
-
-	query := r.URL.Query().Get("q")
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if len(query) > 255 {
 		jsonError(w, "Query too long (max 255 characters)", http.StatusBadRequest)
 		return
 	}
-	repoFilter := r.URL.Query().Get("repo")
+	repoFilter := strings.TrimSpace(r.URL.Query().Get("repo"))
 	if len(repoFilter) > 255 {
 		jsonError(w, "Repo filter too long (max 255 characters)", http.StatusBadRequest)
 		return
 	}
-	topic := "agent-skill"
 
-	results := make([]SearchResult, 0)
+	resp := SearchResponse{Results: []SearchResult{}}
 
-	// 1. Search Local/Configured Repos via Cache
-	reposCache, err := cache.NewReposCache()
-	if err == nil {
-		repoInfos, _ := reposCache.LoadIndex()
-		repoMap := make(map[string]cache.RepoInfo)
-		for _, info := range repoInfos {
-			repoMap[info.Name] = info
-		}
-
-		skills, err := reposCache.SearchSkills(query)
-		if err == nil {
-			for _, skill := range skills {
-				repo := repoMap[skill.RepoName]
-				skillURL := repo.URL
-				if skillURL != "" && !strings.HasSuffix(skillURL, ".git") {
-					// Sanitize skill.Path to prevent path traversal in URL construction
-					cleanPath := filepath.Clean(skill.Path)
-					cleanPath = strings.TrimPrefix(cleanPath, "/")
-					skillURL = fmt.Sprintf("%s/tree/HEAD/%s", strings.TrimSuffix(skillURL, "/"), cleanPath)
-				}
-
-				if repoFilter != "" && !strings.EqualFold(skill.RepoName, repoFilter) {
-					continue
-				}
-
-				results = append(results, SearchResult{
-					Name:        skill.Name,
-					FullName:    skill.Name,
-					Description: skill.Description,
-					Stars:       repo.Stars,
-					URL:         skillURL,
-					Source:      "repo",
-					RepoName:    skill.RepoName,
-				})
-			}
-		} else {
-			log.Printf("Error searching local cache: %v", err)
-		}
-	}
-
-	// 2. Search GitHub
-	ghRepos, err := github.SearchTopic(topic, query)
+	// 1. Local cache (in-memory snapshot of ~/.ask/repos).
+	skills, repoInfos, err := s.index.snapshot()
 	if err != nil {
-		if len(results) > 0 {
-			jsonResponse(w, results)
-			return
+		log.Printf("local skill index unavailable: %v", err)
+	}
+	reposDir := cache.GetReposCacheDir()
+	for _, e := range skills {
+		if !matchSkill(e, query, repoFilter) {
+			continue
 		}
-		jsonError(w, "Search failed", http.StatusInternalServerError)
+		resp.Results = append(resp.Results, localSearchResult(e, repoInfos[e.RepoName], reposDir))
+	}
+	if len(resp.Results) > 0 {
+		resp.Source = "local"
+		jsonResponse(w, resp)
 		return
 	}
 
-	for _, repo := range ghRepos {
-		results = append(results, SearchResult{
-			Name:        repo.Name,
-			FullName:    repo.FullName, // e.g. owner/repo
-			Description: repo.Description,
-			Stars:       repo.StargazersCount,
-			URL:         repo.HTMLURL,
-			Source:      "github",
-			RepoName:    repo.FullName,
-		})
+	// 2. Live search of the configured sources.
+	if config.IsOffline() {
+		resp.Warnings = append(resp.Warnings, "Offline mode: only synced repositories were searched.")
+		jsonResponse(w, resp)
+		return
+	}
+	cfg, _, err := loadProjectConfig(s.ProjectRoot())
+	if err != nil {
+		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
+		return
+	}
+	var repos []config.Repo
+	for _, repo := range cfg.Repos {
+		if repoFilter == "" || strings.EqualFold(repo.Name, repoFilter) {
+			repos = append(repos, repo)
+		}
+	}
+	if len(repos) == 0 {
+		jsonResponse(w, resp)
+		return
 	}
 
-	jsonResponse(w, results)
+	ctx, cancel := context.WithTimeout(r.Context(), remoteSearchTimeout)
+	defer cancel()
+	results, warnings := remoteSearch(ctx, repos, query)
+	resp.Source = "remote"
+	resp.Results = append(resp.Results, results...)
+	resp.Warnings = append(resp.Warnings, warnings...)
+	jsonResponse(w, resp)
+}
+
+// localSearchResult converts a cached skill into a search result with a
+// precise install reference (owner/repo/path) and browser URL.
+func localSearchResult(e cache.SkillEntry, repo cache.RepoInfo, reposDir string) SearchResult {
+	res := SearchResult{
+		Name:        e.Name,
+		FullName:    e.Name,
+		Description: e.Description,
+		Stars:       repo.Stars,
+		Source:      "local",
+		RepoName:    e.RepoName,
+		Install:     e.Name,
+	}
+	rel, err := filepath.Rel(filepath.Join(reposDir, e.RepoName), e.Path)
+	if err != nil || !filepath.IsLocal(rel) {
+		rel = ""
+	}
+	rel = filepath.ToSlash(rel)
+	if slug, ok := githubRepoSlug(repo.URL); ok {
+		res.URL = "https://github.com/" + slug
+		if rel != "" {
+			res.URL += "/tree/HEAD/" + rel
+			res.FullName = slug + "/" + rel
+			res.Install = res.FullName
+		}
+	}
+	return res
+}
+
+// searchConfiguredRepos queries each configured source concurrently, like
+// `ask skill search --remote`.
+func searchConfiguredRepos(ctx context.Context, repos []config.Repo, keyword string) ([]SearchResult, []string) {
+	type outcome struct {
+		repo    config.Repo
+		results []github.Repository
+		err     error
+	}
+	ch := make(chan outcome, len(repos)) // buffered: late goroutines never block
+	sem := make(chan struct{}, maxConcurrentRemoteRepo)
+	for _, repo := range repos {
+		go func(rp config.Repo) {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				ch <- outcome{repo: rp, err: ctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			found, err := searchRepo(rp, keyword)
+			ch <- outcome{repo: rp, results: found, err: err}
+		}(repo)
+	}
+
+	var results []SearchResult
+	var warnings []string
+	for i := 0; i < len(repos); i++ {
+		select {
+		case o := <-ch:
+			if o.err != nil {
+				warnings = append(warnings, fmt.Sprintf("%s: %s", o.repo.Name, summarizeOutput(o.err.Error())))
+				continue
+			}
+			for _, item := range o.results {
+				install := item.FullName
+				if install == "" {
+					install = item.Name
+				}
+				results = append(results, SearchResult{
+					Name:        item.Name,
+					FullName:    item.FullName,
+					Description: item.Description,
+					Stars:       item.StargazersCount,
+					URL:         item.HTMLURL,
+					Source:      "remote",
+					RepoName:    o.repo.Name,
+					Install:     install,
+				})
+			}
+		case <-ctx.Done():
+			warnings = append(warnings, fmt.Sprintf("Search timed out; %d source(s) did not respond.", len(repos)-i))
+			return results, warnings
+		}
+	}
+	return results, warnings
+}
+
+// searchRepo searches a single configured source for keyword.
+func searchRepo(r config.Repo, keyword string) ([]github.Repository, error) {
+	switch r.Type {
+	case "topic":
+		return github.SearchTopic(r.URL, keyword)
+	case "dir":
+		parts := strings.Split(r.URL, "/")
+		if len(parts) < 2 {
+			return nil, fmt.Errorf("invalid repository URL %q", r.URL)
+		}
+		found, err := github.SearchDir(parts[0], parts[1], strings.Join(parts[2:], "/"))
+		if err != nil || keyword == "" {
+			return found, err
+		}
+		kw := strings.ToLower(keyword)
+		var filtered []github.Repository
+		for _, f := range found {
+			if strings.Contains(strings.ToLower(f.Name), kw) || strings.Contains(strings.ToLower(f.Description), kw) {
+				filtered = append(filtered, f)
+			}
+		}
+		return filtered, nil
+	case "registry":
+		return repository.FetchSkillsFromRegistry(r.URL, keyword)
+	case "skillhub":
+		return repository.FetchSkillsFromSkillHub(keyword, "")
+	default:
+		return nil, fmt.Errorf("unsupported repository type %q", r.Type)
+	}
 }
 
 // InstallRequest represents an install request
@@ -405,9 +479,6 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
 	limitRequestBody(w, r)
 	if !requireJSONContentType(w, r) {
 		return
@@ -418,17 +489,11 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-
 	if err := validateSkillName(req.Name); err != nil {
 		jsonError(w, "Invalid skill name", http.StatusBadRequest)
 		return
 	}
 
-	// Execute install command
-	exe, ok := getExecutable(w)
-	if !ok {
-		return
-	}
 	args := []string{"skill", "install"}
 	if req.Agent != "" {
 		if _, ok := config.ResolveAgentType(req.Agent); !ok {
@@ -439,17 +504,11 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	args = append(args, "--", req.Name)
 
-	ctx, cancel := context.WithTimeout(r.Context(), subprocessTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		log.Printf("skill install failed: %s", string(output))
-		jsonError(w, "Install failed. Check server logs for details.", http.StatusInternalServerError)
+	extendWriteDeadline(w)
+	if _, err := runCLI(r, s.ProjectRoot(), args...); err != nil {
+		writeCLIError(w, fmt.Sprintf("Failed to install %s", req.Name), err)
 		return
 	}
-
-	log.Printf("skill install output: %s", string(output))
 	jsonResponse(w, map[string]string{
 		"status":  "success",
 		"message": fmt.Sprintf("Installed %s", req.Name),
@@ -461,9 +520,6 @@ func (s *Server) handleSkillUninstall(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
 	limitRequestBody(w, r)
 	if !requireJSONContentType(w, r) {
 		return
@@ -476,28 +532,16 @@ func (s *Server) handleSkillUninstall(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-
 	if err := validateSkillName(req.Name); err != nil {
 		jsonError(w, "Invalid skill name", http.StatusBadRequest)
 		return
 	}
 
-	// Execute uninstall command with --all to fully remove
-	exe, ok := getExecutable(w)
-	if !ok {
+	extendWriteDeadline(w)
+	if _, err := runCLI(r, s.ProjectRoot(), "skill", "uninstall", "--all", "--", req.Name); err != nil {
+		writeCLIError(w, fmt.Sprintf("Failed to uninstall %s", req.Name), err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), subprocessTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "skill", "uninstall", "--all", "--", req.Name)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		log.Printf("skill uninstall failed: %s", string(output))
-		jsonError(w, "Uninstall failed. Check server logs for details.", http.StatusInternalServerError)
-		return
-	}
-
-	log.Printf("skill uninstall output: %s", string(output))
 	jsonResponse(w, map[string]string{
 		"status":  "success",
 		"message": fmt.Sprintf("Uninstalled %s", req.Name),
@@ -509,9 +553,6 @@ func (s *Server) handleSkillScan(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
 	limitRequestBody(w, r)
 	if !requireJSONContentType(w, r) {
 		return
@@ -524,28 +565,20 @@ func (s *Server) handleSkillScan(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-
 	if req.Path == "" {
 		jsonError(w, "Path is required", http.StatusBadRequest)
 		return
 	}
 
-	// Sanitize and restrict path
-	cleanPath, pathErr := sanitizeAndRestrictPath(req.Path)
-	if pathErr != nil {
-		log.Printf("path validation failed: %v", pathErr)
-		jsonError(w, "Invalid path", http.StatusBadRequest)
+	cleanPath, err := sanitizeAndRestrictPath(req.Path, s.ProjectRoot())
+	if err != nil {
+		log.Printf("path validation failed: %v", err)
+		jsonError(w, "Invalid path: it must be inside your home or project directory", http.StatusBadRequest)
 		return
 	}
-
-	// Verify path exists (use Lstat to avoid following symlinks)
-	info, err := os.Lstat(cleanPath)
+	info, err := os.Stat(cleanPath)
 	if err != nil {
 		jsonError(w, "Path does not exist or is not accessible", http.StatusBadRequest)
-		return
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		jsonError(w, "Symlinks are not allowed", http.StatusBadRequest)
 		return
 	}
 	if !info.IsDir() {
@@ -553,16 +586,16 @@ func (s *Server) handleSkillScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Call scan logic (limit depth to 3 for performance)
+	// Limit depth to 3 for performance.
 	results, err := skill.ScanDirectory(cleanPath, 3)
 	if err != nil {
 		log.Printf("skill scan failed: %v", err)
 		jsonError(w, "Scan failed", http.StatusInternalServerError)
 		return
 	}
-
-	// Add meta about if it's already installed?
-	// For now just return raw scan results
+	if results == nil {
+		results = []skill.ScanResult{}
+	}
 	jsonResponse(w, results)
 }
 
@@ -571,9 +604,6 @@ func (s *Server) handleSkillImport(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
 	limitRequestBody(w, r)
 	if !requireJSONContentType(w, r) {
 		return
@@ -581,62 +611,53 @@ func (s *Server) handleSkillImport(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		SrcPath string `json:"src_path"`
-		Name    string `json:"name"` // Optional rename
+		Name    string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-
 	if req.SrcPath == "" {
 		jsonError(w, "Source path is required", http.StatusBadRequest)
 		return
 	}
 	if req.Name != "" {
-		if err := validateSkillName(req.Name); err != nil {
-			jsonError(w, "Invalid skill name", http.StatusBadRequest)
-			return
-		}
+		// The skill name comes from the folder / SKILL.md; the installer has
+		// no rename option, so refuse rather than silently ignoring it.
+		jsonError(w, "Renaming a skill on import is not supported; rename the folder instead", http.StatusBadRequest)
+		return
 	}
-
 	if strings.HasPrefix(req.SrcPath, "-") {
 		jsonError(w, "Invalid source path", http.StatusBadRequest)
 		return
 	}
 
-	// Sanitize and restrict path
-	cleanSrcPath, pathErr := sanitizeAndRestrictPath(req.SrcPath)
-	if pathErr != nil {
-		log.Printf("path validation failed: %v", pathErr)
-		jsonError(w, "Invalid source path", http.StatusBadRequest)
-		return
-	}
-
-	// Use CLI logic to install from local path
-	// ask install /path/to/skill
-	exe, ok := getExecutable(w)
-	if !ok {
-		return
-	}
-
-	args := []string{"skill", "install", "--", cleanSrcPath}
-	// TODO: req.Name is currently ignored. The skill name is derived from the directory name.
-	// To support renaming, the install CLI would need to be extended with a --name flag.
-
-	ctx, cancel := context.WithTimeout(r.Context(), subprocessTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	output, err := cmd.CombinedOutput()
+	root := s.ProjectRoot()
+	cleanSrcPath, err := sanitizeAndRestrictPath(req.SrcPath, root)
 	if err != nil {
-		log.Printf("skill import failed: %s", string(output))
-		jsonError(w, "Import failed. Check server logs for details.", http.StatusInternalServerError)
+		log.Printf("path validation failed: %v", err)
+		jsonError(w, "Invalid source path: it must be inside your home or project directory", http.StatusBadRequest)
+		return
+	}
+	if info, err := os.Stat(cleanSrcPath); err != nil || !info.IsDir() {
+		jsonError(w, "Source path is not an existing directory", http.StatusBadRequest)
 		return
 	}
 
-	log.Printf("skill import output: %s", string(output))
+	name, err := importLocalSkill(root, cleanSrcPath)
+	switch {
+	case errors.Is(err, errSkillExists):
+		jsonError(w, fmt.Sprintf("A skill named %s is already installed", name), http.StatusConflict)
+		return
+	case err != nil:
+		log.Printf("skill import failed: %v", err)
+		jsonErrorDetail(w, fmt.Sprintf("Failed to import %s", filepath.Base(cleanSrcPath)), sanitizeOutput(err.Error()), http.StatusUnprocessableEntity)
+		return
+	}
 	jsonResponse(w, map[string]string{
 		"status":  "success",
-		"message": "Skill imported successfully",
+		"name":    name,
+		"message": fmt.Sprintf("Imported %s", name),
 	})
 }
 
@@ -644,9 +665,47 @@ func (s *Server) handleSkillImport(w http.ResponseWriter, r *http.Request) {
 type FileNode struct {
 	Name     string      `json:"name"`
 	Path     string      `json:"path"` // Relative path from root
-	Type     string      `json:"type"` // "file" or "dir"
+	Type     string      `json:"type"` // "file", "dir" or "symlink"
 	Size     int64       `json:"size,omitempty"`
 	Children []*FileNode `json:"children,omitempty"`
+}
+
+// lookupInstalledSkill validates the skill name and returns its real path,
+// writing an error response and returning false on failure.
+func (s *Server) lookupInstalledSkill(w http.ResponseWriter, name string) (string, bool) {
+	if err := validateSkillName(name); err != nil {
+		jsonError(w, "Invalid skill name", http.StatusBadRequest)
+		return "", false
+	}
+	root := s.ProjectRoot()
+	cfg, _, err := loadProjectConfig(root)
+	if err != nil {
+		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
+		return "", false
+	}
+	skillPath, err := findSkillPath(root, cfg, name)
+	if err != nil {
+		jsonError(w, "Skill not found", http.StatusNotFound)
+		return "", false
+	}
+	return skillPath, true
+}
+
+// resolveSkillFile resolves a path relative to a skill directory, following
+// symlinks, and rejects anything that ends up outside the skill.
+func resolveSkillFile(skillPath, relPath string) (string, error) {
+	if relPath == "" || len(relPath) > 1024 || !filepath.IsLocal(filepath.FromSlash(relPath)) {
+		return "", os.ErrPermission
+	}
+	base := realPath(skillPath)
+	target, err := filepath.EvalSymlinks(filepath.Join(base, filepath.FromSlash(relPath)))
+	if err != nil {
+		return "", err
+	}
+	if !isWithin(target, base) || target == base {
+		return "", os.ErrPermission
+	}
+	return target, nil
 }
 
 func (s *Server) handleSkillFiles(w http.ResponseWriter, r *http.Request) {
@@ -655,141 +714,59 @@ func (s *Server) handleSkillFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
-
-	// Mode: "tree" (default) or "content"
 	mode := r.URL.Query().Get("mode")
 	if mode != "" && mode != "tree" && mode != "content" {
 		jsonError(w, "Invalid mode: must be 'tree' or 'content'", http.StatusBadRequest)
 		return
 	}
 	skillName := r.URL.Query().Get("skill")
-
 	if skillName == "" {
 		jsonError(w, "Skill name is required", http.StatusBadRequest)
 		return
 	}
-
-	if err := validateSkillName(skillName); err != nil {
-		jsonError(w, "Invalid skill name", http.StatusBadRequest)
-		return
-	}
-
-	// Find the skill path
-	// Reuse logic from handleSkills or just simple lookup?
-	// Let's re-use simple lookup for now.
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		if os.IsNotExist(err) {
-			def := config.DefaultConfig()
-			cfg = &def
-		} else {
-			jsonError(w, "Failed to load config", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	// Check installed locations
-	var skillPath string
-	toolTargets := cfg.GetEnabledToolTargets()
-	for _, target := range toolTargets {
-		p := filepath.Join(target.SkillsDir, skillName)
-		// Verify path stays within the skills directory
-		absBase, err1 := filepath.Abs(target.SkillsDir)
-		absP, err2 := filepath.Abs(p)
-		if err1 != nil || err2 != nil || !strings.HasPrefix(absP, absBase+string(filepath.Separator)) {
-			continue
-		}
-		if skill.FindSkillMD(p) {
-			skillPath = p
-			break
-		}
-	}
-
-	// Also check Global if not found?
-	if skillPath == "" {
-		if globalDir, err := config.GetGlobalSkillsDir(); err == nil {
-			p := filepath.Join(globalDir, skillName)
-			absBase, err1 := filepath.Abs(globalDir)
-			absP, err2 := filepath.Abs(p)
-			if err1 == nil && err2 == nil && strings.HasPrefix(absP, absBase+string(filepath.Separator)) {
-				if skill.FindSkillMD(p) {
-					skillPath = p
-				}
-			}
-		}
-	}
-
-	if skillPath == "" {
-		jsonError(w, "Skill not found", http.StatusNotFound)
-		return
-	}
-
-	info, err := os.Lstat(skillPath)
-	if err != nil {
-		jsonError(w, "Skill not found", http.StatusNotFound)
-		return
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		jsonError(w, "Symlinks are not allowed", http.StatusForbidden)
+	skillPath, ok := s.lookupInstalledSkill(w, skillName)
+	if !ok {
 		return
 	}
 
 	if mode == "content" {
-		// Read specific file
 		relPath := r.URL.Query().Get("path")
 		if relPath == "" {
 			jsonError(w, "File path is required", http.StatusBadRequest)
 			return
 		}
-		if len(relPath) > maxSkillNameLength {
-			jsonError(w, "File path too long", http.StatusBadRequest)
-			return
-		}
-
-		// Security check: prevent ../ traversal
-		cleanRel := filepath.Clean(relPath)
-		if strings.Contains(cleanRel, "..") || strings.HasPrefix(cleanRel, "/") || strings.HasPrefix(cleanRel, string(filepath.Separator)) {
-			jsonError(w, "Invalid path", http.StatusForbidden)
-			return
-		}
-
-		absPath := filepath.Join(skillPath, cleanRel)
-		// Verify the resolved path is still inside skillPath
-		rel, err := filepath.Rel(skillPath, absPath)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			jsonError(w, "Access denied", http.StatusForbidden)
-			return
-		}
-
-		data, err := readFileNoSymlink(absPath, maxSkillFileSize)
+		target, err := resolveSkillFile(skillPath, relPath)
 		if err != nil {
-			if os.IsPermission(err) {
-				jsonError(w, "Access denied: symlinks are not allowed or permission denied", http.StatusForbidden)
-			} else if os.IsNotExist(err) {
+			switch {
+			case errors.Is(err, os.ErrNotExist):
 				jsonError(w, "File not found", http.StatusNotFound)
-			} else {
-				jsonError(w, "Read failed", http.StatusInternalServerError)
+			default:
+				jsonError(w, "Access denied: the file is outside the skill directory", http.StatusForbidden)
 			}
 			return
 		}
-
-		// Detect content type? For now just return text/json
-		jsonResponse(w, map[string]string{
-			"content": string(data),
-		})
+		data, err := readFileNoSymlink(target, maxSkillFileSize)
+		if err != nil {
+			switch {
+			case errors.Is(err, os.ErrPermission):
+				jsonError(w, "Access denied", http.StatusForbidden)
+			case errors.Is(err, os.ErrNotExist):
+				jsonError(w, "File not found", http.StatusNotFound)
+			default:
+				jsonError(w, "Could not read file (it may be too large)", http.StatusUnprocessableEntity)
+			}
+			return
+		}
+		jsonResponse(w, map[string]string{"content": string(data)})
 		return
 	}
 
-	// Default: Return File Tree
 	rootNode, err := buildFileTree(skillPath, "", 0)
 	if err != nil {
 		log.Printf("file tree build failed for %s: %v", skillName, err)
 		jsonError(w, "Failed to build file tree", http.StatusInternalServerError)
 		return
 	}
-
 	jsonResponse(w, rootNode)
 }
 
@@ -819,40 +796,46 @@ func buildFileTreeInner(basePath string, relPath string, depth int, nodeCount *i
 
 	node := &FileNode{
 		Name: info.Name(),
-		Path: relPath, // Return relative path for frontend requests
+		Path: filepath.ToSlash(relPath), // relative path for frontend requests
 		Type: "file",
 		Size: info.Size(),
 	}
 
-	// Handle symlinks explicitly
+	// Never recurse into symlinks, to avoid escaping the skill directory.
 	if info.Mode()&os.ModeSymlink != 0 {
 		node.Type = "symlink"
-		// We do NOT recurse into symlinks to prevent escaping root
 		return node, nil
 	}
 
 	if info.IsDir() {
 		node.Type = "dir"
+		node.Size = 0
 		if depth >= maxTreeDepth {
-			return node, nil // Stop recursion at max depth
+			return node, nil
 		}
 		entries, err := os.ReadDir(absPath)
 		if err != nil {
 			return node, nil // Return empty dir if read fails
 		}
 
-		children := make([]*FileNode, 0)
+		children := make([]*FileNode, 0, len(entries))
 		for _, entry := range entries {
-			// Skip .git
 			if entry.Name() == ".git" {
 				continue
 			}
-			childRel := filepath.Join(relPath, entry.Name())
-			childNode, err := buildFileTreeInner(basePath, childRel, depth+1, nodeCount)
+			childNode, err := buildFileTreeInner(basePath, filepath.Join(relPath, entry.Name()), depth+1, nodeCount)
 			if err == nil {
 				children = append(children, childNode)
 			}
 		}
+		// Directories first, then files, each alphabetically.
+		sort.SliceStable(children, func(i, j int) bool {
+			di, dj := children[i].Type == "dir", children[j].Type == "dir"
+			if di != dj {
+				return di
+			}
+			return strings.ToLower(children[i].Name) < strings.ToLower(children[j].Name)
+		})
 		node.Children = children
 	}
 
@@ -865,85 +848,21 @@ func (s *Server) handleSkillReadme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
-
-	name := r.URL.Query().Get("name")
-	if err := validateSkillName(name); err != nil {
-		jsonError(w, "Invalid skill name", http.StatusBadRequest)
+	skillPath, ok := s.lookupInstalledSkill(w, r.URL.Query().Get("name"))
+	if !ok {
 		return
 	}
 
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		if os.IsNotExist(err) {
-			def := config.DefaultConfig()
-			cfg = &def
-		} else {
-			jsonError(w, "Failed to load config", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	// Search tool target directories first, then fall back to global directory
-	var skillPath string
-	toolTargets := cfg.GetEnabledToolTargets()
-	for _, target := range toolTargets {
-		p := filepath.Join(target.SkillsDir, name)
-		// Verify path stays within the skills directory
-		absBase, err1 := filepath.Abs(target.SkillsDir)
-		absP, err2 := filepath.Abs(p)
-		if err1 != nil || err2 != nil || !strings.HasPrefix(absP, absBase+string(filepath.Separator)) {
-			continue
-		}
-		if skill.FindSkillMD(p) {
-			skillPath = p
-			break
-		}
-	}
-
-	// Also check global directory if not found
-	if skillPath == "" {
-		if globalDir, err := config.GetGlobalSkillsDir(); err == nil {
-			p := filepath.Join(globalDir, name)
-			absBase, err1 := filepath.Abs(globalDir)
-			absP, err2 := filepath.Abs(p)
-			if err1 == nil && err2 == nil && strings.HasPrefix(absP, absBase+string(filepath.Separator)) {
-				if skill.FindSkillMD(p) {
-					skillPath = p
-				}
-			}
-		}
-	}
-
-	if skillPath == "" {
-		jsonError(w, "Skill not found", http.StatusNotFound)
-		return
-	}
-
-	// Check if skill exists (use Lstat to avoid following symlinks)
-	info, err := os.Lstat(skillPath)
-	if err != nil {
-		jsonError(w, "Skill not found", http.StatusNotFound)
-		return
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		jsonError(w, "Symlinks are not allowed", http.StatusForbidden)
-		return
-	}
-
-	// Try to find SKILL.md (case insensitive)
+	// Find SKILL.md (case-insensitive).
 	readmePath := ""
-	entries, err := os.ReadDir(skillPath)
-	if err == nil {
+	if entries, err := os.ReadDir(skillPath); err == nil {
 		for _, entry := range entries {
-			if !entry.IsDir() && strings.EqualFold(entry.Name(), "SKILL.md") {
+			if entry.Type().IsRegular() && strings.EqualFold(entry.Name(), "SKILL.md") {
 				readmePath = filepath.Join(skillPath, entry.Name())
 				break
 			}
 		}
 	}
-
 	if readmePath == "" {
 		jsonError(w, "Documentation not found (SKILL.md)", http.StatusNotFound)
 		return
@@ -951,15 +870,13 @@ func (s *Server) handleSkillReadme(w http.ResponseWriter, r *http.Request) {
 
 	content, err := readFileNoSymlink(readmePath, maxSkillFileSize)
 	if err != nil {
-		if os.IsPermission(err) {
-			jsonError(w, "Symlinks are not allowed", http.StatusForbidden)
+		if errors.Is(err, os.ErrPermission) {
+			jsonError(w, "Access denied", http.StatusForbidden)
 		} else {
 			jsonError(w, "Failed to read documentation", http.StatusInternalServerError)
 		}
 		return
 	}
 
-	jsonResponse(w, map[string]string{
-		"content": string(content),
-	})
+	jsonResponse(w, map[string]string{"content": string(content)})
 }

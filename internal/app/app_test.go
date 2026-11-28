@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,23 +10,42 @@ import (
 	"github.com/yeasy/ask/internal/config"
 )
 
+type recordingSetter struct {
+	dirs []string
+	err  error
+}
+
+func (r *recordingSetter) SetProjectRoot(dir string) error {
+	r.dirs = append(r.dirs, dir)
+	return r.err
+}
+
+func sameDir(t *testing.T, a, b string) bool {
+	t.Helper()
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return ra == rb
+}
+
 func TestNewApp(t *testing.T) {
-	app := NewApp()
-	if app == nil {
+	if NewApp(nil) == nil {
 		t.Error("NewApp() returned nil")
 	}
 }
 
 func TestNewApp_ReturnsDistinctInstances(t *testing.T) {
-	a1 := NewApp()
-	a2 := NewApp()
+	a1, a2 := NewApp(nil), NewApp(nil)
 	if a1 == a2 {
 		t.Error("NewApp() should return distinct instances")
 	}
 }
 
 func TestApp_Startup(t *testing.T) {
-	app := NewApp()
+	t.Setenv("HOME", t.TempDir())
+	app := NewApp(nil)
 	ctx := context.TODO()
 	app.Startup(ctx)
 	if app.ctx != ctx {
@@ -34,120 +54,75 @@ func TestApp_Startup(t *testing.T) {
 }
 
 func TestApp_Startup_WithLastProjectRoot(t *testing.T) {
-	// Save original working directory to restore later
 	origDir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = os.Chdir(origDir)
-	})
 
-	// Redirect HOME to a temp directory so we never touch the real ~/.ask/config.yaml
-	fakeHome := t.TempDir()
-	t.Setenv("HOME", fakeHome)
-
-	// Create a temporary directory to act as the last project root
+	// Redirect HOME so we never touch the real ~/.ask/config.yaml
+	t.Setenv("HOME", t.TempDir())
 	projectDir := t.TempDir()
-
-	// Ensure the global config dir exists under the fake HOME
 	_ = config.EnsureGlobalDirExists()
 
-	// Write a config with LastProjectRoot set to projectDir
 	cfg := config.DefaultConfig()
 	cfg.LastProjectRoot = projectDir
 	if err := cfg.SaveGlobal(); err != nil {
 		t.Fatalf("failed to save global config: %v", err)
 	}
 
-	app := NewApp()
-	app.Startup(context.Background())
+	setter := &recordingSetter{}
+	NewApp(setter).Startup(context.Background())
 
-	// Verify we changed to the last project root
+	if len(setter.dirs) != 1 || !sameDir(t, setter.dirs[0], projectDir) {
+		t.Errorf("SetProjectRoot calls = %v, want [%s]", setter.dirs, projectDir)
+	}
+
+	// The process working directory must not change.
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Resolve symlinks for comparison (e.g., /tmp vs /private/tmp on macOS)
-	cwdReal, _ := filepath.EvalSymlinks(cwd)
-	projectDirReal, _ := filepath.EvalSymlinks(projectDir)
-
-	if cwdReal != projectDirReal {
-		t.Errorf("expected cwd %s, got %s", projectDirReal, cwdReal)
+	if cwd != origDir {
+		t.Errorf("Startup changed the working directory to %s", cwd)
 	}
 }
 
 func TestApp_Startup_WithInvalidLastProjectRoot(t *testing.T) {
-	origDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(origDir)
-	})
-
-	// Redirect HOME to a temp directory so we never touch the real ~/.ask/config.yaml
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
-
 	_ = config.EnsureGlobalDirExists()
 
-	// Set LastProjectRoot to a non-existent directory
 	cfg := config.DefaultConfig()
 	cfg.LastProjectRoot = "/nonexistent/path/that/does/not/exist"
 	if err := cfg.SaveGlobal(); err != nil {
 		t.Fatalf("failed to save global config: %v", err)
 	}
 
-	app := NewApp()
-	// Should not panic; falls back to home
-	app.Startup(context.Background())
+	setter := &recordingSetter{}
+	NewApp(setter).Startup(context.Background())
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cwdReal, _ := filepath.EvalSymlinks(cwd)
-	fakeHomeReal, _ := filepath.EvalSymlinks(fakeHome)
-
-	if cwdReal != fakeHomeReal {
-		t.Errorf("expected fallback to home %s, got %s", fakeHomeReal, cwdReal)
+	if len(setter.dirs) != 1 || !sameDir(t, setter.dirs[0], fakeHome) {
+		t.Errorf("expected fallback to home %s, got %v", fakeHome, setter.dirs)
 	}
 }
 
-func TestFallbackToHome(t *testing.T) {
-	origDir, err := os.Getwd()
+func TestApp_Startup_SetterErrorIsNotFatal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	setter := &recordingSetter{err: errors.New("boom")}
+	NewApp(setter).Startup(context.Background()) // must not panic
+	if len(setter.dirs) != 1 {
+		t.Errorf("expected one SetProjectRoot call, got %d", len(setter.dirs))
+	}
+}
+
+func TestApp_Startup_CreatesGlobalConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	NewApp(nil).Startup(context.Background())
+	path, err := config.GetGlobalConfigPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = os.Chdir(origDir)
-	})
-
-	// Change to a temp dir first so we can verify fallbackToHome changes it
-	tmpDir := t.TempDir()
-	if err := os.Chdir(tmpDir); err != nil {
-		t.Fatal(err)
-	}
-
-	fallbackToHome()
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cwdReal, _ := filepath.EvalSymlinks(cwd)
-	homeReal, _ := filepath.EvalSymlinks(home)
-
-	if cwdReal != homeReal {
-		t.Errorf("fallbackToHome should chdir to %s, got %s", homeReal, cwdReal)
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("global config not created: %v", err)
 	}
 }

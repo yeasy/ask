@@ -5,7 +5,7 @@
   "frontend:build": "",
   "frontend:dev:watcher": "",
   "frontend:dir": "internal/server/web",
-  "wailsjsdir": "internal/server/web/js",
+  "wailsjsdir": "build/wailsjs",
   "version": "2",
   "author": {
     "name": "Ask Team",

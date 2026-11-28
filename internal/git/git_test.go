@@ -329,3 +329,48 @@ func TestVersionRequirements(t *testing.T) {
 		t.Fatalf("expected the private-repository version error, got %v", err)
 	}
 }
+
+func TestTagContains(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "1\n")
+	c1 := r.Commit("c1")
+	r.Tag("v1.0.0")
+	r.Write("a.txt", "2\n")
+	c2 := r.Commit("c2")
+	r.Write("a.txt", "3\n")
+	c3 := r.Commit("c3")
+	r.Tag("v2.0.0")
+	// v0.9.1 is on a side branch forked from c1: it does not contain c2.
+	r.Git("checkout", "-q", "-b", "maint", c1)
+	r.Write("b.txt", "fix\n")
+	r.Commit("fix")
+	r.Tag("v0.9.1")
+	r.Git("checkout", "-q", "main")
+
+	ctx := context.Background()
+	tests := []struct {
+		tag, commit string
+		want        bool
+	}{
+		{"v2.0.0", c2, true},  // descends from the pin
+		{"v2.0.0", c3, true},  // the pin itself
+		{"v1.0.0", c2, false}, // older than the pin
+		{"v0.9.1", c2, false}, // another line of history
+		{"v0.9.1", c1, true},
+	}
+	for _, tt := range tests {
+		got, err := git.TagContains(ctx, r.URL(), tt.tag, tt.commit, nil)
+		if err != nil || got != tt.want {
+			t.Errorf("TagContains(%s, %s) = %v, %v; want %v", tt.tag, tt.commit[:7], got, err, tt.want)
+		}
+	}
+	if _, err := git.TagContains(ctx, r.URL(), "v9.9.9", c2, nil); err == nil {
+		t.Error("a missing tag must be an error, not a negative answer")
+	}
+	if _, err := git.TagContains(ctx, r.URL(), "v2.0.0", c2[:7], nil); err == nil {
+		t.Error("an abbreviated commit must be rejected")
+	}
+	if _, err := git.TagContains(ctx, r.URL(), "--upload-pack=x", c2, nil); err == nil {
+		t.Error("an option-like tag must be rejected")
+	}
+}

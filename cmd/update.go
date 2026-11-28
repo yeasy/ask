@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/git"
 	"github.com/yeasy/ask/internal/installer"
 	"github.com/yeasy/ask/internal/repository"
 )
@@ -19,7 +20,9 @@ var updateCmd = &cobra.Command{
 
 Skills that track a branch (or the default branch) move to the branch's
 latest commit. Skills pinned to a tag or commit stay pinned; use --latest to
-move them to the newest semver tag. Every update goes through the normal
+move them to the newest semver tag when it is newer (for a commit pin: when
+the tag's commit descends from the pinned commit; an older tag, one on
+another line of history, or one that cannot be verified is never used). Every update goes through the normal
 install pipeline: exact fetch, trust-score check, atomic replacement, and an
 updated ask.lock entry.
 
@@ -111,6 +114,12 @@ func runUpdate(cmd *cobra.Command, args []string) {
 					e.Name, e.Ref, shortCommit(info.Wanted), shortCommit(e.Commit), info.Source.Display())
 			case info.Latest != "" && e.Ref != "" && installer.SemverLess(e.Ref, info.Latest):
 				fmt.Printf("• %s is pinned to %s (newest: %s); use --latest to upgrade\n", e.Name, e.Ref, info.Latest)
+			case info.Kind == git.RefCommit && info.LatestRelation == installer.TagRelationNewer:
+				fmt.Printf("• %s is pinned to commit %s (newer tag: %s); use --latest to upgrade\n", e.Name, shortCommit(e.Commit), info.Latest)
+			case info.Kind == git.RefCommit && info.LatestRelation == installer.TagRelationUnknown:
+				fmt.Printf("• %s is pinned to commit %s; not moving to %s: could not verify it is newer (%v)\n", e.Name, shortCommit(e.Commit), info.Latest, info.RelationErr)
+			case info.Kind == git.RefCommit && info.LatestRelation != installer.TagRelationSame:
+				fmt.Printf("• %s is pinned to commit %s; no newer tag\n", e.Name, shortCommit(e.Commit))
 			default:
 				fmt.Printf("• %s is up to date (%s)\n", e.Name, versionWithCommit(e.Ref, e.Commit))
 			}
@@ -200,7 +209,7 @@ func versionWithCommit(ref, commit string) string {
 }
 
 func registerUpdateFlags(cmd *cobra.Command) {
-	cmd.Flags().Bool("latest", false, "Move tag/commit-pinned skills to the newest semver tag")
+	cmd.Flags().Bool("latest", false, "Move tag/commit-pinned skills to the newest semver tag, if it is newer")
 	cmd.Flags().Bool("dry-run", false, "Show what would be updated without changing anything")
 	cmd.Flags().Bool("force", false, "Discard local modifications and replace conflicting files in agent directories")
 	registerTrustFlags(cmd)

@@ -284,7 +284,7 @@ func (r *Resolver) Resolve(ctx context.Context, input string) (Source, error) {
 	}
 
 	if !bareNameRe.MatchString(body) {
-		return Source{}, fmt.Errorf("invalid skill name %q", body)
+		return Source{}, kindErrorf(ErrInvalidName, "invalid skill name %q", body)
 	}
 	return r.resolveBareName(ctx, body, ref)
 }
@@ -313,7 +313,7 @@ func resolveLocal(in string) (Source, error) {
 		return Source{}, fmt.Errorf("local path %q is not a directory", in)
 	}
 	if !skill.FindSkillMD(abs) {
-		return Source{}, fmt.Errorf("local path %q is not a skill: it has no SKILL.md", in)
+		return Source{}, kindErrorf(ErrNotASkill, "local path %q is not a skill: it has no SKILL.md", in)
 	}
 	return Source{Kind: config.SourceLocal, URL: abs, Name: filepath.Base(abs), Origin: "local directory"}, nil
 }
@@ -362,7 +362,7 @@ func (r *Resolver) matchConfiguredRepo(body string) (*config.Repo, string, bool)
 // resolveInRepo locates skillName inside a configured repository.
 func (r *Resolver) resolveInRepo(ctx context.Context, repo config.Repo, skillName, ref string) (Source, error) {
 	if !bareNameRe.MatchString(skillName) {
-		return Source{}, fmt.Errorf("invalid skill name %q", skillName)
+		return Source{}, kindErrorf(ErrInvalidName, "invalid skill name %q", skillName)
 	}
 	spec, err := RepoSpec(repo)
 	if err != nil {
@@ -397,7 +397,7 @@ func (r *Resolver) resolveInRepo(ctx context.Context, repo config.Repo, skillNam
 				src.Path = p
 				return src, nil
 			case errors.Is(err, errNoSkillDir):
-				return Source{}, fmt.Errorf("skill %q not found in repo %q (%s); list its skills with `ask repo list %s`", skillName, repo.Name, spec.Slug(), repo.Name)
+				return Source{}, kindErrorf(ErrNotFound, "skill %q not found in repo %q (%s); list its skills with `ask repo list %s`", skillName, repo.Name, spec.Slug(), repo.Name)
 			default:
 				return Source{}, fmt.Errorf("resolve %s/%s: %w", repo.Name, skillName, err)
 			}
@@ -414,6 +414,27 @@ func underBase(p, base string) bool {
 }
 
 var errNoSkillDir = errors.New("no matching skill directory")
+
+// Resolution failure kinds, matched with errors.Is; the error message is the
+// human-readable explanation.
+var (
+	ErrNotFound    = errors.New("skill not found")
+	ErrNotASkill   = errors.New("not a skill")
+	ErrInvalidName = errors.New("invalid skill name")
+)
+
+// kindError tags an error message with a failure kind for errors.Is.
+type kindError struct {
+	kind error
+	err  error
+}
+
+func (e *kindError) Error() string   { return e.err.Error() }
+func (e *kindError) Unwrap() []error { return []error{e.kind, e.err} }
+
+func kindErrorf(kind error, format string, args ...any) error {
+	return &kindError{kind: kind, err: fmt.Errorf(format, args...)}
+}
 
 // pickSkillDir chooses the directory for skillName among dirs containing
 // SKILL.md: <base>/<skill> wins; otherwise exactly one directory under base
@@ -538,7 +559,7 @@ func (r *Resolver) resolveBareName(ctx context.Context, name, ref string) (Sourc
 	}
 
 	if !r.AllowRemote || config.IsOffline() {
-		return Source{}, fmt.Errorf("skill %q not found in the local index: run `ask repo sync` to refresh it, `ask search %s` to find it, or install by explicit source (owner/repo/path)", name, name)
+		return Source{}, kindErrorf(ErrNotFound, "skill %q not found in the local index: run `ask repo sync` to refresh it, `ask search %s` to find it, or install by explicit source (owner/repo/path)", name, name)
 	}
 	return r.resolveSkillHub(ctx, name, ref)
 }
@@ -581,7 +602,7 @@ func (r *Resolver) resolveSkillHub(ctx context.Context, name, ref string) (Sourc
 	detail, err := client.FindByName(name)
 	if err != nil {
 		if errors.Is(err, skillhub.ErrNotFound) {
-			return Source{}, fmt.Errorf("skill %q not found in the local index or on SkillHub: check the spelling, run `ask search %s`, or install by explicit source (owner/repo/path)", name, name)
+			return Source{}, kindErrorf(ErrNotFound, "skill %q not found in the local index or on SkillHub: check the spelling, run `ask search %s`, or install by explicit source (owner/repo/path)", name, name)
 		}
 		return Source{}, fmt.Errorf("resolve %q via SkillHub: %w", name, err)
 	}

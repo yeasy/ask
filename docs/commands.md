@@ -122,6 +122,7 @@ ask skill install some-name --yes                                  # Confirm a S
 - `--min-score`: Minimum acceptable trust grade, `A`–`F` (default `D`)
 - `--allow-untrusted`: Install even if the trust grade is below `--min-score`, including grade F (prints a prominent warning)
 - `--skip-score`: Deprecated alias of `--allow-untrusted`; the score is always computed
+- `--json`: Print a JSON report of every skill's outcome on stdout (see below); the human output goes to stderr, and exit codes are unchanged
 
 **What it does:**
 1. Resolves each source and compares it with `ask.lock`. The same source and version is a no-op; a different source or version under an existing name, or an installed copy with local modifications, fails unless `--force` is given.
@@ -133,6 +134,45 @@ ask skill install some-name --yes                                  # Confirm a S
 A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Skills always go to `.agent/skills/` (staged in `.agent/skills/.ask-staging/`) and are linked into the agent directories enabled in `ask.yaml`, or into the agents given with `--agent`. Project installs, with or without `--agent`, create `ask.yaml` if it is missing and always record the skill in `ask.lock`. Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.35 the whole commit is checked out instead of only the skill directory).
 
 **Restoring (no arguments):** installs every skill exactly as recorded in `ask.lock` (falling back to `ask.yaml` when there is no lock file), at the locked commits and with content-hash verification. Names are never re-resolved remotely. Locally modified skills are reported and kept (exit 1) unless `--force` is given. See also [`ask lock-install`](#ask-lock-install).
+
+**JSON report (`--json`):** stdout holds exactly one JSON document, for explicit sources and for restores alike:
+
+```json
+{
+  "schema_version": "1",
+  "ok": false,
+  "skills": [
+    {
+      "input": "anthropics/skills/skills/pdf",
+      "name": "pdf",
+      "status": "installed",
+      "message": "Installed pdf",
+      "grade": "A",
+      "score": 92,
+      "source": {"type": "git", "url": "https://github.com/anthropics/skills.git", "path": "skills/pdf", "commit": "e4bb5d9…"}
+    },
+    {
+      "input": "./shady",
+      "name": "shady",
+      "status": "failed",
+      "code": "trust_blocked",
+      "message": "refusing to install shady: trust grade F (40/100) is always blocked; …",
+      "grade": "F",
+      "score": 40,
+      "blockers": ["CMD-REV-SHELL: Reverse shell (scripts/connect.sh:2)"],
+      "source": {"type": "local", "url": "/home/me/shady"}
+    }
+  ],
+  "summary": {"installed": 1, "updated": 0, "unchanged": 0, "failed": 1}
+}
+```
+
+- `ok` is `true` exactly when the command exits 0. `skills` has one entry per requested skill (per `ask.lock` entry on restore); `input` is the argument as given (the skill name on restore).
+- `status` is `installed`, `updated` (an existing copy was replaced), `unchanged` (with `code` `already_installed`) or `failed`.
+- `code` (for `failed`) is one of `conflict`, `local_modifications`, `trust_blocked`, `not_a_skill`, `invalid_name`, `policy_blocked`, `confirmation_required` (a SkillHub-resolved name; re-run with `--yes`), `canceled`, `not_found` (repository, version, path or name), `network`, `integrity_mismatch`, `unsafe_symlink`, `invalid_input` or `failed` (anything else). Treat an unknown code like `failed`.
+- `message` is the installer's human-readable explanation. `grade` and `score` are the trust grade and score (0–100) when the skill was scored; `blockers` lists the findings behind a `trust_blocked` refusal. `source` has `type` (`git` or `local`), `url`, and, when set, `path`, `ref` and `commit`.
+- A failure before any skill is attempted (for example an unknown `--agent`, offline mode, or nothing to restore) leaves `skills` empty and sets `"error": {"code": "…", "message": "…"}`.
+- Fields and codes are only added within `schema_version` `"1"`; ignore unknown fields.
 
 ---
 
@@ -194,7 +234,7 @@ Project skills:
 - `--global, -g`: Show global skills only
 - `--json`: Output results in JSON format
 
-`VERSION` is the requested ref (tag or branch) or else the 7-character locked commit; `SOURCE` is `owner/repo/path` (or the local directory); `AGENTS` lists agent display names. `--json` adds `ref`, `commit` and `source` to each entry (`agents` there uses agent keys such as `claude`, and includes `antigravity`, which reads the store directly). Symlinked skills are followed, so skills linked into agent directories are listed; broken links are reported as warnings.
+`VERSION` is the requested ref (tag or branch) or else the 7-character locked commit; `SOURCE` is `owner/repo/path` (or the local directory); `AGENTS` lists agent display names. `--json` prints an array of entries with `name`, `version`, `ref`, `commit`, `source`, `description`, `url`, `scope`, `agents` and `agents_detail` (with `--agent`: `agent` and `path` instead of `agents`). `agents` lists agent keys such as `claude` for every agent that reads the skill, including `antigravity`, which reads the project store (`.agent/skills`) directly; `agents_detail` is one `{"key", "display_name", "via_store"}` object per key, and the `AGENTS` column is the `display_name` of the entries whose `via_store` is `false`. New fields may be added; ignore unknown fields. Symlinked skills are followed, so skills linked into agent directories are listed; broken links are reported as warnings.
 
 ---
 
@@ -226,13 +266,13 @@ Update installed skills, using the sources recorded in `ask.lock`.
 ```bash
 ask skill update                  # Update all skills
 ask skill update <skill>...       # Update specific skills
-ask skill update --latest         # Move tag-pinned skills to the newest semver tag
+ask skill update --latest         # Move pinned skills to a newer semver tag
 ask skill update --dry-run        # Show what would change
 ask skill update --force pdf      # Update pdf even though its files were modified locally
 ```
 
 **Flags:**
-- `--latest`: Move tag- or commit-pinned skills to the newest semver tag
+- `--latest`: Move tag- or commit-pinned skills to the newest semver tag, only when it is newer: a higher version than a pinned tag, or, for a commit pin, a tag whose commit descends from the pinned commit
 - `--dry-run`: Show what would be updated without changing anything
 - `--force`: Discard local modifications and replace conflicting files in agent directories
 - `--global, -g`: Update global skills
@@ -240,6 +280,7 @@ ask skill update --force pdf      # Update pdf even though its files were modifi
 
 **What it does:**
 - Skills that track a branch (or the default branch) move to its latest commit; skills pinned to a tag or commit stay pinned unless `--latest` is given
+- For a commit pin, `--latest` checks that the newest tag contains the pinned commit by fetching only that tag's commit history (no file contents) into a temporary repository; a tag that is older, on another line of history, or whose ancestry cannot be verified (for example offline) is never used, and the skill stays at its commit
 - Queries remotes in parallel with `git ls-remote` (no clone) and never runs git inside installed skills
 - Updates go through the normal install pipeline: exact fetch, trust-score check, atomic replacement and an updated `ask.lock` entry
 - A skill whose installed files were modified locally is not replaced without `--force`; the other skills are still updated and the command exits 1
@@ -265,8 +306,8 @@ ask skill outdated --json
 | :--- | :--- |
 | `CURRENT` | Installed ref and commit |
 | `WANTED` | What the recorded ref points to now (branch head or tag) |
-| `LATEST` | Newest release on the skill's track: for a tag install the newest semver tag (never older than the installed one); for a branch or default-branch install the branch head (with its tag when the newest tag points at it) |
-| `STATUS` | `up to date`, `update available`, `newer release (--latest)`, `tag moved!`, `local`, `missing`, or an error; `, modified locally` is appended when the installed files differ from the locked hash |
+| `LATEST` | Newest release on the skill's track: for a tag install the newest semver tag (never older than the installed one); for a commit pin the newest semver tag only if its commit descends from the pinned commit, else the pinned commit; for a branch or default-branch install the branch head (with its tag when the newest tag points at it) |
+| `STATUS` | `up to date`, `update available`, `newer release (--latest)`, `tag moved!`, `pinned to commit; no newer tag`, `pinned to commit; could not verify <tag> is newer`, `local`, `missing`, or an error; `, modified locally` is appended when the installed files differ from the locked hash |
 
 ---
 

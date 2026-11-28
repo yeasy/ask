@@ -64,10 +64,19 @@ func signalContext() (context.Context, context.CancelFunc) {
 
 // exitInterrupted exits with the conventional status for SIGINT.
 func exitIfInterrupted(ctx context.Context) {
+	if code := interruptedCode(ctx); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// interruptedCode reports an interrupted command: it prints the notice and
+// returns 130, or returns 0 when ctx was not canceled.
+func interruptedCode(ctx context.Context) int {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		fmt.Fprintln(os.Stderr, "\nInterrupted; no partial installs were left behind.")
-		os.Exit(130)
+		return 130
 	}
+	return 0
 }
 
 // stdinIsTerminal reports whether stdin is an interactive terminal.

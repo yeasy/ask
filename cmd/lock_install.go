@@ -77,7 +77,7 @@ entry is re-resolved locally and re-recorded with its commit and hash.`,
 		opts := installer.InstallOptions{Global: global, Agents: agents, Config: cfg, Context: ctx, DisallowRemote: true, Force: force}
 		trustOptions(cmd, &opts)
 
-		failed := restoreSkills(ctx, opts, true)
+		failed := restoreSkills(ctx, opts, true, nil)
 		exitIfInterrupted(ctx)
 
 		// Run security check if --check flag is set or enterprise requires it
@@ -114,7 +114,7 @@ entry is re-resolved locally and re-recorded with its commit and hash.`,
 // no lock file and strict is false, in ask.yaml) exactly as recorded. Names
 // are never re-resolved through remote registries. It returns the number of
 // failures.
-func restoreSkills(ctx context.Context, opts installer.InstallOptions, strict bool) int {
+func restoreSkills(ctx context.Context, opts installer.InstallOptions, strict bool, rep *installReport) int {
 	opts.DisallowRemote = true
 	resolver := repository.NewResolver(opts.Config)
 	resolver.AllowRemote = false
@@ -122,6 +122,7 @@ func restoreSkills(ctx context.Context, opts installer.InstallOptions, strict bo
 	lockFile, err := config.LoadLockFileByScope(opts.Global)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		rep.problem(installer.CodeFailed, err.Error())
 		return 1
 	}
 	requireLock := opts.Config != nil && opts.Config.Enterprise != nil && opts.Config.Enterprise.RequireLock
@@ -137,13 +138,16 @@ func restoreSkills(ctx context.Context, opts installer.InstallOptions, strict bo
 				legacy++
 			}
 			if requireLock && !entry.IsLocal() && (entry.Legacy() || entry.Commit == "" || entry.Integrity == "") {
-				fmt.Fprintf(os.Stderr, "✗ %s: enterprise policy require_lock needs a pinned commit and integrity hash in ask.lock; reinstall it with `ask install %s --force` and commit the updated ask.lock\n", entry.Name, entry.Name)
+				msg := fmt.Sprintf("enterprise policy require_lock needs a pinned commit and integrity hash in ask.lock; reinstall it with `ask install %s --force` and commit the updated ask.lock", entry.Name)
+				fmt.Fprintf(os.Stderr, "✗ %s: %s\n", entry.Name, msg)
+				rep.failCode(entry.Name, entry.Name, installer.CodePolicyBlocked, msg)
 				failed++
 				continue
 			}
 			req, err := installer.LockRequest(ctx, entry, resolver)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", entry.Name, err)
+				rep.fail(entry.Name, entry.Name, err)
 				failed++
 				continue
 			}
@@ -157,16 +161,19 @@ func restoreSkills(ctx context.Context, opts installer.InstallOptions, strict bo
 		}
 	case strict:
 		fmt.Fprintln(os.Stderr, "Error: no ask.lock found (or it is empty). Run `ask install <source>` to create it.")
+		rep.problem(installer.CodeNotFound, "no ask.lock found (or it is empty)")
 		return 1
 	default:
 		cfg, err := config.LoadConfigByScope(opts.Global)
 		if err != nil || (len(cfg.SkillsInfo) == 0 && len(cfg.Skills) == 0) {
 			fmt.Fprintln(os.Stderr, "No skills specified and no ask.lock or ask.yaml with skills found.")
 			fmt.Fprintln(os.Stderr, "Usage: ask install <source>   (see `ask install --help`)")
+			rep.problem(installer.CodeInvalidInput, "no skills specified and no ask.lock or ask.yaml with skills found")
 			return 1
 		}
 		if requireLock {
 			fmt.Fprintln(os.Stderr, "Error: enterprise policy require_lock: ask.lock is missing; install skills explicitly so they are recorded, then commit ask.lock")
+			rep.problem(installer.CodePolicyBlocked, "enterprise policy require_lock: ask.lock is missing")
 			return 1
 		}
 		infos := cfg.SkillsInfo
@@ -185,6 +192,7 @@ func restoreSkills(ctx context.Context, opts installer.InstallOptions, strict bo
 			req, err := installer.ConfigRequest(ctx, si, resolver)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", si.Name, err)
+				rep.fail(si.Name, si.Name, err)
 				failed++
 				continue
 			}
@@ -196,6 +204,7 @@ func restoreSkills(ctx context.Context, opts installer.InstallOptions, strict bo
 	}
 
 	outcomes := installer.InstallMany(reqs, opts)
+	rep.outcomes(outcomes)
 	failed += printOutcomes(outcomes, nil, true)
 	return failed
 }

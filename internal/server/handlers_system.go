@@ -340,7 +340,9 @@ func setAgentEnabled(cfg *config.Config, name string, enabled bool) {
 type StatsInfo struct {
 	InstalledSkills int `json:"installed_skills"`
 	ConfiguredRepos int `json:"configured_repos"`
-	SyncedRepos     int `json:"synced_repos"`
+	// SyncedRepos counts configured repositories with a recorded sync (see
+	// countSyncedRepos); it matches the "Last synced" column of /api/repos.
+	SyncedRepos int `json:"synced_repos"`
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -357,18 +359,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	syncedCount := 0
-	if entries, err := os.ReadDir(cache.GetReposCacheDir()); err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-				syncedCount++
-			}
-		}
-	}
-
 	jsonResponse(w, StatsInfo{
 		InstalledSkills: len(collectSkills(root, cfg)),
 		ConfiguredRepos: len(cfg.Repos),
-		SyncedRepos:     syncedCount,
+		SyncedRepos:     countSyncedRepos(cfg.Repos, loadRepoIndex()),
 	})
 }

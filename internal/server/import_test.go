@@ -244,62 +244,70 @@ func TestSkillImport_NotASkill(t *testing.T) {
 	}
 }
 
-// TestWriteImportFailure checks how installer messages map to responses,
+// TestWriteImportFailure checks how install outcome codes map to responses,
 // without running the CLI.
 func TestWriteImportFailure(t *testing.T) {
 	src := t.TempDir()
 	writeSkill(t, src, "demo")
 	runErr := &cliError{Err: errors.New("exit status 1"), Detail: "tail"}
+	score := 41.0
 
 	tests := []struct {
 		name       string
-		output     string
+		outcome    cliInstallOutcome
 		wantStatus int
 		wantCode   string
 		wantDetail string
 	}{
 		{
 			name:       "conflict",
-			output:     "Resolved x\n✗ " + src + `: a different skill named "demo" is already installed from /a; refusing to replace it with /b. Uninstall it first (ask uninstall demo) or use --force to replace it` + "\n",
+			outcome:    cliInstallOutcome{Code: "conflict", Message: `a different skill named "demo" is already installed from /a; refusing to replace it with /b. Uninstall it first (ask uninstall demo) or use --force to replace it`},
 			wantStatus: http.StatusConflict, wantCode: importCodeConflict,
 			wantDetail: `A different skill named "demo" is already installed from /a.`,
 		},
 		{
-			name:       "unrecorded copy",
-			output:     "✗ " + src + ": /p/.agent/skills/demo already exists but is not recorded in ask.lock (it was not installed by ask, or ask.lock was lost); use --force to replace it with " + src + "\n",
+			name:       "local modifications",
+			outcome:    cliInstallOutcome{Code: "local_modifications", Message: "demo has local modifications: /p/.agent/skills/demo differs from ask.lock; use --force to discard the changes"},
 			wantStatus: http.StatusConflict, wantCode: importCodeConflict,
-			wantDetail: "/p/.agent/skills/demo already exists but is not recorded in ask.lock (it was not installed by ask, or ask.lock was lost).",
+			wantDetail: "Demo has local modifications: /p/.agent/skills/demo differs from ask.lock.",
 		},
 		{
-			name:       "trust grade below minimum",
-			output:     "✗ " + src + ": refusing to install demo: trust grade D is below the minimum grade C; review the findings above, lower --min-score, or pass --allow-untrusted\n",
+			name: "trust grade below minimum",
+			outcome: cliInstallOutcome{Code: "trust_blocked", Grade: "D", Score: &score, Blockers: []string{"b1", "b2", "b3", "b4"},
+				Message: "refusing to install demo: trust grade D is below the minimum grade C; review the findings above, lower --min-score, or pass --allow-untrusted"},
 			wantStatus: http.StatusUnprocessableEntity, wantCode: importCodeTrustBlocked,
-			wantDetail: "Refusing to install demo: trust grade D is below the minimum grade C.",
+			wantDetail: "Refusing to install demo: trust grade D is below the minimum grade C.\n• b1",
 		},
 		{
 			name:       "not a skill",
-			output:     "✗ " + src + `: local path "` + src + `" is not a skill: it has no SKILL.md` + "\n",
+			outcome:    cliInstallOutcome{Code: "not_a_skill", Message: `local path "` + src + `" is not a skill: it has no SKILL.md`},
 			wantStatus: http.StatusUnprocessableEntity, wantCode: importCodeNotASkill,
 		},
 		{
 			name:       "invalid name",
-			output:     "✗ " + src + `: invalid skill name "-x"` + "\n",
+			outcome:    cliInstallOutcome{Code: "invalid_name", Message: `invalid skill name "-x"`},
 			wantStatus: http.StatusUnprocessableEntity, wantCode: importCodeInvalidName,
 		},
 		{
 			name:       "enterprise policy",
-			output:     "✗ " + src + ": enterprise policy: installing from local directories is not allowed (allowed sources: github.com/acme)\n",
+			outcome:    cliInstallOutcome{Code: "policy_blocked", Message: "enterprise policy: installing from local directories is not allowed (allowed sources: github.com/acme)"},
 			wantStatus: http.StatusForbidden, wantCode: importCodePolicy,
 		},
 		{
+			// Codes are matched exactly, never by message text.
+			name:       "text alone does not classify",
+			outcome:    cliInstallOutcome{Code: "network", Message: "git fetch failed: trust grade already refusing --force"},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
 			name:       "other error",
-			output:     "Error: Cannot install skills in offline mode.\n",
+			outcome:    cliInstallOutcome{Code: "offline", Message: "cannot install skills in offline mode"},
 			wantStatus: http.StatusInternalServerError,
 			wantDetail: "Cannot install skills in offline mode.",
 		},
 		{
 			name:       "token is redacted",
-			output:     "✗ " + src + ": fetch https://user:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/x failed\n",
+			outcome:    cliInstallOutcome{Code: "network", Message: "fetch https://user:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/x failed"},
 			wantStatus: http.StatusInternalServerError,
 		},
 	}
@@ -307,7 +315,7 @@ func TestWriteImportFailure(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			s.writeImportFailure(rr, src, "demo", tt.output, runErr)
+			s.writeImportFailure(rr, src, "demo", tt.outcome, runErr)
 			var body importError
 			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 				t.Fatal(err)
@@ -322,5 +330,38 @@ func TestWriteImportFailure(t *testing.T) {
 				t.Errorf("response leaks a credential: %s", rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestWriteImportFailure_TrustReport(t *testing.T) {
+	score := 41.0
+	o := cliInstallOutcome{Code: "trust_blocked", Grade: "D", Score: &score, Blockers: []string{"b1", "b2", "b3", "b4"},
+		Message: "refusing to install demo: trust grade D is below the minimum grade C; review the findings above"}
+	rr := httptest.NewRecorder()
+	New(0, "test").writeImportFailure(rr, t.TempDir(), "demo", o, errors.New("exit status 1"))
+	var body importError
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Grade != "D" || body.Score == nil || *body.Score != 41 || len(body.Blockers) != maxImportBlockers || body.More != 1 ||
+		body.Error != "demo was blocked by the trust check (grade D)" || !strings.HasSuffix(body.Detail, "• and 1 more") {
+		t.Errorf("trust report = %+v", body)
+	}
+}
+
+func TestParseInstallDoc(t *testing.T) {
+	if _, ok := parseInstallDoc([]byte("✓ Installed demo")); ok {
+		t.Error("human output is not an install document")
+	}
+	if _, ok := parseInstallDoc([]byte(`{"schema_version":"1","ok":true,"skills":[]}`)); ok {
+		t.Error("a document without outcomes has nothing to report")
+	}
+	o, ok := parseInstallDoc([]byte(`{"skills":[{"name":"a","status":"unchanged","code":"already_installed","message":"m"},{"name":"b"}]}`))
+	if !ok || o.Name != "a" || o.Status != "unchanged" || o.Code != "already_installed" {
+		t.Errorf("first outcome = %+v, %v", o, ok)
+	}
+	o, ok = parseInstallDoc([]byte(`{"ok":false,"skills":[],"error":{"code":"offline","message":"cannot install skills in offline mode"}}`))
+	if !ok || o.Status != "failed" || o.Code != "offline" || o.Message == "" {
+		t.Errorf("command-level error = %+v, %v", o, ok)
 	}
 }

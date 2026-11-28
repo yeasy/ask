@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yeasy/ask/internal/cache"
+	"github.com/yeasy/ask/internal/config"
 )
 
 // RepoInfo represents a repository for API responses
@@ -40,13 +41,7 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 
 	// Star counts and sync times come from the repository index written by
 	// `ask repo sync`.
-	indexed := make(map[string]cache.RepoInfo)
-	if rc, err := cache.NewReposCache(); err == nil {
-		infos, _ := rc.LoadIndex() // the index may not exist yet
-		for _, ri := range infos {
-			indexed[ri.Name] = ri
-		}
-	}
+	indexed := loadRepoIndex()
 
 	repos := make([]RepoInfo, 0, len(cfg.Repos))
 	for _, repo := range cfg.Repos {
@@ -60,7 +55,7 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		info := RepoInfo{Name: repo.Name, Type: repo.Type, URL: displayURL}
-		if ri, ok := indexed[repo.Name]; ok {
+		if ri, ok := indexed.lookup(repo.Name); ok {
 			info.Stars = ri.Stars
 			if !ri.LastSyncedAt.IsZero() {
 				t := ri.LastSyncedAt.UTC()
@@ -71,6 +66,61 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonResponse(w, repos)
+}
+
+// repoIndex is the repository index written by `ask repo sync`, keyed by
+// the entry name (the repository's on-disk cache directory name).
+type repoIndex map[string]cache.RepoInfo
+
+// loadRepoIndex reads the repository index; a missing or unreadable index
+// yields an empty one (nothing has been synced yet).
+func loadRepoIndex() repoIndex {
+	idx := make(repoIndex)
+	rc, err := cache.NewReposCache()
+	if err != nil {
+		return idx
+	}
+	infos, _ := rc.LoadIndex() // the index may not exist yet
+	for _, ri := range infos {
+		idx[ri.Name] = ri
+	}
+	return idx
+}
+
+// lookup finds the index entry of a configured repository. Entries are keyed
+// by the sanitized cache directory name, which differs from the configured
+// name when that contains "/" or "..".
+func (idx repoIndex) lookup(name string) (cache.RepoInfo, bool) {
+	if ri, ok := idx[name]; ok {
+		return ri, true
+	}
+	ri, ok := idx[cache.RepoDirName(name)]
+	return ri, ok
+}
+
+// isLiveRepo reports whether a repository type is queried live (registries
+// and topic searches) rather than cloned into the cache by `ask repo sync`.
+// Live repositories have nothing to sync, so they are never "unsynced".
+func isLiveRepo(repoType string) bool {
+	return repoType != "" && repoType != "dir"
+}
+
+// countSyncedRepos returns how many configured repositories have a recorded
+// sync: cloned ("dir") repositories whose index entry carries a last-sync
+// time. This is exactly the set the Repositories page shows with a
+// "Last synced" time; leftover clones of repositories no longer in ask.yaml
+// and live registries/searches are not counted.
+func countSyncedRepos(repos []config.Repo, idx repoIndex) int {
+	n := 0
+	for _, repo := range repos {
+		if isLiveRepo(repo.Type) {
+			continue
+		}
+		if ri, ok := idx.lookup(repo.Name); ok && !ri.LastSyncedAt.IsZero() {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Server) handleRepoAdd(w http.ResponseWriter, r *http.Request) {

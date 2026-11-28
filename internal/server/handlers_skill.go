@@ -551,9 +551,10 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 	args = append(args, "--", req.Name)
 
 	extendWriteDeadline(w)
-	if out, err := runCLI(r, root, args...); err != nil {
-		if !req.Confirm && needsRegistryConfirmation(out) {
-			writeConfirmationRequired(w, out)
+	args = append(args[:2], append([]string{"--json"}, args[2:]...)...)
+	if doc, _, err := runCLIJSON(r, root, args...); err != nil {
+		if o, ok := parseInstallDoc(doc); ok && !req.Confirm && o.Code == cliCodeConfirmationRequired {
+			writeConfirmationRequired(w, o.Message)
 			return
 		}
 		writeCLIError(w, fmt.Sprintf("Failed to install %s", req.Name), err)

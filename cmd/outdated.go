@@ -29,6 +29,9 @@ cloning) and compared with the locked commit:
   WANTED   what the recorded ref points to now (branch head or tag)
   LATEST   the newest release on the skill's track: for a tag install,
            the newest semver tag (never one older than the installed tag);
+           for a commit pin, the newest semver tag only when its commit
+           descends from the pinned commit (checked by fetching the tag's
+           commit history; if that cannot be verified the tag is not offered);
            for a branch or default-branch install, the branch head (with its
            tag when the newest tag points at it)
 
@@ -122,6 +125,8 @@ func runOutdated(cmd *cobra.Command, _ []string) {
 		case newerTag:
 			r.Status = "newer release (--latest)"
 			outdated++
+		case info.Kind == git.RefCommit:
+			r.Status = commitPinStatus(info)
 		default:
 			r.Status = "up to date"
 		}
@@ -199,10 +204,30 @@ func latestLabel(info installer.UpdateInfo, wanted string) string {
 			return versionWithCommit(info.Latest, info.LatestCommit)
 		}
 		return versionWithCommit(e.Ref, e.Commit)
+	case git.RefCommit:
+		// Only a tag that contains the pinned commit is a newer release.
+		switch info.LatestRelation {
+		case installer.TagRelationNewer, installer.TagRelationSame:
+			return versionWithCommit(info.Latest, info.LatestCommit)
+		}
+		return versionWithCommit("", e.Commit)
 	default:
 		if info.Latest != "" {
 			return versionWithCommit(info.Latest, info.LatestCommit)
 		}
 		return "-"
+	}
+}
+
+// commitPinStatus is the STATUS of a commit-pinned skill with no newer tag
+// to move to (a newer tag reads "newer release (--latest)").
+func commitPinStatus(info installer.UpdateInfo) string {
+	switch info.LatestRelation {
+	case installer.TagRelationSame:
+		return "up to date"
+	case installer.TagRelationUnknown:
+		return "pinned to commit; could not verify " + info.Latest + " is newer"
+	default:
+		return "pinned to commit; no newer tag"
 	}
 }

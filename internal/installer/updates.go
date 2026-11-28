@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/git"
@@ -27,9 +28,26 @@ type UpdateInfo struct {
 	// Latest is the newest semver tag (empty if the repository has none).
 	Latest       string
 	LatestCommit string
+	// LatestRelation says, for commit pins, how Latest relates to the
+	// pinned commit. Only a tag whose commit descends from the pin is newer.
+	LatestRelation TagRelation
+	// RelationErr is why LatestRelation is TagRelationUnknown.
+	RelationErr error
 
 	Err error
 }
+
+// TagRelation is how a tag relates to a pinned commit.
+type TagRelation int
+
+// Tag relations for commit pins.
+const (
+	TagRelationNone     TagRelation = iota // not a commit pin, or no semver tag
+	TagRelationSame                        // the tag points at the pinned commit
+	TagRelationNewer                       // the tag's commit descends from the pin
+	TagRelationNotNewer                    // the tag is older or on another line of history
+	TagRelationUnknown                     // ancestry could not be determined
+)
 
 // TagMoved reports a tag that now points at a different commit than the one
 // installed — a red flag worth surfacing, never auto-applied.
@@ -40,8 +58,10 @@ func (u UpdateInfo) TagMoved() bool {
 // Target returns the ref and commit an update would move to, and whether an
 // update is available. Branch and default-branch installs follow the branch
 // head. Tag and commit pins stay put unless latest is set, in which case they
-// move to the newest semver tag if it is newer than the pinned tag (commit
-// pins move to the newest tag whenever one exists).
+// move to the newest semver tag if it is newer: for a tag pin, a higher
+// semver; for a commit pin, a tag whose commit descends from the pinned
+// commit (never an older tag, one on another line of history, or one whose
+// ancestry could not be verified).
 func (u UpdateInfo) Target(latest bool) (ref, commit string, ok bool) {
 	if u.Err != nil || u.Entry.IsLocal() {
 		return "", "", false
@@ -56,7 +76,7 @@ func (u UpdateInfo) Target(latest bool) (ref, commit string, ok bool) {
 			return u.Latest, u.LatestCommit, true
 		}
 	case git.RefCommit:
-		if latest && u.Latest != "" && !strings.EqualFold(u.LatestCommit, u.Entry.Commit) {
+		if latest && u.Latest != "" && u.LatestRelation == TagRelationNewer {
 			return u.Latest, u.LatestCommit, true
 		}
 	}
@@ -68,13 +88,14 @@ func CheckUpdates(ctx context.Context, entries []config.LockEntry, r *repository
 	infos := make([]UpdateInfo, len(entries))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(remoteCheckConcurrency)
+	hist := &historyCache{}
 	for i, e := range entries {
 		infos[i].Entry = e
 		if e.IsLocal() {
 			continue
 		}
 		g.Go(func() error {
-			infos[i] = checkOne(gctx, e, r)
+			infos[i] = checkOne(gctx, e, r, hist)
 			return nil
 		})
 	}
@@ -82,7 +103,64 @@ func CheckUpdates(ctx context.Context, entries []config.LockEntry, r *repository
 	return infos
 }
 
-func checkOne(ctx context.Context, e config.LockEntry, r *repository.Resolver) UpdateInfo {
+// tagContains is git.TagContains; a variable so tests can count calls.
+var tagContains = git.TagContains
+
+// historyCache memoizes ancestry checks within one CheckUpdates run, so
+// several skills pinned to the same commit of one repository (installed
+// together) fetch that repository's history once.
+type historyCache struct {
+	mu sync.Mutex
+	m  map[string]*historyResult
+}
+
+type historyResult struct {
+	once     sync.Once
+	contains bool
+	err      error
+}
+
+func (h *historyCache) tagContains(ctx context.Context, url, tag, commit string, creds *git.Credentials) (bool, error) {
+	key := url + "\x00" + tag + "\x00" + strings.ToLower(commit)
+	h.mu.Lock()
+	if h.m == nil {
+		h.m = make(map[string]*historyResult)
+	}
+	res, ok := h.m[key]
+	if !ok {
+		res = &historyResult{}
+		h.m[key] = res
+	}
+	h.mu.Unlock()
+	res.once.Do(func() {
+		cctx, cancel := context.WithTimeout(ctx, git.RemoteTimeout)
+		defer cancel()
+		res.contains, res.err = tagContains(cctx, url, tag, commit, creds)
+	})
+	return res.contains, res.err
+}
+
+// commitRelation classifies the newest tag against a pinned commit.
+func commitRelation(ctx context.Context, info *UpdateInfo, pinned string, creds *git.Credentials, hist *historyCache) {
+	switch {
+	case info.Latest == "":
+		info.LatestRelation = TagRelationNone
+	case strings.EqualFold(info.LatestCommit, pinned):
+		info.LatestRelation = TagRelationSame
+	default:
+		contains, err := hist.tagContains(ctx, info.Source.URL, info.Latest, pinned, creds)
+		switch {
+		case err != nil:
+			info.LatestRelation, info.RelationErr = TagRelationUnknown, err
+		case contains:
+			info.LatestRelation = TagRelationNewer
+		default:
+			info.LatestRelation = TagRelationNotNewer
+		}
+	}
+}
+
+func checkOne(ctx context.Context, e config.LockEntry, r *repository.Resolver, hist *historyCache) UpdateInfo {
 	info := UpdateInfo{Entry: e}
 	req, err := LockRequest(ctx, e, r)
 	if err != nil {
@@ -100,6 +178,7 @@ func checkOne(ctx context.Context, e config.LockEntry, r *repository.Resolver) U
 	refs, err := git.RemoteRefs(cctx, req.Source.URL, creds)
 	if err != nil && creds == nil && git.IsAuthError(err) {
 		if c := req.Source.Credentials(); c != nil {
+			creds = c // also used for the history fetch below
 			refs, err = git.RemoteRefs(cctx, req.Source.URL, c)
 		}
 	}
@@ -126,6 +205,13 @@ func checkOne(ctx context.Context, e config.LockEntry, r *repository.Resolver) U
 	info.Latest = LatestSemverTag(tags)
 	if info.Latest != "" {
 		info.LatestCommit = tags[info.Latest]
+	}
+	if info.Kind == git.RefCommit {
+		pinned := e.Commit
+		if pinned == "" {
+			pinned = ref
+		}
+		commitRelation(ctx, &info, pinned, creds, hist)
 	}
 	return info
 }

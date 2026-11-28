@@ -66,10 +66,23 @@ into detected agent directories.`,
 const maxInputLength = 255
 
 func runInstall(cmd *cobra.Command, args []string) {
+	jsonOut, _ := cmd.Flags().GetBool("json")
+	rep := newInstallReport(jsonOut)
+	code := installCommand(cmd, args, rep)
+	rep.flush(code)
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+// installCommand runs `ask skill install` and returns the exit code. With
+// --json, rep collects every outcome (a nil rep records nothing).
+func installCommand(cmd *cobra.Command, args []string, rep *installReport) int {
 	// Check for offline mode
 	if offline, _ := cmd.Flags().GetBool("offline"); offline || config.IsOffline() {
 		fmt.Fprintln(os.Stderr, "Error: Cannot install skills in offline mode.")
-		os.Exit(1)
+		rep.problem(installer.CodeOffline, "cannot install skills in offline mode")
+		return 1
 	}
 
 	global, _ := cmd.Flags().GetBool("global")
@@ -78,7 +91,8 @@ func runInstall(cmd *cobra.Command, args []string) {
 		if !config.IsValidAgent(agent) {
 			fmt.Fprintf(os.Stderr, "Error: Unknown agent '%s'. Supported agents: %s\n",
 				agent, strings.Join(config.GetSupportedAgentNames(), ", "))
-			os.Exit(1)
+			rep.problem(installer.CodeInvalidInput, fmt.Sprintf("unknown agent %q", agent))
+			return 1
 		}
 	}
 
@@ -86,7 +100,8 @@ func runInstall(cmd *cobra.Command, args []string) {
 	// or without --agent, so initialize the project first.
 	if !global {
 		if !ensureInitialized() {
-			os.Exit(1)
+			rep.problem(installer.CodeFailed, "could not initialize the project")
+			return 1
 		}
 	}
 
@@ -125,12 +140,14 @@ func runInstall(cmd *cobra.Command, args []string) {
 
 	repoFlag, _ := cmd.Flags().GetString("repo")
 	if len(skillArgs) == 0 && repoFlag == "" {
-		failed := restoreSkills(ctx, opts, false)
-		exitIfInterrupted(ctx)
-		if failed > 0 {
-			os.Exit(1)
+		failed := restoreSkills(ctx, opts, false, rep)
+		if code := interruptedCode(ctx); code != 0 {
+			return code
 		}
-		return
+		if failed > 0 {
+			return 1
+		}
+		return 0
 	}
 
 	resolver := repository.NewResolver(cfg)
@@ -141,12 +158,14 @@ func runInstall(cmd *cobra.Command, args []string) {
 		repo := cfg.FindRepo(repoFlag)
 		if repo == nil {
 			fmt.Fprintf(os.Stderr, "Error: Repository '%s' not found in configuration. Use 'ask repo list' to see available repositories.\n", repoFlag)
-			os.Exit(1)
+			rep.problem(installer.CodeNotFound, fmt.Sprintf("repository %q not found in configuration", repoFlag))
+			return 1
 		}
 		repoReqs, err := repoRequests(ctx, *repo, skillArgs)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
+			rep.problem(installer.ErrorCode(err), err.Error())
+			return 1
 		}
 		reqs = repoReqs
 	} else {
@@ -154,6 +173,7 @@ func runInstall(cmd *cobra.Command, args []string) {
 			if len(input) > maxInputLength {
 				fmt.Fprintf(os.Stderr, "✗ %s...: input is too long (max %d characters)\n", input[:20], maxInputLength)
 				earlier = append(earlier, input[:20]+"...")
+				rep.failCode(input[:20]+"...", "", installer.CodeInvalidInput, fmt.Sprintf("input is too long (max %d characters)", maxInputLength))
 				continue
 			}
 			// A whole configured repository: exact name or exact URL only.
@@ -162,6 +182,7 @@ func runInstall(cmd *cobra.Command, args []string) {
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "✗ %s: %v\n", input, err)
 					earlier = append(earlier, input)
+					rep.fail(input, "", err)
 					continue
 				}
 				reqs = append(reqs, repoReqs...)
@@ -171,6 +192,7 @@ func runInstall(cmd *cobra.Command, args []string) {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", input, err)
 				earlier = append(earlier, input)
+				rep.fail(input, "", resolveError(err))
 				continue
 			}
 			if src.Origin != "" && src.Origin != "URL" && src.Origin != "GitHub" {
@@ -181,10 +203,26 @@ func runInstall(cmd *cobra.Command, args []string) {
 	}
 
 	outcomes := installer.InstallMany(reqs, opts)
+	rep.outcomes(outcomes)
 	failed := len(earlier) + printOutcomes(outcomes, earlier, false)
-	exitIfInterrupted(ctx)
+	if code := interruptedCode(ctx); code != 0 {
+		return code
+	}
 	if failed > 0 {
-		os.Exit(1)
+		return 1
+	}
+	return 0
+}
+
+// resolveError gives a resolver failure its code: known kinds (not found,
+// not a skill, invalid name) keep theirs; anything else is a malformed or
+// unresolvable source.
+func resolveError(err error) error {
+	switch installer.ErrorCode(err) {
+	case installer.CodeFailed:
+		return &installer.Error{Code: installer.CodeInvalidInput, Err: err}
+	default:
+		return err
 	}
 }
 
@@ -289,6 +327,7 @@ func registerInstallFlags(cmd *cobra.Command) {
 	cmd.Flags().StringP("repo", "r", "", "Install skill(s) from a specific configured repository")
 	cmd.Flags().Bool("force", false, "Replace an existing skill: a different source or version, local modifications, or unmanaged files in agent directories")
 	cmd.Flags().BoolP("yes", "y", false, "Do not prompt; confirm installing skills resolved via a remote registry (SkillHub)")
+	cmd.Flags().Bool("json", false, "Print a JSON report of every skill's outcome on stdout (human output goes to stderr)")
 	registerTrustFlags(cmd)
 }
 

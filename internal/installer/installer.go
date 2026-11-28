@@ -123,7 +123,9 @@ type Result struct {
 	Commit    string
 	Integrity string
 	Grade     string
-	Status    Status
+	// Score is the trust score (0-100) when the skill was scored this run.
+	Score  *float64
+	Status Status
 }
 
 // Outcome pairs a request with its result or error.
@@ -135,7 +137,12 @@ type Outcome struct {
 
 // ConflictError reports that a different skill or version is already
 // installed under the same name.
-type ConflictError struct{ Msg string }
+type ConflictError struct {
+	Msg string
+	// LocalModifications marks the conflict as the installed files having
+	// been modified since they were recorded in ask.lock.
+	LocalModifications bool
+}
 
 func (e *ConflictError) Error() string { return e.Msg }
 
@@ -259,7 +266,7 @@ func newPlan(opts InstallOptions) (*plan, error) {
 		for _, agentName := range opts.Agents {
 			agentType, ok := config.ResolveAgentType(agentName)
 			if !ok {
-				return nil, fmt.Errorf("unknown agent %q (supported: %s)", agentName, strings.Join(config.GetSupportedAgentNames(), ", "))
+				return nil, codedf(CodeInvalidInput, "unknown agent %q (supported: %s)", agentName, strings.Join(config.GetSupportedAgentNames(), ", "))
 			}
 			dir, err := config.GetAgentSkillsDir(agentType, opts.Global)
 			if err != nil {
@@ -349,26 +356,26 @@ func (p *plan) preflight(req *Request) (*Result, string, error) {
 
 	if ent := p.enterprise(); ent != nil && len(ent.AllowedSources) > 0 {
 		if src.IsLocal() {
-			return nil, "", fmt.Errorf("enterprise policy: installing from local directories is not allowed (allowed sources: %s)", strings.Join(ent.AllowedSources, ", "))
+			return nil, "", codedf(CodePolicyBlocked, "enterprise policy: installing from local directories is not allowed (allowed sources: %s)", strings.Join(ent.AllowedSources, ", "))
 		}
 		if !config.IsSourceAllowed(src.PolicyPath(), ent.AllowedSources) {
-			return nil, "", fmt.Errorf("enterprise policy: source %s is not allowed (allowed sources: %s)", src.PolicyPath(), strings.Join(ent.AllowedSources, ", "))
+			return nil, "", codedf(CodePolicyBlocked, "enterprise policy: source %s is not allowed (allowed sources: %s)", src.PolicyPath(), strings.Join(ent.AllowedSources, ", "))
 		}
 	}
 
 	if src.Remote && !p.opts.Yes {
 		prompt := fmt.Sprintf("%q was resolved via %s to %s. Install it?", req.Input, src.Origin, label)
 		if p.opts.Confirm == nil {
-			return nil, "", fmt.Errorf("%q was resolved via a remote registry (%s) to %s; re-run with --yes to confirm, or install it by explicit source: ask install %s", req.Input, src.Origin, label, label)
+			return nil, "", codedf(CodeConfirmationRequired, "%q was resolved via a remote registry (%s) to %s; re-run with --yes to confirm, or install it by explicit source: ask install %s", req.Input, src.Origin, label, label)
 		}
 		if !p.opts.Confirm(prompt) {
-			return nil, "", fmt.Errorf("installation of %s canceled", label)
+			return nil, "", codedf(CodeCanceled, "installation of %s canceled", label)
 		}
 	}
 
 	name := p.nameFor(*req)
 	if err := config.ValidateSkillName(name); err != nil {
-		return nil, "", err
+		return nil, "", withCode(CodeInvalidName, err)
 	}
 	return p.compareWithLock(name, req)
 }
@@ -460,7 +467,7 @@ func (p *plan) forceHint(name string) string {
 }
 
 func (p *plan) localModificationsError(name, centralPath string) error {
-	return &ConflictError{Msg: fmt.Sprintf("%s has local modifications: %s differs from ask.lock (run `ask skill outdated` to list modified skills); %s to discard the changes", name, centralPath, p.forceHint(name))}
+	return &ConflictError{LocalModifications: true, Msg: fmt.Sprintf("%s has local modifications: %s differs from ask.lock (run `ask skill outdated` to list modified skills); %s to discard the changes", name, centralPath, p.forceHint(name))}
 }
 
 func kindOf(e *config.LockEntry) string {
@@ -585,7 +592,7 @@ func (p *plan) checkout(ctx context.Context, src repository.Source, pin string, 
 			_ = os.RemoveAll(dest)
 			commit, err = git.Fetch(fctx, git.FetchOptions{URL: src.URL, Ref: ref, Paths: sparse, Dest: dest, Auth: c})
 		} else {
-			err = fmt.Errorf("could not access %s: the repository does not exist or is private (%s): %w", src.URL, github.CredentialHint(src.Host), err)
+			err = codedf(CodeNotFound, "could not access %s: the repository does not exist or is private (%s): %w", src.URL, github.CredentialHint(src.Host), err)
 		}
 	}
 	if err != nil {
@@ -597,7 +604,7 @@ func (p *plan) checkout(ctx context.Context, src repository.Source, pin string, 
 	}
 	if pin != "" && !strings.EqualFold(commit, pin) {
 		cleanup()
-		return nil, fmt.Errorf("fetched commit %s but ask.lock requires %s", commit, pin)
+		return nil, codedf(CodeIntegrity, "fetched commit %s but ask.lock requires %s", commit, pin)
 	}
 	return &checkoutDir{root: dest, commit: commit, cleanup: cleanup}, nil
 }
@@ -638,14 +645,21 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 		d, err := git.ContainedPath(co.root, src.Path)
 		if err != nil {
 			if link := co.symlinkAncestor(ctx, src.Path); link != "" {
-				return nil, fmt.Errorf("%s: %q is a symbolic link in the repository; ASK does not follow symlinks (they could point outside the repository), so it cannot be installed", src.Display(), link)
+				return nil, codedf(CodeUnsafeSymlink, "%s: %q is a symbolic link in the repository; ASK does not follow symlinks (they could point outside the repository), so it cannot be installed", src.Display(), link)
 			}
-			return nil, fmt.Errorf("%s: %w", src.Display(), err)
+			code := CodeUnsafeSymlink // resolves outside the repository
+			switch {
+			case errors.Is(err, git.ErrPathNotFound):
+				code = CodeNotFound
+			case git.ValidateSubdir(src.Path) != nil:
+				code = CodeInvalidInput
+			}
+			return nil, codedf(code, "%s: %w", src.Display(), err)
 		}
 		srcDir = d
 	}
 	if fi, err := os.Stat(srcDir); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("%s: path %q not found in the repository", src.Display(), src.Path)
+		return nil, codedf(CodeNotFound, "%s: path %q not found in the repository", src.Display(), src.Path)
 	}
 	if !skill.FindSkillMD(srcDir) {
 		return nil, notASkillError(src, srcDir)
@@ -664,7 +678,7 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 		desc = "Skill installed from " + src.Display()
 	}
 	if err := config.ValidateSkillName(name); err != nil {
-		return nil, err
+		return nil, withCode(CodeInvalidName, err)
 	}
 	if name != p.nameFor(req) {
 		// SKILL.md renamed the skill: re-run the lock comparison for the real name.
@@ -699,7 +713,7 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 		return nil, integrityError(name, req, src, co.commit, integrity)
 	}
 
-	grade, err := p.trustGate(name, stage)
+	grade, score, err := p.trustGate(name, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -749,7 +763,7 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 	if err != nil {
 		return nil, err
 	}
-	res := &Result{Name: name, Source: req.Source, Commit: co.commit, Integrity: integrity, Grade: grade, Status: StatusInstalled}
+	res := &Result{Name: name, Source: req.Source, Commit: co.commit, Integrity: integrity, Grade: grade, Score: score, Status: StatusInstalled}
 	if swap.Replaced() {
 		res.Status = StatusUpdated
 	}
@@ -776,13 +790,13 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 func integrityError(name string, req Request, src repository.Source, commit, got string) error {
 	if req.Commit != "" && strings.EqualFold(req.Commit, commit) {
 		// The commit is content-addressed, so upstream cannot have changed it.
-		return fmt.Errorf("integrity check failed for %s: ask.lock records %s, but commit %s of %s produced %s on this machine. "+
+		return codedf(CodeIntegrity, "integrity check failed for %s: ask.lock records %s, but commit %s of %s produced %s on this machine. "+
 			"The commit is the one in ask.lock, so the files differ because of how they were checked out or recorded: "+
 			"e.g. Git LFS or a git filter configured on this machine, or an ask.lock entry that was edited or merged by hand. "+
 			"Refusing to install; if you trust this source, run `ask install %s --force` to re-pin it with the files checked out here",
 			name, req.Integrity, shortSHA(commit), src.Display(), got, installHint(src))
 	}
-	return fmt.Errorf("integrity check failed for %s: ask.lock records %s, but %s now contains %s (commit %s); the content behind this version changed upstream. "+
+	return codedf(CodeIntegrity, "integrity check failed for %s: ask.lock records %s, but %s now contains %s (commit %s); the content behind this version changed upstream. "+
 		"Refusing to install; inspect the source, then run `ask install %s --force` to accept the new content",
 		name, req.Integrity, src.Display(), got, shortSHA(commit), installHint(src))
 }
@@ -808,11 +822,12 @@ func notASkillError(src repository.Source, dir string) error {
 	if len(nested) > 0 {
 		msg += "; it contains skills such as: " + strings.Join(nested, ", ")
 	}
-	return errors.New(msg)
+	return &Error{Code: CodeNotASkill, Err: errors.New(msg)}
 }
 
-// trustGate scores the exact files about to be installed.
-func (p *plan) trustGate(name, dir string) (string, error) {
+// trustGate scores the exact files about to be installed, returning the
+// grade and (when it could be computed) the score.
+func (p *plan) trustGate(name, dir string) (string, *float64, error) {
 	allow := p.opts.AllowUntrusted || p.opts.SkipScore
 	minGrade := skill.GradeD
 	if p.opts.MinScore != "" {
@@ -821,7 +836,7 @@ func (p *plan) trustGate(name, dir string) (string, error) {
 		case skill.GradeA, skill.GradeB, skill.GradeC, skill.GradeD, skill.GradeF:
 			minGrade = g
 		default:
-			return "", fmt.Errorf("invalid --min-score %q: use one of A, B, C, D, F", p.opts.MinScore)
+			return "", nil, codedf(CodeInvalidInput, "invalid --min-score %q: use one of A, B, C, D, F", p.opts.MinScore)
 		}
 	}
 
@@ -829,13 +844,13 @@ func (p *plan) trustGate(name, dir string) (string, error) {
 	if err != nil {
 		if allow {
 			warnUntrusted(name, fmt.Sprintf("its trust score could not be computed (%v)", err))
-			return "?", nil
+			return "?", nil, nil
 		}
-		return "", fmt.Errorf("could not compute the trust score for %s: %w (use --allow-untrusted to install anyway)", name, err)
+		return "", nil, codedf(CodeTrustBlocked, "could not compute the trust score for %s: %w (use --allow-untrusted to install anyway)", name, err)
 	}
-	grade := string(res.Grade)
+	grade, score := string(res.Grade), res.TotalScore
 	if res.Grade != skill.GradeF && !skill.GradeBelowThreshold(res.Grade, minGrade) {
-		return grade, nil
+		return grade, &score, nil
 	}
 
 	fmt.Fprintf(os.Stderr, "\nTrust score for %s: %.0f/100 (Grade %s)\n  %s\n", name, res.TotalScore, grade, res.Summary)
@@ -844,13 +859,14 @@ func (p *plan) trustGate(name, dir string) (string, error) {
 	}
 	if allow {
 		warnUntrusted(name, fmt.Sprintf("it scored grade %s", grade))
-		return grade, nil
+		return grade, &score, nil
 	}
 	threshold := string(minGrade)
+	report := &TrustReport{Grade: grade, Score: res.TotalScore, Blockers: append([]string(nil), res.Blockers...)}
 	if res.Grade == skill.GradeF {
-		return "", fmt.Errorf("refusing to install %s: trust grade F (%.0f/100) is always blocked; review the findings above (ask check) and pass --allow-untrusted only if you trust this code", name, res.TotalScore)
+		return "", nil, &Error{Code: CodeTrustBlocked, Trust: report, Err: fmt.Errorf("refusing to install %s: trust grade F (%.0f/100) is always blocked; review the findings above (ask check) and pass --allow-untrusted only if you trust this code", name, res.TotalScore)}
 	}
-	return "", fmt.Errorf("refusing to install %s: trust grade %s is below the minimum grade %s; review the findings above, lower --min-score, or pass --allow-untrusted", name, grade, threshold)
+	return "", nil, &Error{Code: CodeTrustBlocked, Trust: report, Err: fmt.Errorf("refusing to install %s: trust grade %s is below the minimum grade %s; review the findings above, lower --min-score, or pass --allow-untrusted", name, grade, threshold)}
 }
 
 // categoryReport renders a weak or skipped score category for the trust-gate

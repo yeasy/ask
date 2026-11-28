@@ -28,7 +28,7 @@ The scripts download the latest release for your OS and architecture, verify it 
 
 | | Default location | Options |
 |---|---|---|
-| `install.sh` | `/usr/local/bin` if writable, otherwise `~/.local/bin` | `ASK_VERSION=1.12.2`, `ASK_INSTALL_DIR=<dir>` |
+| `install.sh` | `/usr/local/bin` if writable, otherwise `~/.local/bin` | `ASK_VERSION=1.12.3`, `ASK_INSTALL_DIR=<dir>` |
 | `install.ps1` | `%LOCALAPPDATA%\Programs\ask` (added to your user `PATH`) | `$env:ASK_VERSION`, `$env:ASK_INSTALL_DIR` |
 
 Run the same command again to upgrade.
@@ -60,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 Release archives are named `ask_<version>_<os>_<arch>.tar.gz` and listed in `checksums.txt`. Verify the download before installing:
 
 ```bash
-VERSION=1.12.2
+VERSION=1.12.3
 ARCH=amd64   # or arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt

@@ -22,3 +22,23 @@ func TestListRootCommand(t *testing.T) {
 		t.Errorf("Expected use 'list', got '%s'", listRootCmd.Use)
 	}
 }
+
+func TestAgentDetails(t *testing.T) {
+	got := agentDetails([]string{"antigravity", "claude"}, false)
+	if len(got) != 2 || got[0] != (AgentDetail{Key: "antigravity", DisplayName: "Antigravity", ViaStore: true}) ||
+		got[1] != (AgentDetail{Key: "claude", DisplayName: "Claude Code"}) {
+		t.Errorf("project agentDetails = %+v", got)
+	}
+	if names := tableAgents(got); len(names) != 1 || names[0] != "Claude Code" {
+		t.Errorf("tableAgents = %v", names)
+	}
+	// Globally every agent has its own directory: none reads via the store.
+	for _, d := range agentDetails([]string{"antigravity"}, true) {
+		if d.ViaStore {
+			t.Errorf("global agentDetails = %+v", d)
+		}
+	}
+	if agentDetails(nil, false) != nil {
+		t.Error("no agents should omit agents_detail")
+	}
+}

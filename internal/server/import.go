@@ -2,12 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode"
 
@@ -25,6 +25,60 @@ const (
 	importCodeInvalidName      = "invalid_name"
 	importCodePolicy           = "policy_blocked"
 )
+
+// Outcome statuses and codes of `ask skill install --json` (documented in
+// docs/commands.md; see internal/installer/errors.go for the codes).
+const (
+	cliStatusInstalled = "installed"
+	cliStatusUpdated   = "updated"
+	cliStatusUnchanged = "unchanged"
+
+	cliCodeConflict             = "conflict"
+	cliCodeLocalModifications   = "local_modifications"
+	cliCodeTrustBlocked         = "trust_blocked"
+	cliCodeNotASkill            = "not_a_skill"
+	cliCodeInvalidName          = "invalid_name"
+	cliCodePolicyBlocked        = "policy_blocked"
+	cliCodeConfirmationRequired = "confirmation_required"
+)
+
+// cliInstallDoc is the part of the `ask skill install --json` document the
+// server uses.
+type cliInstallDoc struct {
+	Skills []cliInstallOutcome `json:"skills"`
+	Error  *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// cliInstallOutcome is one skill's outcome in the install document.
+type cliInstallOutcome struct {
+	Name     string   `json:"name"`
+	Status   string   `json:"status"`
+	Code     string   `json:"code"`
+	Message  string   `json:"message"`
+	Grade    string   `json:"grade"`
+	Score    *float64 `json:"score"`
+	Blockers []string `json:"blockers"`
+}
+
+// parseInstallDoc returns the outcome of the single skill a server request
+// installs: the first skill entry, or the command-level error when no skill
+// was attempted. ok is false when stdout is not an install document.
+func parseInstallDoc(stdout []byte) (cliInstallOutcome, bool) {
+	var doc cliInstallDoc
+	if err := json.Unmarshal(stdout, &doc); err != nil {
+		return cliInstallOutcome{}, false
+	}
+	switch {
+	case len(doc.Skills) > 0:
+		return doc.Skills[0], true
+	case doc.Error != nil:
+		return cliInstallOutcome{Status: "failed", Code: doc.Error.Code, Message: doc.Error.Message}, true
+	}
+	return cliInstallOutcome{}, false
+}
 
 // maxImportBlockers bounds how many trust-gate blockers are returned.
 const maxImportBlockers = 3
@@ -57,7 +111,8 @@ func writeImportError(w http.ResponseWriter, status int, body importError) {
 }
 
 // handleSkillImport installs a local skill folder (found with Scan) through
-// the regular installer, `ask skill install -- <dir>`, exactly like a remote
+// the regular installer, `ask skill install --json -- <dir>` (the outcome is
+// read from its JSON report, never from its human output), exactly like a remote
 // install: the files are scored by the trust gate, installed atomically into
 // the central store, linked into the enabled agent directories, and recorded
 // in ask.yaml and in ask.lock (source: local).
@@ -130,79 +185,50 @@ func (s *Server) handleSkillImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	before := localLockEntry(root, src)
-
 	extendWriteDeadline(w)
-	out, runErr := runCLI(r, root, "skill", "install", "--", src)
-	if runErr != nil {
-		s.writeImportFailure(w, src, display, out, runErr)
+	stdout, _, runErr := runCLIJSON(r, root, "skill", "install", "--json", "--", src)
+	o, ok := parseInstallDoc(stdout)
+	if !ok {
+		if runErr == nil {
+			runErr = &cliError{Err: errors.New("no install report"), Detail: "The installer did not report an outcome."}
+		}
+		writeCLIError(w, fmt.Sprintf("Failed to import %s", display), runErr)
 		return
 	}
-
-	after := localLockEntry(root, src)
 	name := display
-	if after != nil {
-		name = after.Name
-	} else if m := installedNameRe.FindStringSubmatch(sanitizeOutput(out)); m != nil {
-		name = m[1]
+	if o.Name != "" && isSafeSkillDirName(o.Name) {
+		name = o.Name
 	}
-	if wasAlreadyInstalled(before, after, out) {
+
+	switch o.Status {
+	case cliStatusUnchanged:
 		writeImportError(w, http.StatusConflict, importError{
 			Error:  fmt.Sprintf("%s is already installed from this folder", name),
 			Code:   importCodeAlreadyInstalled,
 			Name:   name,
 			Detail: fmt.Sprintf("Nothing was changed. To pick up edits to the folder, uninstall %s, then import it again.", name),
 		})
-		return
-	}
-
-	resp := map[string]string{
-		"status":  "success",
-		"name":    name,
-		"message": fmt.Sprintf("Imported %s", name),
-	}
-	if m := installedGradeRe.FindStringSubmatch(sanitizeOutput(out)); m != nil {
-		resp["grade"] = m[1]
-	}
-	jsonResponse(w, resp)
-}
-
-var (
-	// "✓ Installed <name> (local, grade A) from <dir>"
-	installedNameRe  = regexp.MustCompile(`(?m)^\S*\s*Installed (\S+)`)
-	installedGradeRe = regexp.MustCompile(`(?m)^\S*\s*Installed \S+ \([^)]*\bgrade ([A-F])\b`)
-	// "• <name> is already installed (local)"
-	alreadyInstalledRe = regexp.MustCompile(`(?m)^\S*\s*\S+ is already installed\b`)
-	// "trust grade F (40/100)"
-	trustGradeRe = regexp.MustCompile(`trust grade ([A-F])\b`)
-)
-
-// wasAlreadyInstalled reports whether a successful `ask skill install` was a
-// no-op because the folder was installed before: the lock entry for it is
-// unchanged, or the CLI said so.
-func wasAlreadyInstalled(before, after *config.LockEntry, output string) bool {
-	if before != nil && after != nil && before.Name == after.Name &&
-		before.Integrity == after.Integrity && before.InstalledAt.Equal(after.InstalledAt) {
-		return true
-	}
-	return alreadyInstalledRe.MatchString(sanitizeOutput(output))
-}
-
-// localLockEntry returns a copy of the ask.lock entry installed from the
-// local directory dir, or nil.
-func localLockEntry(root, dir string) *config.LockEntry {
-	lock := loadProjectLock(root)
-	if lock == nil {
-		return nil
-	}
-	want := filepath.Clean(dir)
-	for _, e := range lock.Skills {
-		if e.IsLocal() && filepath.Clean(e.URL) == want {
-			entry := e
-			return &entry
+	case cliStatusInstalled, cliStatusUpdated:
+		resp := map[string]string{
+			"status":  "success",
+			"name":    name,
+			"message": fmt.Sprintf("Imported %s", name),
 		}
+		if isGrade(o.Grade) {
+			resp["grade"] = o.Grade
+		}
+		jsonResponse(w, resp)
+	default:
+		if runErr == nil {
+			runErr = &cliError{Err: errors.New(o.Message)}
+		}
+		s.writeImportFailure(w, src, display, o, runErr)
 	}
-	return nil
+}
+
+// isGrade reports whether g is a trust grade letter.
+func isGrade(g string) bool {
+	return len(g) == 1 && g[0] >= 'A' && g[0] <= 'F'
 }
 
 // projectSkillsDirContaining returns the project-relative skills directory
@@ -237,26 +263,6 @@ func importDisplayName(src string) string {
 	return filepath.Base(src)
 }
 
-// cliFailureReason extracts the installer's own explanation from the output
-// of a failed `ask skill install -- <src>` ("✗ <src>: <reason>" or
-// "Error: <reason>"), without the source prefix.
-func cliFailureReason(output, src string) string {
-	for _, line := range strings.Split(sanitizeOutput(output), "\n") {
-		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
-		switch {
-		case strings.HasPrefix(line, "✗ "):
-			line = strings.TrimSpace(strings.TrimPrefix(line, "✗ "))
-			if rest, ok := strings.CutPrefix(line, src+":"); ok {
-				line = strings.TrimSpace(rest)
-			}
-			return line
-		case strings.HasPrefix(line, "Error:"):
-			return strings.TrimSpace(strings.TrimPrefix(line, "Error:"))
-		}
-	}
-	return ""
-}
-
 // conciseReason keeps the first clause of an installer message, dropping the
 // CLI-specific advice that follows "; " (flags such as --force), and makes it
 // a sentence.
@@ -283,55 +289,52 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n])
 }
 
-// writeImportFailure maps a failed `ask skill install` to an HTTP response:
-// trust gate refusals and invalid folders are 422, conflicts with installed
-// skills 409, enterprise policy 403, anything else 500.
-func (s *Server) writeImportFailure(w http.ResponseWriter, src, display, output string, runErr error) {
-	reason := cliFailureReason(output, src)
-	lower := strings.ToLower(reason)
-	switch {
-	case reason == "":
+// writeImportFailure maps a failed `ask skill install --json` outcome to an
+// HTTP response by its code: trust gate refusals and invalid folders are 422,
+// conflicts with installed skills 409, enterprise policy 403, anything else
+// 500.
+func (s *Server) writeImportFailure(w http.ResponseWriter, src, display string, o cliInstallOutcome, runErr error) {
+	reason := strings.TrimSpace(sanitizeOutput(o.Message))
+	if reason == "" {
 		writeCLIError(w, fmt.Sprintf("Failed to import %s", display), runErr)
-
-	case strings.Contains(lower, "trust grade") || strings.Contains(lower, "trust score"):
+		return
+	}
+	switch o.Code {
+	case cliCodeTrustBlocked:
 		body := importError{
 			Error:  fmt.Sprintf("%s was blocked by the trust check", display),
 			Code:   importCodeTrustBlocked,
 			Name:   display,
 			Detail: conciseReason(reason),
 		}
-		if m := trustGradeRe.FindStringSubmatch(reason); m != nil {
-			body.Grade = m[1]
-		}
-		addTrustReport(&body, src)
+		addTrustReport(&body, o)
 		if body.Grade != "" {
 			body.Error = fmt.Sprintf("%s was blocked by the trust check (grade %s)", display, body.Grade)
 		}
 		writeImportError(w, http.StatusUnprocessableEntity, body)
 
-	case strings.Contains(lower, "not a skill") || strings.Contains(lower, "skill.md"):
+	case cliCodeNotASkill:
 		writeImportError(w, http.StatusUnprocessableEntity, importError{
 			Error:  fmt.Sprintf("%s is not a skill", filepath.Base(src)),
 			Code:   importCodeNotASkill,
 			Detail: conciseReason(reason),
 		})
 
-	case strings.Contains(lower, "invalid skill name"):
+	case cliCodeInvalidName:
 		writeImportError(w, http.StatusUnprocessableEntity, importError{
 			Error:  fmt.Sprintf("%s has an invalid skill name", filepath.Base(src)),
 			Code:   importCodeInvalidName,
 			Detail: conciseReason(reason) + " Rename the folder or the name in SKILL.md.",
 		})
 
-	case strings.Contains(lower, "enterprise policy"):
+	case cliCodePolicyBlocked:
 		writeImportError(w, http.StatusForbidden, importError{
 			Error:  fmt.Sprintf("Importing %s is not allowed by policy", display),
 			Code:   importCodePolicy,
 			Detail: conciseReason(reason),
 		})
 
-	case strings.Contains(lower, "already") || strings.Contains(lower, "refusing to") ||
-		strings.Contains(lower, "--force") || strings.Contains(lower, "local modifications"):
+	case cliCodeConflict, cliCodeLocalModifications:
 		writeImportError(w, http.StatusConflict, importError{
 			Error:  fmt.Sprintf("%s conflicts with an installed skill", display),
 			Code:   importCodeConflict,
@@ -347,22 +350,19 @@ func (s *Server) writeImportFailure(w http.ResponseWriter, src, display, output 
 	}
 }
 
-// addTrustReport fills in the grade, score and top blockers of a skill the
-// trust gate refused, by scoring the folder again. Scoring is static analysis
-// bounded by skill.GateScanTimeout; no skill content is executed.
-func addTrustReport(body *importError, src string) {
-	res, err := skill.ScoreSkill(src, nil)
-	if err != nil || res == nil {
-		return
+// addTrustReport fills in the grade, score and top blockers the trust gate
+// reported for a refused skill.
+func addTrustReport(body *importError, o cliInstallOutcome) {
+	if isGrade(o.Grade) {
+		body.Grade = o.Grade
 	}
-	if body.Grade == "" {
-		body.Grade = string(res.Grade)
+	if o.Score != nil {
+		score := *o.Score
+		body.Score = &score
 	}
-	score := res.TotalScore
-	body.Score = &score
-	for i, b := range res.Blockers {
+	for i, b := range o.Blockers {
 		if i == maxImportBlockers {
-			body.More = len(res.Blockers) - maxImportBlockers
+			body.More = len(o.Blockers) - maxImportBlockers
 			break
 		}
 		body.Blockers = append(body.Blockers, truncateRunes(sanitizeOutput(b), 200))

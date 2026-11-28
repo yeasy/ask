@@ -193,6 +193,99 @@ func TestE2E_InstallTrustGate(t *testing.T) {
 	e.MustRun(0, "install", e2eSrc(r, "skills/meh", ""))
 }
 
+// e2eInstallJSON parses the stdout of `install --json`; stdout must hold
+// nothing but the document.
+func e2eInstallJSON(t *testing.T, res e2eResult) installJSONDoc {
+	t.Helper()
+	var doc installJSONDoc
+	dec := json.NewDecoder(strings.NewReader(res.Stdout))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil || dec.More() {
+		t.Fatalf("install --json stdout is not one JSON document: %v\n%s", err, res)
+	}
+	if doc.SchemaVersion != "1" || doc.OK != (res.Code == 0) {
+		t.Errorf("schema_version %q / ok %v for exit %d", doc.SchemaVersion, doc.OK, res.Code)
+	}
+	return doc
+}
+
+// e2eOutcome returns the outcome for input.
+func e2eOutcome(t *testing.T, doc installJSONDoc, input string) installJSONSkill {
+	t.Helper()
+	for _, s := range doc.Skills {
+		if s.Input == input {
+			return s
+		}
+	}
+	t.Fatalf("no outcome for %q in %+v", input, doc.Skills)
+	return installJSONSkill{}
+}
+
+// TestE2E_InstallJSON covers the machine-readable install report: per-skill
+// statuses and codes from the installer's typed errors, human output on
+// stderr only, and unchanged exit codes.
+func TestE2E_InstallJSON(t *testing.T) {
+	e := newE2E(t)
+	e.MustRun(0, "init", "--yes")
+	r := e2eSkillRepoWith(t, map[string]string{"skills/evil/run.sh": e2eRevShell})
+	c := r.Git("rev-parse", "HEAD")
+	pdf, docx, evil := e2eSrc(r, "skills/pdf", ""), e2eSrc(r, "skills/docx", ""), e2eSrc(r, "skills/evil", "")
+	missing, plain := e2eSrc(r, "skills/missing", ""), e.Path("plain")
+	e2eWriteFile(t, filepath.Join(plain, "README.md"), "not a skill\n")
+
+	res := e.MustRun(1, "install", "--json", pdf, docx, evil, missing, plain)
+	doc := e2eInstallJSON(t, res)
+	e2eContains(t, "human output on stderr", res.Stderr, "✓ Installed pdf", "refusing to install evil")
+	if doc.Summary != (installJSONSummary{Installed: 2, Failed: 3}) || len(doc.Skills) != 5 || doc.Error != nil {
+		t.Errorf("summary = %+v, error = %+v", doc.Summary, doc.Error)
+	}
+	p := e2eOutcome(t, doc, pdf)
+	if p.Name != "pdf" || p.Status != "installed" || p.Code != "" || p.Grade == "" || p.Score == nil || p.Message != "Installed pdf" ||
+		p.Source == nil || *p.Source != (installJSONSource{Type: "git", URL: r.URL(), Path: "skills/pdf", Commit: c}) {
+		t.Errorf("pdf outcome = %+v (source %+v)", p, p.Source)
+	}
+	ev := e2eOutcome(t, doc, evil)
+	if ev.Status != "failed" || ev.Code != "trust_blocked" || ev.Grade != "F" || ev.Score == nil ||
+		!strings.Contains(strings.Join(ev.Blockers, "\n"), "CMD-REV-SHELL") || !strings.Contains(ev.Message, "refusing to install evil") {
+		t.Errorf("evil outcome = %+v", ev)
+	}
+	if m := e2eOutcome(t, doc, missing); m.Status != "failed" || m.Code != "not_found" {
+		t.Errorf("missing path outcome = %+v", m)
+	}
+	if n := e2eOutcome(t, doc, plain); n.Status != "failed" || n.Code != "not_a_skill" {
+		t.Errorf("folder without SKILL.md outcome = %+v", n)
+	}
+
+	// Installing again is a no-op (exit 0); another version conflicts.
+	res = e.MustRun(0, "skill", "install", "--json", pdf)
+	doc = e2eInstallJSON(t, res)
+	if o := e2eOutcome(t, doc, pdf); o.Status != "unchanged" || o.Code != "already_installed" || o.Source == nil || o.Source.Commit != c {
+		t.Errorf("reinstall outcome = %+v", o)
+	}
+	v1 := e2eSrc(r, "skills/pdf", "v1.0.0")
+	res = e.MustRun(1, "install", "--json", v1)
+	if o := e2eOutcome(t, e2eInstallJSON(t, res), v1); o.Status != "failed" || o.Code != "conflict" || !strings.Contains(o.Message, "--force") {
+		t.Errorf("other version outcome = %+v", o)
+	}
+
+	// Restoring over locally modified files reports local_modifications.
+	e.Write(".agent/skills/pdf/notes.txt", "local edit\n")
+	res = e.MustRun(1, "install", "--json")
+	if o := e2eOutcome(t, e2eInstallJSON(t, res), "pdf"); o.Status != "failed" || o.Code != "local_modifications" {
+		t.Errorf("restore over local edits = %+v", o)
+	}
+
+	// Failures before any skill is attempted are reported as "error".
+	res = e.MustRun(1, "install", "--json", "--agent", "nope", docx)
+	if doc := e2eInstallJSON(t, res); doc.Error == nil || doc.Error.Code != "invalid_input" || len(doc.Skills) != 0 {
+		t.Errorf("unknown agent = %+v", doc)
+	}
+	res = e.MustRun(1, "--offline", "install", "--json", docx)
+	if doc := e2eInstallJSON(t, res); doc.Error == nil || doc.Error.Code != "offline" {
+		t.Errorf("offline = %+v", doc)
+	}
+}
+
 // TestE2E_Restore covers `ask install` without arguments and lock-install.
 func TestE2E_Restore(t *testing.T) {
 	e := newE2E(t)
@@ -365,6 +458,45 @@ func TestE2E_OutdatedAndUpdate_Tag(t *testing.T) {
 	}
 }
 
+// TestE2E_OutdatedAndUpdate_CommitPin: a commit pin is never offered (or
+// moved to) a tag older than the pinned commit; only a tag on a descendant.
+func TestE2E_OutdatedAndUpdate_CommitPin(t *testing.T) {
+	e := newE2E(t)
+	r, _ := e2eSkillRepo(t) // v1.0.0 at c1
+	r.Write("skills/pdf/notes.txt", "c2 notes\n")
+	c2 := r.Commit("c2")
+	e.MustRun(0, "install", e2eSrc(r, "skills/pdf", c2))
+
+	res := e.MustRun(0, "outdated")
+	e2eContains(t, "outdated commit pin", res.Stdout, "pinned to commit; no newer tag", "All skills are up to date.")
+	if strings.Contains(res.Stdout, "v1.0.0") || strings.Contains(res.Stdout, "--latest)") {
+		t.Errorf("an older tag must not be offered to a commit pin:\n%s", res.Stdout)
+	}
+	res = e.MustRun(0, "update", "--latest")
+	e2eContains(t, "update --latest commit pin", res.Stdout, "pinned to commit "+c2[:7]+"; no newer tag")
+	if le := e.LockEntry("pdf"); le == nil || le.Commit != c2 || le.Ref != c2 {
+		t.Fatalf("update --latest moved a commit pin to an older tag: %+v", le)
+	}
+
+	r.Write("skills/pdf/notes.txt", "c3 notes\n")
+	c3 := r.Commit("c3")
+	r.Tag("v2.0.0")
+	res = e.MustRun(0, "skill", "outdated", "--json")
+	var rows []map[string]string
+	if err := json.Unmarshal([]byte(res.Stdout), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("outdated --json: %v\n%s", err, res)
+	}
+	if rows[0]["status"] != "newer release (--latest)" || rows[0]["latest"] != "v2.0.0 ("+c3[:7]+")" {
+		t.Errorf("outdated row for a commit pin with a newer tag = %v", rows[0])
+	}
+	res = e.MustRun(0, "update")
+	e2eContains(t, "update without --latest", res.Stdout, "pinned to commit "+c2[:7]+" (newer tag: v2.0.0); use --latest")
+	e.MustRun(0, "update", "--latest")
+	if le := e.LockEntry("pdf"); le == nil || le.Ref != "v2.0.0" || le.Commit != c3 {
+		t.Errorf("update --latest lock entry = %+v, want v2.0.0 at %s", le, c3)
+	}
+}
+
 func TestE2E_ListAndUninstall(t *testing.T) {
 	e := newE2E(t)
 	r, c1 := e2eSkillRepo(t)
@@ -396,6 +528,22 @@ func TestE2E_ListAndUninstall(t *testing.T) {
 	if !ok || len(items) != 2 || pdf.URL != r.URL() || pdf.Scope != "Project" || !e2eHas(pdf.Agents, "claude") ||
 		pdf.Commit != c1 || pdf.Version != c1[:7] || !strings.HasSuffix(pdf.Source, "skills/pdf") {
 		t.Errorf("list --json items %+v", items)
+	}
+	// agents keeps keys and includes the store's own reader; agents_detail
+	// marks it via_store and carries the display names the table shows.
+	if !e2eHas(pdf.Agents, "antigravity") || len(pdf.AgentsDetail) != len(pdf.Agents) {
+		t.Errorf("list --json agents = %v, agents_detail = %+v", pdf.Agents, pdf.AgentsDetail)
+	}
+	for i, d := range pdf.AgentsDetail {
+		wantStore := d.Key == "antigravity"
+		if d.Key != pdf.Agents[i] || d.ViaStore != wantStore || d.DisplayName == "" ||
+			(d.Key == "claude" && d.DisplayName != "Claude Code") {
+			t.Errorf("agents_detail[%d] = %+v", i, d)
+		}
+	}
+	if got := strings.Join(tableAgents(pdf.AgentsDetail), ", "); !strings.Contains(res.Stdout, `"display_name": "Claude Code"`) ||
+		!strings.Contains(e.MustRun(0, "list").Stdout, got) {
+		t.Errorf("table AGENTS should equal the non-store display names %q", got)
 	}
 	res = e.MustRun(0, "list", "--agent", "claude")
 	e2eContains(t, "list --agent", res.Stdout, "pdf", "docx", "work with PDF files")

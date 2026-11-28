@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -94,9 +95,28 @@ func extendWriteDeadline(w http.ResponseWriter) {
 // instead. On timeout the process first receives an interrupt (SIGTERM on
 // Unix) so it can clean up, and is killed only after subprocessWaitDelay.
 func runCLI(r *http.Request, root string, args ...string) (string, error) {
+	out := &cappedBuffer{limit: maxSubprocessOutput}
+	err := runCLITo(r, root, out, out, args...)
+	return out.String(), err
+}
+
+// runCLIJSON runs a command that prints a JSON document on stdout (such as
+// `ask skill install --json`) and returns the document and the human output
+// (stderr) separately; the error detail summarizes the human output only.
+func runCLIJSON(r *http.Request, root string, args ...string) (doc []byte, human string, err error) {
+	stdout := &headBuffer{limit: maxSubprocessOutput}
+	stderr := &cappedBuffer{limit: maxSubprocessOutput}
+	err = runCLITo(r, root, stdout, stderr, args...)
+	return stdout.buf.Bytes(), stderr.String(), err
+}
+
+// runCLITo runs the ask executable (see runCLI), writing its stdout to
+// stdout and its stderr to human, which is also what is logged and
+// summarized on failure (stdout may be the same writer).
+func runCLITo(r *http.Request, root string, stdout io.Writer, human *cappedBuffer, args ...string) error {
 	exe, err := askExecutable()
 	if err != nil {
-		return "", &cliError{Err: fmt.Errorf("locate executable: %w", err), Detail: "Could not locate the ask executable."}
+		return &cliError{Err: fmt.Errorf("locate executable: %w", err), Detail: "Could not locate the ask executable."}
 	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), subprocessTimeout)
@@ -107,48 +127,52 @@ func runCLI(r *http.Request, root string, args ...string) (string, error) {
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", "TERM=dumb")
 	cmd.Cancel = func() error { return interruptProcess(cmd.Process) }
 	cmd.WaitDelay = subprocessWaitDelay
-
-	out := &cappedBuffer{limit: maxSubprocessOutput}
-	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stdout = stdout
+	cmd.Stderr = human
 
 	runErr := cmd.Run()
-	output := out.String()
+	output := human.String()
 	if runErr != nil {
 		log.Printf("ask %s failed: %v\n%s", strings.Join(args, " "), runErr, sanitizeOutput(output))
 		detail := summarizeOutput(output)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			detail = fmt.Sprintf("Timed out after %s.", subprocessTimeout)
 		}
-		return output, &cliError{Err: runErr, Detail: detail}
+		return &cliError{Err: runErr, Detail: detail}
 	}
 	log.Printf("ask %s: ok", strings.Join(args, " "))
-	return output, nil
+	return nil
 }
 
-// registryConfirmationMarker is printed by `ask skill install` when a name was
-// resolved through a remote registry and needs explicit consent (--yes).
+// headBuffer keeps the first limit bytes written and discards the rest (a
+// JSON document is only useful from its start).
+type headBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (h *headBuffer) Write(p []byte) (int, error) {
+	if room := h.limit - h.buf.Len(); room > 0 {
+		if len(p) > room {
+			h.buf.Write(p[:room])
+		} else {
+			h.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// registryConfirmationMarker ends the installer's explanation of a name
+// resolved through a remote registry; the advice after it is CLI-specific.
 const registryConfirmationMarker = "re-run with --yes"
-
-// needsRegistryConfirmation reports whether a failed install only needs the
-// user's consent to proceed.
-func needsRegistryConfirmation(output string) bool {
-	return strings.Contains(output, registryConfirmationMarker)
-}
 
 // writeConfirmationRequired answers 409 with code "confirmation_required" and
 // the CLI's explanation (which names the resolved source), so the UI can ask
 // the user and retry with {"confirm": true}.
-func writeConfirmationRequired(w http.ResponseWriter, output string) {
-	detail := ""
-	for _, line := range strings.Split(sanitizeOutput(output), "\n") {
-		if strings.Contains(line, registryConfirmationMarker) {
-			detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Error:"))
-			if i := strings.Index(detail, "; "+registryConfirmationMarker); i > 0 {
-				detail = detail[:i] + "."
-			}
-			break
-		}
+func writeConfirmationRequired(w http.ResponseWriter, message string) {
+	detail := strings.TrimSpace(sanitizeOutput(message))
+	if i := strings.Index(detail, "; "+registryConfirmationMarker); i > 0 {
+		detail = detail[:i] + "."
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

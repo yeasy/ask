@@ -14,13 +14,22 @@ import (
 	"github.com/yeasy/ask/internal/ui"
 )
 
+// listJSONHelp documents the agent fields of --json for both list commands.
+const listJSONHelp = `With --json, "agents" holds agent keys (such as "claude") for every agent
+that reads the skill, including agents that read the shared .agent/skills
+store directly (Antigravity), which the AGENTS column omits. "agents_detail"
+gives each agent's key, display_name and via_store, so the column is the
+display names of the entries with via_store false.`
+
 // listCmd represents the list command
 var listCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List installed skills",
 	Long: `List all skills currently installed.
 Use --global to show global skills, --all to show both project and global skills.
-Use --agent (-a) to list skills for specific agents (checks agent directories).`,
+Use --agent (-a) to list skills for specific agents (checks agent directories).
+
+` + listJSONHelp,
 	Run: runList,
 }
 
@@ -106,21 +115,69 @@ func runList(cmd *cobra.Command, _ []string) {
 	}
 }
 
-// SkillListItem represents a skill in the list output
+// SkillListItem represents a skill in the `ask list --json` output. New
+// fields may be added; consumers should ignore unknown fields.
 type SkillListItem struct {
 	Name string `json:"name"`
 	// Version is what the VERSION column shows: the pinned ref, else the
 	// short commit, else the version recorded by a legacy ask.lock.
-	Version     string   `json:"version,omitempty"`
-	Ref         string   `json:"ref,omitempty"`    // requested tag/branch from ask.lock
-	Commit      string   `json:"commit,omitempty"` // full commit SHA from ask.lock
-	Source      string   `json:"source,omitempty"` // owner/repo[/path], or the local directory
-	Description string   `json:"description,omitempty"`
-	URL         string   `json:"url,omitempty"`
-	Scope       string   `json:"scope"`
-	Agent       string   `json:"agent,omitempty"`
-	Agents      []string `json:"agents,omitempty"`
-	Path        string   `json:"path,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Ref         string `json:"ref,omitempty"`    // requested tag/branch from ask.lock
+	Commit      string `json:"commit,omitempty"` // full commit SHA from ask.lock
+	Source      string `json:"source,omitempty"` // owner/repo[/path], or the local directory
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Scope       string `json:"scope"`
+	// Agent is the agent named with --agent (as typed, key or alias); it is
+	// set only in that mode, together with Path.
+	Agent string `json:"agent,omitempty"`
+	// Agents lists the keys (e.g. "claude", "cursor") of every agent that
+	// can read the skill, in key order. In a project this includes agents
+	// that read the shared .agent/skills store directly (Antigravity): the
+	// skill is genuinely available to them. The table omits those because
+	// they read every installed skill; AgentsDetail marks them (via_store)
+	// so consumers can reproduce the table.
+	Agents       []string      `json:"agents,omitempty"`
+	AgentsDetail []AgentDetail `json:"agents_detail,omitempty"`
+	Path         string        `json:"path,omitempty"`
+}
+
+// AgentDetail describes one agent of SkillListItem.Agents.
+type AgentDetail struct {
+	Key         string `json:"key"`          // agent key, as in Agents
+	DisplayName string `json:"display_name"` // name shown in the AGENTS column
+	// ViaStore is true when the agent reads the shared skills store itself
+	// rather than a link of its own (Antigravity in a project); the AGENTS
+	// column omits such agents.
+	ViaStore bool `json:"via_store"`
+}
+
+// agentDetails describes agents (keys) for the JSON output.
+func agentDetails(agents []string, global bool) []AgentDetail {
+	if len(agents) == 0 {
+		return nil
+	}
+	out := make([]AgentDetail, len(agents))
+	for i, a := range agents {
+		out[i] = AgentDetail{
+			Key:         a,
+			DisplayName: config.DisplayName(a),
+			ViaStore:    !global && config.UsesStore(config.AgentType(a)),
+		}
+	}
+	return out
+}
+
+// tableAgents is the AGENTS column for a list item: the display names of
+// the agents that are not reading the store itself.
+func tableAgents(details []AgentDetail) []string {
+	var out []string
+	for _, d := range details {
+		if !d.ViaStore {
+			out = append(out, d.DisplayName)
+		}
+	}
+	return out
 }
 
 func showAgentSkills(agentName, dir, scope string, jsonOutput bool) []SkillListItem {
@@ -250,7 +307,8 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 		}
 	}
 	itemFor := func(name, desc, url, path string) SkillListItem {
-		item := SkillListItem{Name: name, Description: desc, URL: url, Scope: scope, Agents: detectSkillAgents(name, global)}
+		agents := detectSkillAgents(name, global)
+		item := SkillListItem{Name: name, Description: desc, URL: url, Scope: scope, Agents: agents, AgentsDetail: agentDetails(agents, global)}
 		if e, ok := locked[name]; ok {
 			item.Ref, item.Commit = e.Ref, e.Commit
 			item.Version = versionLabelFor(e)
@@ -284,9 +342,8 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 		w := newListTable()
 		_, _ = fmt.Fprintln(w, "  NAME\tVERSION\tSOURCE\tAGENTS")
 		for _, it := range items {
-			agents := storeLess(it.Agents, global)
 			_, _ = fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", ui.Sanitize(it.Name), orDash(ui.Sanitize(it.Version)),
-				orDash(ellipsizeLeft(ui.Sanitize(it.Source), 56)), orDash(strings.Join(config.DisplayNames(agents), ", ")))
+				orDash(ellipsizeLeft(ui.Sanitize(it.Source), 56)), orDash(strings.Join(tableAgents(it.AgentsDetail), ", ")))
 		}
 		_ = w.Flush()
 		fmt.Println()

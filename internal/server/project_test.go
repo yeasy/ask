@@ -668,11 +668,22 @@ func TestSkillInstall_RegistryConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(home, "fake-ask")
+	// A stand-in for `ask skill install --json`: the outcome is reported in
+	// the JSON document on stdout; stderr carries the human text.
 	writeFile(t, script, `#!/bin/sh
+json=no
 for a in "$@"; do
-  if [ "$a" = "--yes" ]; then echo "installed"; exit 0; fi
+  if [ "$a" = "--json" ]; then json=yes; fi
 done
-echo 'Error: "pdf" was resolved via a remote registry (skillhub) to o/r/pdf; re-run with --yes to confirm, or install it by explicit source: ask install o/r/pdf' >&2
+if [ "$json" != yes ]; then echo "--json missing" >&2; exit 2; fi
+for a in "$@"; do
+  if [ "$a" = "--yes" ]; then
+    echo '{"schema_version":"1","ok":true,"skills":[{"name":"pdf","status":"installed","message":"Installed pdf"}],"summary":{"installed":1}}'
+    exit 0
+  fi
+done
+echo '✗ pdf: human text is not parsed' >&2
+echo '{"schema_version":"1","ok":false,"skills":[{"input":"pdf","name":"pdf","status":"failed","code":"confirmation_required","message":"\"pdf\" was resolved via a remote registry (skillhub) to o/r/pdf; re-run with --yes to confirm, or install it by explicit source: ask install o/r/pdf"}],"summary":{"failed":1}}'
 exit 1
 `)
 	if err := os.Chmod(script, 0o755); err != nil {
@@ -691,7 +702,8 @@ exit 1
 	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["code"] != "confirmation_required" || !strings.Contains(body["detail"], "o/r/pdf") || strings.Contains(body["detail"], "--yes") {
+	if body["code"] != "confirmation_required" || !strings.Contains(body["detail"], "o/r/pdf") || strings.Contains(body["detail"], "--yes") ||
+		!strings.HasPrefix(body["detail"], `"pdf" was resolved`) {
 		t.Errorf("body = %v", body)
 	}
 

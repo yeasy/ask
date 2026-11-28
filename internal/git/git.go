@@ -650,6 +650,60 @@ func ResolveRef(ctx context.Context, remoteURL, ref string, creds *Credentials) 
 	return "", fmt.Errorf("version %q not found in %s", ref, remoteURL)
 }
 
+// TagContains reports whether commit is part of tag's history on the remote:
+// the tag points at commit itself or at a descendant of it. Only the tag's
+// commit graph is fetched (no trees or blobs, into a temporary repository
+// that is removed afterwards), and the answer is read from the fetched
+// commits alone, so it never depends on objects fetched lazily later. An
+// error means ancestry could not be determined (network, auth, a missing
+// tag, an old git); callers must then not treat the tag as newer.
+func TagContains(ctx context.Context, remoteURL, tag, commit string, creds *Credentials) (bool, error) {
+	if err := ValidateRemoteURL(remoteURL); err != nil {
+		return false, err
+	}
+	if err := ValidateRef(tag); err != nil {
+		return false, fmt.Errorf("invalid tag %q: %w", tag, err)
+	}
+	if !IsFullSHA(commit) {
+		return false, fmt.Errorf("invalid commit %q: a full SHA is required", commit)
+	}
+	gv, err := InstalledVersion(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !gv.AtLeast(minFetchMajor, minFetchMinor) {
+		return false, fmt.Errorf("git %d.%d+ is required to compare versions (found %s)", minFetchMajor, minFetchMinor, gv.Raw)
+	}
+	dir, err := os.MkdirTemp("", "ask-history-*")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	if _, err := run(ctx, dir, nil, "init", "-q", "--bare"); err != nil {
+		return false, err
+	}
+	if _, err := run(ctx, dir, nil, "remote", "add", "origin", remoteURL); err != nil {
+		return false, err
+	}
+	// tree:0 transfers commits only; a server without filter support sends
+	// everything, which gives the same answer.
+	if _, err := run(ctx, dir, creds, "fetch", "--quiet", "--no-tags", "--filter=tree:0", "origin", "refs/tags/"+tag); err != nil {
+		return false, err
+	}
+	// rev-list walks commits only, all of which were fetched above.
+	out, err := run(ctx, dir, nil, "rev-list", "FETCH_HEAD")
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.EqualFold(strings.TrimSpace(line), commit) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // RefKind classifies a ref against a remote ref listing.
 type RefKind int
 
@@ -717,6 +771,18 @@ func ValidateSubdir(p string) error {
 	return nil
 }
 
+// ErrPathNotFound matches (errors.Is) the error ContainedPath returns for a
+// path that does not exist in the repository.
+var ErrPathNotFound = errors.New("path not found in repository")
+
+type pathNotFoundError struct{ rel string }
+
+func (e *pathNotFoundError) Error() string {
+	return fmt.Sprintf("path %q not found in repository", e.rel)
+}
+
+func (e *pathNotFoundError) Is(target error) bool { return target == ErrPathNotFound }
+
 // ContainedPath joins root and the slash-separated rel path, resolves
 // symlinks, and verifies that the result is still inside root. It prevents a
 // repository from using a symlinked directory to make ASK read files outside
@@ -733,7 +799,7 @@ func ContainedPath(root, rel string) (string, error) {
 	realPath, err := filepath.EvalSymlinks(joined)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("path %q not found in repository", rel)
+			return "", &pathNotFoundError{rel: rel}
 		}
 		return "", fmt.Errorf("resolve %s: %w", rel, err)
 	}

@@ -122,6 +122,7 @@ ask skill install some-name --yes                                  # 确认经 S
 - `--min-score`：可接受的最低信任评级，`A`–`F`（默认 `D`）
 - `--allow-untrusted`：即使信任评级低于 `--min-score`（包括 F）也安装，并打印醒目警告
 - `--skip-score`：已弃用，等同于 `--allow-untrusted`；信任评分始终会计算
+- `--json`：在 stdout 输出每个技能结果的 JSON 报告（见下文）；人类可读输出改到 stderr，退出码不变
 
 **执行流程：**
 1. 解析每个来源并与 `ask.lock` 比对。来源和版本都相同则不做任何操作；同名但来源或版本不同，或已安装副本被本地修改过时报错，除非指定 `--force`。
@@ -133,6 +134,45 @@ ask skill install some-name --yes                                  # 确认经 S
 失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。技能始终安装到 `.agent/skills/`（暂存在 `.agent/skills/.ask-staging/`），并链接到 `ask.yaml` 中启用的 Agent 目录，或 `--agent` 指定的 Agent。项目安装（无论是否指定 `--agent`）在缺少 `ask.yaml` 时都会创建它，并始终把技能记录到 `ask.lock`。安装需要 git 2.25 或更高版本（私有仓库需要 2.31+；低于 2.35 时会检出整个提交，而不是只检出技能目录）。
 
 **恢复（不带参数）：** 严格按照 `ask.lock` 的记录安装每个技能（没有锁文件时回退到 `ask.yaml`），使用锁定的提交并校验内容哈希。名称永远不会被重新远程解析。被本地修改过的技能会被报告并保留（退出码 1），除非指定 `--force`。另见 [`ask lock-install`](#ask-lock-install)。
+
+**JSON 报告（`--json`）：** 无论是显式指定来源还是恢复，stdout 都只包含一个 JSON 文档：
+
+```json
+{
+  "schema_version": "1",
+  "ok": false,
+  "skills": [
+    {
+      "input": "anthropics/skills/skills/pdf",
+      "name": "pdf",
+      "status": "installed",
+      "message": "Installed pdf",
+      "grade": "A",
+      "score": 92,
+      "source": {"type": "git", "url": "https://github.com/anthropics/skills.git", "path": "skills/pdf", "commit": "e4bb5d9…"}
+    },
+    {
+      "input": "./shady",
+      "name": "shady",
+      "status": "failed",
+      "code": "trust_blocked",
+      "message": "refusing to install shady: trust grade F (40/100) is always blocked; …",
+      "grade": "F",
+      "score": 40,
+      "blockers": ["CMD-REV-SHELL: Reverse shell (scripts/connect.sh:2)"],
+      "source": {"type": "local", "url": "/home/me/shady"}
+    }
+  ],
+  "summary": {"installed": 1, "updated": 0, "unchanged": 0, "failed": 1}
+}
+```
+
+- 当且仅当命令以 0 退出时 `ok` 为 `true`。`skills` 为每个请求的技能（恢复时为每个 `ask.lock` 条目）给出一项；`input` 为原样的参数（恢复时为技能名）。
+- `status` 为 `installed`、`updated`（替换了已有副本）、`unchanged`（此时 `code` 为 `already_installed`）或 `failed`。
+- `failed` 时的 `code` 为以下之一：`conflict`、`local_modifications`、`trust_blocked`、`not_a_skill`、`invalid_name`、`policy_blocked`、`confirmation_required`（经 SkillHub 解析的名称，需加 `--yes` 重试）、`canceled`、`not_found`（仓库、版本、路径或名称不存在）、`network`、`integrity_mismatch`、`unsafe_symlink`、`invalid_input` 或 `failed`（其他情况）。遇到未知的 code 请按 `failed` 处理。
+- `message` 为安装器给出的可读说明。技能经过评分时，`grade` 和 `score` 为信任等级与分数（0–100）；`blockers` 列出导致 `trust_blocked` 的发现。`source` 包含 `type`（`git` 或 `local`）、`url`，以及（如有）`path`、`ref` 和 `commit`。
+- 在尝试任何技能之前就失败时（例如未知的 `--agent`、离线模式或没有可恢复的内容），`skills` 为空，并设置 `"error": {"code": "…", "message": "…"}`。
+- 在 `schema_version` `"1"` 内只会新增字段和 code；请忽略未知字段。
 
 ---
 
@@ -194,7 +234,7 @@ Project skills:
 - `--global, -g`：仅显示全局技能
 - `--json`：以 JSON 格式输出
 
-`VERSION` 为请求的 ref（标签或分支），否则为锁定提交的前 7 位；`SOURCE` 为 `owner/repo/path`（或本地目录）；`AGENTS` 列出 Agent 的显示名称。`--json` 为每一项增加 `ref`、`commit` 和 `source`（其中的 `agents` 使用 `claude` 这样的 Agent 键名，并包含直接读取存储目录的 `antigravity`）。会跟随符号链接，因此链接到 Agent 目录的技能也会列出；损坏的链接会以警告形式报告。
+`VERSION` 为请求的 ref（标签或分支），否则为锁定提交的前 7 位；`SOURCE` 为 `owner/repo/path`（或本地目录）；`AGENTS` 列出 Agent 的显示名称。`--json` 输出一个数组，每一项包含 `name`、`version`、`ref`、`commit`、`source`、`description`、`url`、`scope`、`agents` 和 `agents_detail`（使用 `--agent` 时改为 `agent` 和 `path`）。`agents` 列出能读取该技能的所有 Agent 的键名（如 `claude`），其中包括直接读取项目存储目录（`.agent/skills`）的 `antigravity`；`agents_detail` 为每个键名给出一个 `{"key", "display_name", "via_store"}` 对象，`AGENTS` 列即 `via_store` 为 `false` 的各项的 `display_name`。今后可能新增字段，请忽略未知字段。会跟随符号链接，因此链接到 Agent 目录的技能也会列出；损坏的链接会以警告形式报告。
 
 ---
 
@@ -226,13 +266,13 @@ ask skill info <skill> --json
 ```bash
 ask skill update                  # 更新全部技能
 ask skill update <skill>...       # 更新指定技能
-ask skill update --latest         # 把固定到标签的技能升级到最新的 semver 标签
+ask skill update --latest         # 把固定版本的技能升级到更新的 semver 标签
 ask skill update --dry-run        # 只显示将会发生的变化
 ask skill update --force pdf      # 即使 pdf 的文件被本地修改过也照样更新
 ```
 
 **参数：**
-- `--latest`：把固定到标签或提交的技能移到最新的 semver 标签
+- `--latest`：把固定到标签或提交的技能移到最新的 semver 标签，但仅当它确实更新时：比固定标签版本更高，或者（对固定到提交的技能）该标签的提交是固定提交的后代
 - `--dry-run`：只显示将要更新的内容，不做任何修改
 - `--force`：丢弃本地修改，并替换 Agent 目录中有冲突的文件
 - `--global, -g`：更新全局技能
@@ -240,6 +280,7 @@ ask skill update --force pdf      # 即使 pdf 的文件被本地修改过也照
 
 **功能说明：**
 - 跟踪分支（或默认分支）的技能会移到该分支的最新提交；固定到标签或提交的技能保持不变，除非指定 `--latest`
+- 对固定到提交的技能，`--latest` 会把该最新标签的提交历史（不含文件内容）抓取到临时仓库，确认它包含固定的提交；更旧的标签、位于另一条历史线上的标签，或无法确认祖先关系（例如离线）的标签都不会被使用，技能保持在原提交
 - 使用 `git ls-remote` 并行查询远程（无需克隆），绝不会在已安装的技能目录中运行 git
 - 更新走完整的安装流程：精确抓取、信任评分检查、原子替换，并更新 `ask.lock` 条目
 - 已安装文件被本地修改过的技能不会被替换，除非指定 `--force`；其他技能照常更新，命令以 1 退出
@@ -265,8 +306,8 @@ ask skill outdated --json
 | :--- | :--- |
 | `CURRENT` | 已安装的 ref 和提交 |
 | `WANTED` | 所记录的 ref 当前指向的提交（分支头或标签） |
-| `LATEST` | 该技能所跟踪线路上的最新版本：标签安装为最新的 semver 标签（绝不低于已安装的标签）；分支或默认分支安装为分支头（若最新标签正好指向分支头，则一并显示该标签） |
-| `STATUS` | `up to date`、`update available`、`newer release (--latest)`、`tag moved!`、`local`、`missing` 或错误信息；已安装文件与锁定哈希不一致时追加 `, modified locally` |
+| `LATEST` | 该技能所跟踪线路上的最新版本：标签安装为最新的 semver 标签（绝不低于已安装的标签）；固定到提交时，仅当最新 semver 标签的提交是固定提交的后代才显示该标签，否则显示固定的提交；分支或默认分支安装为分支头（若最新标签正好指向分支头，则一并显示该标签） |
+| `STATUS` | `up to date`、`update available`、`newer release (--latest)`、`tag moved!`、`pinned to commit; no newer tag`、`pinned to commit; could not verify <tag> is newer`、`local`、`missing` 或错误信息；已安装文件与锁定哈希不一致时追加 `, modified locally` |
 
 ---
 

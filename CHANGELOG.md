@@ -7,11 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.3] - 2026-11-28
+
 ### Added
 - One-line installers: `install.sh` (macOS/Linux) and `install.ps1` (Windows) download the latest release, verify it against `checksums.txt`, and install without `sudo` or administrator rights. Downloads made this way are not quarantined, so the unsigned binaries run without a Gatekeeper or SmartScreen prompt.
+- `ask install --json` (and `ask skill install --json`): a JSON report on stdout with each skill's `status` (`installed`, `updated`, `unchanged`, `failed`), a stable `code` (`already_installed`, `conflict`, `local_modifications`, `trust_blocked`, `not_found`, `network`, …), `message`, trust `grade`/`score`/`blockers` and `source`; human output goes to stderr and exit codes are unchanged. Schema in docs/commands.md.
+- `ask list --json`: `agents_detail` (`key`, `display_name`, `via_store`) next to `agents`, so the `AGENTS` column can be reproduced; `agents` keeps agent keys and documents that it includes agents reading the store directly (Antigravity).
 
 ### Fixed
 - Homebrew: the `ask` and `ask-desktop` casks clear macOS quarantine after installing, so `ask` is no longer blocked with "Apple could not verify …". The stale `ask` formula (stuck at 1.9.9) was removed from the tap and migrates to the cask on `brew update`.
+- `ask outdated --latest` / `ask update --latest` no longer offer or move a commit-pinned skill to a tag older than (or diverged from) the pinned commit: a tag qualifies only if its commit descends from the pin, checked by fetching just the tag's commit history; when that cannot be verified the skill stays put and `outdated` says so (`pinned to commit; no newer tag` / `could not verify <tag> is newer`).
+- Web UI: the dashboard's "Synced repos" counts configured repositories with a recorded sync, matching the Repositories page's "Last synced" column (registries and searches are queried live and are not counted), instead of folders in `~/.ask/repos`. Index entries of repositories whose names contain `/` are now found too.
+- Web UI: Scan → Import and the SkillHub confirmation of installs read the outcome from `ask skill install --json` codes instead of matching English CLI messages; the HTTP responses are unchanged.
+- `install.ps1` enables TLS 1.2 so it also works from Windows PowerShell 5.1.
+
+### Changed
+- Every release is installed with `install.sh` and `install.ps1` on Linux (x64, arm64), macOS and Windows (PowerShell 7 and 5.1) right after publishing, to catch broken installers or archives.
 
 ## [1.12.2] - 2026-11-28
 
@@ -829,7 +840,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.2...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.3...HEAD
+[1.12.3]: https://github.com/yeasy/ask/compare/v1.12.2...v1.12.3
 [1.12.2]: https://github.com/yeasy/ask/compare/v1.12.1...v1.12.2
 [1.12.1]: https://github.com/yeasy/ask/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/yeasy/ask/compare/v1.11.0...v1.12.0

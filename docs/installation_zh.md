@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/yeasy/ask/main/install.ps1 | iex
 
 | | 默认位置 | 选项 |
 |---|---|---|
-| `install.sh` | `/usr/local/bin`（可写时），否则 `~/.local/bin` | `ASK_VERSION=1.12.2`、`ASK_INSTALL_DIR=<目录>` |
+| `install.sh` | `/usr/local/bin`（可写时），否则 `~/.local/bin` | `ASK_VERSION=1.12.3`、`ASK_INSTALL_DIR=<目录>` |
 | `install.ps1` | `%LOCALAPPDATA%\Programs\ask`（自动加入用户 `PATH`） | `$env:ASK_VERSION`、`$env:ASK_INSTALL_DIR` |
 
 再次运行同一条命令即可升级。
@@ -60,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 发布包命名为 `ask_<version>_<os>_<arch>.tar.gz`，并列在 `checksums.txt` 中。安装前请先校验下载内容：
 
 ```bash
-VERSION=1.12.2
+VERSION=1.12.3
 ARCH=amd64   # 或 arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt

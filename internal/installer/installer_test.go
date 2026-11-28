@@ -10,6 +10,7 @@ import (
 
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/filesystem"
+	"github.com/yeasy/ask/internal/git"
 	"github.com/yeasy/ask/internal/git/gittest"
 	"github.com/yeasy/ask/internal/repository"
 )
@@ -442,4 +443,71 @@ func TestSemver(t *testing.T) {
 	if got := LatestSemverTag(tags); got != "v1.10.0" {
 		t.Errorf("LatestSemverTag = %s", got)
 	}
+}
+
+// TestCheckUpdates_CommitPinOnlyMovesToNewerTag: --latest moves a commit pin
+// only to a tag whose commit descends from the pinned commit — never to an
+// older tag, one on another line of history, or one that cannot be verified.
+func TestCheckUpdates_CommitPinOnlyMovesToNewerTag(t *testing.T) {
+	opts := project(t)
+	remote, c1 := skillRepo(t) // c1 is tagged v1.0.0
+	remote.Write("skills/pdf/new.md", "x")
+	c2 := remote.Commit("c2")
+	for _, name := range []string{"pdf", "docx"} {
+		if _, err := installOne(t, opts, request(t, remote.URL(), "skills/"+name, c2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	orig := tagContains
+	tagContains = func(ctx context.Context, url, tag, commit string, creds *git.Credentials) (bool, error) {
+		calls++
+		return orig(ctx, url, tag, commit, creds)
+	}
+	t.Cleanup(func() { tagContains = orig })
+
+	check := func(label string, want TagRelation, wantMove bool) {
+		t.Helper()
+		lf, _ := config.LoadLockFile()
+		for _, info := range CheckUpdates(context.Background(), lf.Skills, &repository.Resolver{}) {
+			if info.Err != nil {
+				t.Fatalf("%s %s: %v", label, info.Entry.Name, info.Err)
+			}
+			if info.Kind != git.RefCommit || info.LatestRelation != want {
+				t.Errorf("%s %s: kind %v relation %v (%v), want %v", label, info.Entry.Name, info.Kind, info.LatestRelation, info.RelationErr, want)
+			}
+			if _, _, ok := info.Target(false); ok {
+				t.Errorf("%s %s: a commit pin must not move without --latest", label, info.Entry.Name)
+			}
+			if ref, _, ok := info.Target(true); ok != wantMove {
+				t.Errorf("%s %s: Target(--latest) = %q, %v; want move %v", label, info.Entry.Name, ref, ok, wantMove)
+			}
+		}
+	}
+
+	// v1.0.0 (c1) is older than the pinned c2.
+	check("older tag", TagRelationNotNewer, false)
+	if calls != 1 {
+		t.Errorf("two skills pinned to one commit should share one history check, got %d", calls)
+	}
+
+	// A higher tag on a branch forked before the pin is not newer either.
+	remote.Git("checkout", "-q", "-b", "maint", c1)
+	remote.Write("hotfix.txt", "fix\n")
+	remote.Commit("hotfix")
+	remote.Tag("v1.5.0")
+	remote.Git("checkout", "-q", "main")
+	check("diverged tag", TagRelationNotNewer, false)
+
+	// A tag on a descendant of the pin is newer.
+	remote.Write("skills/pdf/more.md", "y")
+	remote.Commit("c3")
+	remote.Tag("v2.0.0")
+	check("newer tag", TagRelationNewer, true)
+
+	// When ancestry cannot be determined the tag is not claimed newer.
+	tagContains = func(context.Context, string, string, string, *git.Credentials) (bool, error) {
+		return false, errors.New("network down")
+	}
+	check("unknown", TagRelationUnknown, false)
 }

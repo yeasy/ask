@@ -73,7 +73,7 @@ Codex, etc.) with a familiar CLI experience, just like Homebrew or npm.`,
 }
 
 // Version is the current version of the application
-const Version = "1.12.2"
+const Version = "1.12.3"
 
 // Top-level aliases (Docker-style)
 var installRootCmd = &cobra.Command{
@@ -97,7 +97,7 @@ var searchRootCmd = &cobra.Command{
 var listRootCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List installed skills (alias for 'skill list')",
-	Long:  "List all skills currently installed.\nThis is a shortcut for 'ask skill list'.",
+	Long:  "List all skills currently installed.\nThis is a shortcut for 'ask skill list'.\n\n" + listJSONHelp,
 	Run:   runList,
 }
 

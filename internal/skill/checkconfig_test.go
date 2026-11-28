@@ -3,6 +3,7 @@ package skill
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -81,9 +82,7 @@ func TestLoadCheckConfig_Symlink(t *testing.T) {
 
 	// Create a symlink at .askcheck.yaml pointing to the real file
 	symlinkPath := filepath.Join(dir, ".askcheck.yaml")
-	if err := os.Symlink(realFile, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
-	}
+	symlinkOrSkip(t, realFile, symlinkPath)
 
 	_, err := LoadCheckConfig(dir)
 	if err == nil {
@@ -105,9 +104,7 @@ func TestLoadCheckConfig_SymlinkToDir(t *testing.T) {
 
 	// Create a symlink at .askcheck.yaml pointing to a directory
 	symlinkPath := filepath.Join(dir, ".askcheck.yaml")
-	if err := os.Symlink(subDir, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
-	}
+	symlinkOrSkip(t, subDir, symlinkPath)
 
 	_, err := LoadCheckConfig(dir)
 	if err == nil {
@@ -405,5 +402,17 @@ func TestCheckSafety_WithCustomRule(t *testing.T) {
 	}
 	if !found {
 		t.Error("expected custom FIXME rule to trigger, but it didn't")
+	}
+}
+
+// symlinkOrSkip creates a symlink, skipping the test on Windows when the
+// account lacks the privilege to create one (no Developer Mode).
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot create symlinks on this Windows account: %v", err)
+		}
+		t.Fatalf("Failed to create symlink: %v", err)
 	}
 }

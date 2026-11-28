@@ -1,29 +1,23 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
-	"github.com/yeasy/ask/internal/git"
+	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/github"
 	"github.com/yeasy/ask/internal/skill"
 	"github.com/yeasy/ask/internal/ui"
 )
 
-const (
-	scoreContextTimeout = 5 * time.Minute
-)
-
 var scoreCmd = &cobra.Command{
-	Use:   "score <path-or-url>",
+	Use:   "score <path | https://github.com/owner/repo[/tree/ref/path]>",
 	Short: "Compute a trust score for a skill",
 	Long: `Compute a comprehensive trust score for a skill, evaluating:
   - Security: static analysis for secrets, malware, and dangerous commands
@@ -33,67 +27,111 @@ var scoreCmd = &cobra.Command{
 
 The score ranges from 0-100 with grades A/B/C/D/F (A >= 90, B >= 80,
 C >= 70, D >= 60). Any CRITICAL security finding forces grade F. When
-publisher information is unavailable (local skills) that category is not
-evaluated and does not lower the score.
+publisher information is unavailable (local skills) that category is shown
+as "n/a (unknown, not counted)" and does not lower the score.
 
-Use --batch to scan all skills in a directory or repository source.`,
+Remote sources are fetched only when asked for explicitly: an https:// URL,
+or --remote with owner/repo[/path][@ref]. A local path that does not exist
+is an error.
+
+Use --batch to score every skill directly below a directory.
+
+EXIT CODES
+  0  every scored skill meets --min-grade (default D)
+  1  a skill scored below --min-grade (grade F always fails by default)
+  2  usage error, target not found or scoring failed`,
 	Example: `  # Score a local skill directory
-  ask score ./my-skill
+  ask skill score ./my-skill
 
   # Score with JSON output
-  ask score ./my-skill --json
+  ask skill score ./my-skill --json
 
-  # Score a remote skill (cloned to temp dir)
-  ask score anthropics/browser-use
+  # Score a remote skill (only that directory is fetched)
+  ask skill score https://github.com/anthropics/skills/tree/main/skills/pdf
+  ask skill score --remote anthropics/skills/skills/pdf
+
+  # Require grade B or better (exit 1 otherwise)
+  ask skill score ./my-skill --min-grade B
 
   # Batch score all skills in a directory
-  ask score --batch ./skills-dir
+  ask skill score --batch ./skills-dir
 
   # Batch score a remote repo with multiple skills
-  ask score --batch anthropics/skills/skills
+  ask skill score --batch --remote anthropics/skills/skills --json`,
+	Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return checkUsageError(cmd, fmt.Errorf("accepts 1 argument, received %d", len(args)))
+		}
+		return nil
+	},
+	Run: runScore,
+}
 
-  # Batch score with JSON output
-  ask score --batch ./skills-dir --json`,
-	Args: cobra.ExactArgs(1),
-	Run:  runScore,
+// resolveScoreTarget returns the directory to score: a local path, or a
+// remote source fetched to a temporary directory (cleanup removes it).
+func resolveScoreTarget(target string, remote bool) (dir string, publisher *skill.PublisherInfo, cleanup func(), code int) {
+	cleanup = func() {}
+	if !remote && !isExplicitRemote(target) {
+		info, err := os.Stat(target)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %s: %v%s\n", ui.Sanitize(target), statErrText(err), remoteHint(target))
+			return "", nil, cleanup, exitCheckError
+		}
+		if !info.IsDir() {
+			fmt.Fprintf(os.Stderr, "Error: %s is not a directory\n", ui.Sanitize(target))
+			return "", nil, cleanup, exitCheckError
+		}
+		return target, nil, cleanup, 0
+	}
+	if config.IsOffline() {
+		fmt.Fprintf(os.Stderr, "Error: %s is a remote source and offline mode prevents fetching it\n", ui.Sanitize(target))
+		return "", nil, cleanup, exitCheckError
+	}
+	fmt.Fprintf(os.Stderr, "Fetching %s...\n", ui.Sanitize(target))
+	root, dir, src, err := fetchRemoteTarget(target)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: cannot fetch %s: %v\n", ui.Sanitize(target), err)
+		return "", nil, cleanup, exitCheckError
+	}
+	if src.Host == "" || src.Host == "github.com" {
+		publisher = fetchPublisherInfo(src.Owner + "/" + src.Repo)
+	}
+	return dir, publisher, func() { _ = os.RemoveAll(root) }, 0
+}
+
+func scoreMinGrade(cmd *cobra.Command) (skill.ScoreGrade, bool) {
+	g, _ := cmd.Flags().GetString("min-grade")
+	switch grade := skill.ScoreGrade(strings.ToUpper(strings.TrimSpace(g))); grade {
+	case skill.GradeA, skill.GradeB, skill.GradeC, skill.GradeD, skill.GradeF:
+		return grade, true
+	}
+	return "", false
 }
 
 func runScore(cmd *cobra.Command, args []string) {
+	minGrade, ok := scoreMinGrade(cmd)
+	if !ok {
+		_ = checkUsageError(cmd, fmt.Errorf("--min-grade must be one of A, B, C, D, F"))
+		return
+	}
 	batch, _ := cmd.Flags().GetBool("batch")
 	if batch {
-		runBatchScore(cmd, args)
+		runBatchScore(cmd, args, minGrade)
 		return
 	}
 
-	target := args[0]
 	jsonOutput, _ := cmd.Flags().GetBool("json")
-
-	// Resolve target path
-	skillPath := target
-	var publisher *skill.PublisherInfo
-
-	// Check if target is a local directory
-	info, err := os.Stat(target)
-	if err != nil || !info.IsDir() {
-		// Try as a GitHub reference — clone to temp
-		fmt.Fprintf(os.Stderr, "Resolving %s...\n", target)
-		cloneRoot, clonedPath, cloneErr := cloneForScore(target)
-		if cloneErr != nil {
-			fmt.Fprintf(os.Stderr, "Error: cannot resolve '%s' as local path or GitHub repo: %v\n", target, cloneErr)
-			os.Exit(1)
-		}
-		defer func() { _ = os.RemoveAll(cloneRoot) }()
-		skillPath = clonedPath
-
-		// Fetch publisher info from GitHub
-		publisher = fetchPublisherInfo(target)
+	remote, _ := cmd.Flags().GetBool("remote")
+	skillPath, publisher, cleanup, code := resolveScoreTarget(args[0], remote)
+	if code != 0 {
+		os.Exit(code)
 	}
 
-	// Run scoring
 	result, err := skill.ScoreSkill(skillPath, publisher)
+	cleanup()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error computing score: %v\n", err)
-		os.Exit(1)
+		os.Exit(exitCheckError)
 	}
 
 	if jsonOutput {
@@ -102,11 +140,13 @@ func runScore(cmd *cobra.Command, args []string) {
 		if encErr := encoder.Encode(result); encErr != nil {
 			fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", encErr)
 		}
-		return
+	} else {
+		printScoreResult(result)
 	}
-
-	// Pretty print
-	printScoreResult(result)
+	if skill.GradeBelowThreshold(result.Grade, minGrade) {
+		fmt.Fprintf(os.Stderr, "Grade %s is below the minimum grade %s.\n", result.Grade, minGrade)
+		os.Exit(exitCheckFindings)
+	}
 }
 
 // BatchScoreResult holds results for batch scoring
@@ -123,37 +163,22 @@ type BatchStats struct {
 	Grades  map[string]int `json:"grades"`
 }
 
-func runBatchScore(cmd *cobra.Command, args []string) {
+func runBatchScore(cmd *cobra.Command, args []string, minGrade skill.ScoreGrade) {
 	target := args[0]
 	jsonOutput, _ := cmd.Flags().GetBool("json")
-
-	// Resolve target to a local directory
-	baseDir := target
-	var cloneRoot string
-	var publisher *skill.PublisherInfo
-
-	info, err := os.Stat(target)
-	if err != nil || !info.IsDir() {
-		// Clone remote repo
-		fmt.Fprintf(os.Stderr, "Cloning %s for batch scoring...\n", target)
-		root, clonedPath, cloneErr := cloneForScore(target)
-		if cloneErr != nil {
-			fmt.Fprintf(os.Stderr, "Error: cannot resolve '%s': %v\n", target, cloneErr)
-			os.Exit(1)
-		}
-		cloneRoot = root
-		baseDir = clonedPath
-		publisher = fetchPublisherInfo(target)
+	remote, _ := cmd.Flags().GetBool("remote")
+	baseDir, publisher, cleanup, code := resolveScoreTarget(target, remote)
+	if code != 0 {
+		os.Exit(code)
 	}
-	if cloneRoot != "" {
-		defer func() { _ = os.RemoveAll(cloneRoot) }()
-	}
+	defer cleanup()
 
 	// Find all skill subdirectories (those containing SKILL.md)
 	skillDirs := discoverSkillDirs(baseDir)
 	if len(skillDirs) == 0 {
-		fmt.Fprintf(os.Stderr, "No skills found in %s\n", target)
-		return
+		fmt.Fprintf(os.Stderr, "Error: no skills found in %s\n", ui.Sanitize(target))
+		cleanup()
+		os.Exit(exitCheckError)
 	}
 
 	fmt.Fprintf(os.Stderr, "Found %d skills. Scoring...\n\n", len(skillDirs))
@@ -168,11 +193,16 @@ func runBatchScore(cmd *cobra.Command, args []string) {
 
 	// Score each skill
 	var totalScore float64
+	failed, below := 0, 0
 	for _, dir := range skillDirs {
 		result, scoreErr := skill.ScoreSkill(dir, publisher)
 		if scoreErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to score %s: %v\n", filepath.Base(dir), scoreErr)
+			fmt.Fprintf(os.Stderr, "Error: failed to score %s: %v\n", filepath.Base(dir), scoreErr)
+			failed++
 			continue
+		}
+		if skill.GradeBelowThreshold(result.Grade, minGrade) {
+			below++
 		}
 		batchResult.Scores = append(batchResult.Scores, *result)
 		totalScore += result.TotalScore
@@ -189,11 +219,19 @@ func runBatchScore(cmd *cobra.Command, args []string) {
 		if encErr := encoder.Encode(batchResult); encErr != nil {
 			fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", encErr)
 		}
-		return
+	} else {
+		// Pretty print batch results as table
+		printBatchResult(&batchResult)
 	}
-
-	// Pretty print batch results as table
-	printBatchResult(&batchResult)
+	switch {
+	case failed > 0:
+		cleanup()
+		os.Exit(exitCheckError)
+	case below > 0:
+		fmt.Fprintf(os.Stderr, "%d skill(s) scored below the minimum grade %s.\n", below, minGrade)
+		cleanup()
+		os.Exit(exitCheckFindings)
+	}
 }
 
 func discoverSkillDirs(baseDir string) []string {
@@ -303,7 +341,7 @@ func printScoreResult(result *skill.ScoreResult) {
 	// Category breakdown
 	for _, cat := range result.Categories {
 		if cat.Skipped {
-			fmt.Printf("  - %-14s    n/a          (not evaluated)\n", cat.Name)
+			fmt.Printf("  - %-14s  %s\n", cat.Name, cat.DisplayScore())
 			if cat.Details != "" {
 				fmt.Printf("    %s\n", cat.Details)
 			}
@@ -354,50 +392,6 @@ func formatGrade(result *skill.ScoreResult) string {
 	}
 }
 
-func cloneForScore(target string) (cloneRoot, scorePath string, err error) {
-	tmpDir, err := os.MkdirTemp("", "ask-score-*")
-	if err != nil {
-		return "", "", err
-	}
-
-	url := target
-	subDir := ""
-	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
-		parts := strings.SplitN(target, "/", 3)
-		if len(parts) >= 2 {
-			url = "https://github.com/" + parts[0] + "/" + parts[1]
-			if len(parts) > 2 {
-				subDir = parts[2]
-			}
-		} else {
-			url = "https://github.com/" + target
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), scoreContextTimeout)
-	defer cancel()
-
-	cloneErr := git.Clone(ctx, url, tmpDir)
-	if cloneErr != nil {
-		_ = os.RemoveAll(tmpDir)
-		return "", "", cloneErr
-	}
-
-	if subDir != "" {
-		targetPath := filepath.Join(tmpDir, filepath.Clean(subDir))
-		if !strings.HasPrefix(targetPath, tmpDir+string(filepath.Separator)) {
-			_ = os.RemoveAll(tmpDir)
-			return "", "", fmt.Errorf("invalid path: traversal not allowed in %s", subDir)
-		}
-		if _, err := os.Stat(targetPath); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			return "", "", fmt.Errorf("subdirectory %s not found in repository", subDir)
-		}
-		return tmpDir, targetPath, nil
-	}
-	return tmpDir, tmpDir, nil
-}
-
 func fetchPublisherInfo(target string) *skill.PublisherInfo {
 	// Extract owner from target like "owner/repo" or "owner/repo/path"
 	parts := strings.Split(strings.TrimPrefix(target, "https://github.com/"), "/")
@@ -429,4 +423,7 @@ func init() {
 	skillCmd.AddCommand(scoreCmd)
 	scoreCmd.Flags().Bool("json", false, "Output score as JSON")
 	scoreCmd.Flags().Bool("batch", false, "Batch score all skills in a directory")
+	scoreCmd.Flags().Bool("remote", false, "Treat the target as a remote source (owner/repo[/path][@ref]) and fetch it")
+	scoreCmd.Flags().String("min-grade", string(skill.GradeD), "Exit 1 if a skill scores below this grade (A, B, C, D or F)")
+	scoreCmd.SetFlagErrorFunc(checkUsageError)
 }

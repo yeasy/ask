@@ -17,7 +17,7 @@ import (
 //     cannot forge additional output lines; tabs become a space;
 //   - invisible Unicode format characters (bidi overrides, zero-width
 //     characters, tag characters, BOM) and line/paragraph separators are
-//     shown as ‮ etc. so they cannot reorder or conceal text;
+//     shown escaped (e.g. \u202e) so they cannot reorder or conceal text;
 //   - invalid UTF-8 bytes are shown as \xNN.
 func Sanitize(s string) string {
 	if isPlain(s) {

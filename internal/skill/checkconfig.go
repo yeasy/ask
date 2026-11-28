@@ -15,14 +15,24 @@ import (
 
 // CheckConfig represents a .askcheck.yaml configuration file.
 //
-// Trust model:
-//   - A config found INSIDE the scanned skill ("bundled") is written by the
-//     skill author and therefore untrusted. It may add custom rules and
-//     silence INFO-level rules only; ignore_paths, suppressions and
-//     allow_inline_critical are not honored (reported as CONFIG-BUNDLED-RESTRICTED).
-//   - A config OUTSIDE the skill (--config, project-root .askcheck.yaml, or
-//     ~/.ask/askcheck.yaml) is trusted and may suppress any finding. Suppressed
-//     findings are never dropped: they are listed in CheckResult.Suppressed.
+// Trust model (three levels):
+//   - Fully trusted: a config passed explicitly with --config, or the
+//     user-global ~/.ask/askcheck.yaml (ScanOptions.UserConfig). It may
+//     suppress any finding and enable allow_inline_ignore/allow_inline_critical.
+//   - Project: an implicit .askcheck.yaml found in the project root or the
+//     working directory (ScanOptions.ProjectConfig). Whoever controls the
+//     repository controls it, so it may suppress INFO and WARNING findings but
+//     never CRITICAL ones, and trusted-only settings are ignored (reported as
+//     CONFIG-PROJECT-RESTRICTED). `ask check --strict` and remote targets
+//     ignore implicit configs entirely.
+//   - Bundled: a config INSIDE the scanned skill is written by the skill
+//     author. It may add custom rules (with stricter complexity limits) and
+//     silence INFO-level rules only (reported as CONFIG-BUNDLED-RESTRICTED).
+//
+// Custom rule IDs always start with "CUSTOM-" (added when missing) and may
+// never reuse a built-in rule ID, so configuration can neither shadow nor
+// lower the severity of a built-in rule. Suppressed findings are never
+// dropped: they are listed in CheckResult.Suppressed.
 type CheckConfig struct {
 	// Ignore lists rule IDs to suppress (e.g., ["SECRET-GENERIC-TOKEN", "NET-*"]).
 	Ignore []string `yaml:"ignore"`
@@ -32,8 +42,11 @@ type CheckConfig struct {
 	// Suppressions are fine-grained, documented suppressions. Trusted configs only.
 	Suppressions []SuppressionRule `yaml:"suppressions"`
 	// AllowInlineCritical lets `ask:ignore` comments suppress CRITICAL findings.
-	// Trusted configs only.
+	// Fully trusted configs only.
 	AllowInlineCritical bool `yaml:"allow_inline_critical"`
+	// AllowInlineIgnore honors `ask:ignore` comments in CI mode (--ci) too.
+	// Fully trusted configs only; remote targets and --strict never honor them.
+	AllowInlineIgnore bool `yaml:"allow_inline_ignore"`
 	// Rules defines additional custom rules
 	Rules []CustomRuleDef `yaml:"rules"`
 
@@ -65,10 +78,10 @@ type CustomRuleDef struct {
 // maxCheckConfigSize limits the .askcheck.yaml file size
 const maxCheckConfigSize = 256 * 1024 // 256KB
 
-// Limits on custom rules (RE2 is linear-time, but keep configs sane).
+// Limits on the number of custom rules (see also patternLimits).
 const (
-	maxCustomRules       = 200
-	maxCustomPatternSize = 4096
+	maxCustomRules        = 200
+	maxBundledCustomRules = 20
 )
 
 // Path returns the file the config was loaded from (empty for bundled configs).
@@ -157,9 +170,12 @@ func LoadCheckConfigFile(path string) (*CheckConfig, error) {
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if len(cfg.Rules) > maxCustomRules {
+		return nil, fmt.Errorf("%s: %d custom rules (max %d)", path, len(cfg.Rules), maxCustomRules)
+	}
 	for _, cr := range cfg.Rules {
-		if _, err := regexp.Compile(cr.Pattern); err != nil {
-			return nil, fmt.Errorf("%s: custom rule %q: invalid pattern: %w", path, cr.ID, err)
+		if _, err := customRule(cr, trustedPatternLimits); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
 	abs, err := filepath.Abs(path)
@@ -174,47 +190,104 @@ func LoadCheckConfigFile(path string) (*CheckConfig, error) {
 	return &cfg, nil
 }
 
-// BuildRules returns the effective rule set: the built-in rules plus custom
-// rules. Ignored rules still run; their findings are suppressed (and counted)
-// by the scanner rather than silently dropped.
+// BuildRules returns the effective rule set: the built-in rules plus the
+// valid custom rules. Ignored rules still run; their findings are suppressed
+// (and counted) by the scanner rather than silently dropped.
 func (cc *CheckConfig) BuildRules() []Rule {
 	rules := make([]Rule, 0, len(defaultRules))
 	rules = append(rules, defaultRules...)
+	custom, _ := cc.customRules()
+	return append(rules, custom...)
+}
+
+// customRules compiles the config's custom rules and returns the reasons for
+// rules that were rejected. Bundled configs get stricter limits.
+func (cc *CheckConfig) customRules() ([]Rule, []string) {
 	if cc == nil {
-		return rules
+		return nil, nil
 	}
+	lim, limit := trustedPatternLimits, maxCustomRules
+	if cc.SkillBundled {
+		lim, limit = bundledPatternLimits, maxBundledCustomRules
+	}
+	var rules []Rule
+	var rejected []string
+	seen := map[string]bool{}
 	for i, cr := range cc.Rules {
-		if i >= maxCustomRules {
-			fmt.Fprintf(os.Stderr, "Warning: only the first %d custom rules are used\n", maxCustomRules)
+		if i >= limit {
+			rejected = append(rejected, fmt.Sprintf("%d rule(s) beyond the limit of %d", len(cc.Rules)-limit, limit))
 			break
 		}
-		if cr.ID == "" || len(cr.Pattern) > maxCustomPatternSize {
-			fmt.Fprintf(os.Stderr, "Warning: skipping custom rule %q: missing id or pattern too long\n", cr.ID)
-			continue
+		r, err := customRule(cr, lim)
+		if err == nil && seen[r.ID] {
+			err = fmt.Errorf("custom rule %q: duplicate id", r.ID)
 		}
-		compiled, err := regexp.Compile(cr.Pattern)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: skipping custom rule %q: invalid pattern: %v\n", cr.ID, err)
+			rejected = append(rejected, err.Error())
 			continue
 		}
-		sev := SeverityWarning
-		if parsed, perr := ParseSeverity(cr.Severity); perr == nil {
-			sev = parsed
-		}
-		desc := cr.Description
-		if desc == "" {
-			desc = "Custom rule " + cr.ID
-		}
-		rules = append(rules, Rule{
-			ID:          strings.ToUpper(cr.ID),
-			Description: desc,
-			Severity:    sev,
-			Category:    CategoryCustom,
-			Remediation: cr.Remediation,
-			Regex:       compiled,
-		})
+		seen[r.ID] = true
+		rules = append(rules, r)
 	}
-	return rules
+	return rules, rejected
+}
+
+var customIDRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_.\-]{0,63}$`)
+
+// CustomRuleID returns the effective ID of a custom rule: upper-cased and
+// prefixed with "CUSTOM-" unless it already is.
+func CustomRuleID(id string) string {
+	id = strings.ToUpper(strings.TrimSpace(id))
+	if !strings.HasPrefix(id, "CUSTOM-") {
+		id = "CUSTOM-" + id
+	}
+	return id
+}
+
+// customRule validates and compiles one custom rule.
+func customRule(cr CustomRuleDef, lim patternLimits) (Rule, error) {
+	raw := strings.ToUpper(strings.TrimSpace(cr.ID))
+	if raw == "" || !customIDRe.MatchString(raw) {
+		return Rule{}, fmt.Errorf("custom rule %q: id must be letters, digits, '-', '_' or '.'", cr.ID)
+	}
+	id := CustomRuleID(raw)
+	if _, builtin := LookupRule(raw); builtin {
+		return Rule{}, fmt.Errorf("custom rule %q: id collides with a built-in rule", cr.ID)
+	}
+	if _, builtin := LookupRule(id); builtin {
+		return Rule{}, fmt.Errorf("custom rule %q: id collides with a built-in rule", cr.ID)
+	}
+	if err := validatePattern(cr.Pattern, lim); err != nil {
+		return Rule{}, fmt.Errorf("custom rule %q: %w", cr.ID, err)
+	}
+	compiled, err := regexp.Compile(cr.Pattern)
+	if err != nil {
+		return Rule{}, fmt.Errorf("custom rule %q: invalid pattern: %w", cr.ID, err)
+	}
+	sev := SeverityWarning
+	if strings.TrimSpace(cr.Severity) != "" {
+		parsed, perr := ParseSeverity(cr.Severity)
+		if perr != nil {
+			return Rule{}, fmt.Errorf("custom rule %q: %w", cr.ID, perr)
+		}
+		sev = parsed
+	}
+	desc := cr.Description
+	if desc == "" {
+		desc = "Custom rule " + id
+	}
+	r := Rule{
+		ID:          id,
+		Description: desc,
+		Severity:    sev,
+		Category:    CategoryCustom,
+		Remediation: cr.Remediation,
+		Regex:       compiled,
+	}
+	if err := r.prepare(); err != nil {
+		return Rule{}, fmt.Errorf("custom rule %q: %w", cr.ID, err)
+	}
+	return r, nil
 }
 
 // ignoresRule reports whether the Ignore list matches id (supports a trailing "*").
@@ -243,23 +316,24 @@ func ruleMatches(pattern, id string) bool {
 	if strings.HasSuffix(p, "*") {
 		return strings.HasPrefix(id, strings.TrimSuffix(p, "*"))
 	}
-	return p == id
+	// Custom rules are referenced with or without their CUSTOM- prefix.
+	return p == id || (strings.HasPrefix(id, "CUSTOM-") && "CUSTOM-"+p == id)
 }
 
 // suppression returns a Suppression if this trusted config suppresses f.
 // relPaths are the candidate paths of the file (relative to the skill root
 // and relative to the config's directory).
-func (cc *CheckConfig) suppression(f Finding, relPaths []string) *Suppression {
+func (cc *CheckConfig) suppression(f Finding, relPaths []string, kind string) *Suppression {
 	if cc == nil {
 		return nil
 	}
 	src := filepath.Base(cc.path) // never leak absolute local paths into shared reports
 	if cc.ignoresRule(f.RuleID) {
-		return &Suppression{Kind: SuppressedByConfig, Source: src, Reason: "rule ignored by configuration"}
+		return &Suppression{Kind: kind, Source: src, Reason: "rule ignored by configuration"}
 	}
 	for _, rel := range relPaths {
 		if rel != "" && cc.IsPathIgnored(rel) {
-			return &Suppression{Kind: SuppressedByConfig, Source: src, Reason: "path ignored by configuration"}
+			return &Suppression{Kind: kind, Source: src, Reason: "path ignored by configuration"}
 		}
 	}
 	for _, s := range cc.Suppressions {
@@ -285,7 +359,7 @@ func (cc *CheckConfig) suppression(f Finding, relPaths []string) *Suppression {
 		if reason == "" {
 			reason = "suppressed by configuration"
 		}
-		return &Suppression{Kind: SuppressedByConfig, Source: src, Reason: reason}
+		return &Suppression{Kind: kind, Source: src, Reason: reason}
 	}
 	return nil
 }

@@ -149,6 +149,19 @@ type PublisherInfo struct {
 	RepoForks  int
 }
 
+// GateScanTimeout bounds the security scan behind ScoreSkill (the install
+// trust gate). A scan that does not finish is a blocker (fail closed).
+var GateScanTimeout = 30 * time.Second
+
+// DisplayScore renders a category score for humans: "85/100", or
+// "n/a (unknown, not counted)" for a category excluded from the total.
+func (c ScoreCategory) DisplayScore() string {
+	if c.Skipped {
+		return "n/a (unknown, not counted)"
+	}
+	return fmt.Sprintf("%.0f/100", c.Score)
+}
+
 // ScoreSkill computes a comprehensive trust score for a skill directory.
 // It never fails open: if the security scan cannot run, the grade is F.
 func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error) {
@@ -157,7 +170,7 @@ func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error
 		ScoredAt:  time.Now(),
 	}
 
-	check, scanErr := CheckSafetyWithOptions(skillPath, ScanOptions{HonorInline: false})
+	check, scanErr := CheckSafetyWithOptions(skillPath, ScanOptions{HonorInline: false, Timeout: GateScanTimeout})
 	if check != nil && check.SkillName != "" {
 		result.SkillName = check.SkillName
 	}
@@ -169,6 +182,9 @@ func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error
 		trans.Details = "Not evaluated: security scan failed"
 		result.Blockers = append(result.Blockers, "security scan failed: "+scanErr.Error())
 	} else {
+		if check.Incomplete {
+			result.Blockers = append(result.Blockers, "security scan incomplete: some content could not be scanned")
+		}
 		var secFindings, transFindings []Finding
 		for _, f := range check.Findings {
 			switch {

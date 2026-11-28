@@ -42,6 +42,24 @@ type BrokenLink struct {
 // Nested skills inside a found skill are not reported separately (they are
 // scanned as part of the parent). Missing roots are ignored.
 func DiscoverSkills(roots []string) ([]DiscoveredSkill, []BrokenLink) {
+	d := DiscoverSkillsDetailed(roots)
+	return d.Skills, d.Broken
+}
+
+// Discovery is the result of DiscoverSkillsDetailed.
+type Discovery struct {
+	Skills []DiscoveredSkill
+	Broken []BrokenLink
+	// Unreadable lists directories that could not be searched (e.g.
+	// permission denied). A skill could hide there, so callers that must
+	// fail closed treat them as scan errors.
+	Unreadable []string
+}
+
+// DiscoverSkillsDetailed is DiscoverSkills that also reports directories
+// that could not be read.
+func DiscoverSkillsDetailed(roots []string) Discovery {
+	var unreadable []string
 	var skills []DiscoveredSkill
 	var broken []BrokenLink
 	seen := make(map[string]bool)
@@ -69,6 +87,7 @@ func DiscoverSkills(roots []string) ([]DiscoveredSkill, []BrokenLink) {
 		}
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
+				unreadable = append(unreadable, path)
 				return nil
 			}
 			if d.Type()&fs.ModeSymlink != 0 {
@@ -100,7 +119,19 @@ func DiscoverSkills(roots []string) ([]DiscoveredSkill, []BrokenLink) {
 		})
 	}
 	sort.SliceStable(skills, func(i, j int) bool { return skills[i].Path < skills[j].Path })
-	return skills, broken
+	return Discovery{Skills: skills, Broken: broken, Unreadable: dedupeStrings(unreadable)}
+}
+
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // IsDirFollow reports whether path is a directory, following symlinks.

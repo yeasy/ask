@@ -3,6 +3,7 @@ package skill
 import (
 	"encoding/json"
 	"net/url"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -246,6 +247,9 @@ func generateSARIF(result *CheckResult, opts ReportOptions) (string, error) {
 		file := f.File
 		if file == "" {
 			file = "SKILL.md"
+		}
+		if opts.PathPrefix != "" {
+			file = path.Join(filepath.ToSlash(opts.PathPrefix), filepath.ToSlash(file))
 		}
 		loc := SARIFLocation{PhysicalLocation: SARIFPhysicalLocation{
 			ArtifactLocation: SARIFArtifactLocation{URI: sarifURI(file), URIBaseID: "%SRCROOT%"},

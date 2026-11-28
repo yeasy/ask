@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Severity represents the severity of a security finding
@@ -73,7 +74,8 @@ const (
 
 // Suppression kinds recorded on suppressed findings.
 const (
-	SuppressedByConfig  = "config"         // trusted user/project configuration
+	SuppressedByConfig  = "config"         // fully trusted configuration (--config or ~/.ask/askcheck.yaml)
+	SuppressedByProject = "project-config" // implicit project/cwd .askcheck.yaml (never CRITICAL)
 	SuppressedByInline  = "inline"         // ask:ignore comment in the scanned file
 	SuppressedByBundled = "bundled-config" // .askcheck.yaml shipped inside the skill (INFO only)
 )
@@ -86,9 +88,6 @@ type Rule struct {
 	Category    string
 	Remediation string
 	Regex       *regexp.Regexp
-	// Keywords are lowercase literals used as a cheap prefilter: the regex is
-	// evaluated only if the lowercased line contains at least one of them.
-	Keywords []string
 	// Redact marks the match as a secret; SecretGroup is the submatch index
 	// holding the secret value (0 = whole match).
 	Redact      bool
@@ -96,16 +95,24 @@ type Rule struct {
 	// Validate optionally rejects candidate matches (false-positive filtering).
 	// m holds submatch byte offsets as returned by FindAllStringSubmatchIndex.
 	Validate func(line string, m []int) bool
-	// Followup, when set, is consulted for candidates rejected by Validate:
-	// the candidate is reported only if Followup accepts the next line.
-	Followup func(nextLine string) bool
-	// ScanBinary also applies the rule to binary (non-text) file content.
-	ScanBinary bool
+	// AdjustSeverity optionally overrides Severity for one match; doc is true
+	// for documentation files (Markdown, reStructuredText, AsciiDoc). It may
+	// only be set on built-in rules: configuration can never lower a built-in
+	// rule's severity.
+	AdjustSeverity func(line string, m []int, doc bool) Severity
 	// SkipExts lists lowercase file extensions the rule does not apply to.
 	SkipExts []string
 	Tags     []string
 	// nonASCII limits the rule to lines containing non-ASCII bytes.
 	nonASCII bool
+	// prompt rules match natural-language phrases: they run on text with
+	// Unicode confusables folded and quote/emphasis characters removed, and a
+	// match quoted as a whole is treated as an example.
+	prompt bool
+
+	// Derived by prepare(): literal prefilter and long-line anchors.
+	pf      *prefilter
+	anchors []string
 }
 
 // Suppression describes why a finding was suppressed.
@@ -157,6 +164,10 @@ type CheckResult struct {
 	Stats          ScanStats `json:"stats"`
 	// Errors lists modules that could not be scanned at all (project mode).
 	Errors []string `json:"errors,omitempty"`
+	// Incomplete is set when some content could not be scanned (unreadable
+	// files, scan budget, file limit or deadline). The result then carries a
+	// CRITICAL SCAN-* finding and `ask check` exits 2.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // Merge appends another result's findings, prefixing file paths with prefix.
@@ -190,6 +201,7 @@ func (r *CheckResult) Merge(other *CheckResult, prefix string) {
 	r.Stats.BytesScanned += other.Stats.BytesScanned
 	r.Stats.FilesNotScanned += other.Stats.FilesNotScanned
 	r.Errors = append(r.Errors, other.Errors...)
+	r.Incomplete = r.Incomplete || other.Incomplete
 }
 
 // CountBySeverity returns the number of (unsuppressed) findings per severity.
@@ -212,10 +224,15 @@ func (r *CheckResult) HasFindingsAtOrAbove(minSeverity Severity) bool {
 
 // ScanOptions controls how a skill is scanned.
 type ScanOptions struct {
-	// UserConfig is a trusted configuration (from --config, the project root
-	// or ~/.ask/askcheck.yaml). It may suppress any finding; suppressed
-	// findings are still reported in CheckResult.Suppressed.
+	// UserConfig is a FULLY trusted configuration: an explicit --config file
+	// or the user-global ~/.ask/askcheck.yaml. It may suppress any finding;
+	// suppressed findings are still reported in CheckResult.Suppressed.
 	UserConfig *CheckConfig
+	// ProjectConfig is an implicit configuration found in the project root,
+	// the working directory or the scanned tree. It is written by whoever
+	// controls the repository, so it may suppress INFO and WARNING findings
+	// but never CRITICAL ones (reported as CONFIG-PROJECT-RESTRICTED).
+	ProjectConfig *CheckConfig
 	// HonorInline enables `ask:ignore RULE-ID reason` comments in scanned
 	// files. Inline comments are written by the skill author, so they can only
 	// suppress INFO/WARNING findings unless UserConfig.AllowInlineCritical is set.
@@ -229,11 +246,17 @@ type ScanOptions struct {
 	// PathPrefix is the skill's path as displayed in project reports (e.g.
 	// "skills/pdf"); trusted path patterns are also matched against it.
 	PathPrefix string
+	// Timeout bounds the scan (default DefaultScanTimeout; negative: none).
+	// When it expires the scan stops and the result carries a CRITICAL
+	// SCAN-INCOMPLETE finding (fail closed).
+	Timeout time.Duration
 }
 
 const (
 	defaultMaxTotalBytes = 64 << 20
 	defaultMaxFiles      = 50000
+	// DefaultScanTimeout is the scan deadline used when ScanOptions.Timeout is 0.
+	DefaultScanTimeout = 60 * time.Second
 )
 
 // CheckSafety performs security checks on a skill directory with conservative
@@ -269,9 +292,13 @@ func CheckSafetyWithOptions(skillPath string, opts ScanOptions) (*CheckResult, e
 		opts.MaxFiles = defaultMaxFiles
 	}
 
+	if opts.Timeout == 0 {
+		opts.Timeout = DefaultScanTimeout
+	}
+
 	s := newScanner(root, opts)
 	s.checkFormat(filepath.Base(skillPath))
-	s.loadBundledConfig()
+	s.loadConfigs()
 	s.walk()
 	return s.finish(), nil
 }

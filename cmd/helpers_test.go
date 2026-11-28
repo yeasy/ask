@@ -526,7 +526,7 @@ func TestCheck_TargetNotFound(t *testing.T) {
 	}
 	config.SetOffline(true)
 	defer config.SetOffline(false)
-	if code, _, errOut := runCheckForTest(t, checkOptions{target: "someone/some-repo", hasArg: true}); code != exitCheckError || !strings.Contains(errOut, "offline") {
+	if code, _, errOut := runCheckForTest(t, checkOptions{target: "someone/some-repo", hasArg: true, remote: true}); code != exitCheckError || !strings.Contains(errOut, "offline") {
 		t.Errorf("remote target offline: exit %d (%s), want 2", code, errOut)
 	}
 }
@@ -608,24 +608,25 @@ func TestCheck_TrustedProjectConfigSuppresses(t *testing.T) {
 	if code != exitCheckClean {
 		t.Errorf("project-root config should suppress: exit %d\n%s\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "Suppressed (1)") || !strings.Contains(errOut, "Using check configuration") {
+	if !strings.Contains(out, "Suppressed (1)") || !strings.Contains(errOut, "check configuration") {
 		t.Errorf("suppression must be visible:\n%s\n%s", out, errOut)
 	}
 }
 
-func TestLooksRemote(t *testing.T) {
+func TestIsExplicitRemote(t *testing.T) {
 	for target, want := range map[string]bool{
-		"anthropics/skills":               true,
-		"anthropics/skills/skills/pdf":    true,
 		"https://github.com/anthropics/x": true,
+		"http://github.com/anthropics/x":  true,
+		"git@github.com:o/r.git":          true,
+		"anthropics/skills":               false, // needs --remote
+		"anthropics/skills/skills/pdf":    false,
 		"./skills/pdf":                    false,
 		"/abs/path":                       false,
 		"single":                          false,
 		"~/skills/x":                      false,
-		"has space/repo":                  false,
 	} {
-		if got := looksRemote(target); got != want {
-			t.Errorf("looksRemote(%q) = %v, want %v", target, got, want)
+		if got := isExplicitRemote(target); got != want {
+			t.Errorf("isExplicitRemote(%q) = %v, want %v", target, got, want)
 		}
 	}
 }

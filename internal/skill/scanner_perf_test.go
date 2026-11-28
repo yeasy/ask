@@ -1,0 +1,34 @@
+//go:build !race
+
+package skill
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// --- 12. worst-case inputs stay fast (the reviewer's 60 MB keyword-dense
+// file took 49 s and a 22 MB single line 26 s before prefiltering).
+
+func TestScanPerformanceKeywordDense(t *testing.T) {
+	if testing.Short() {
+		t.Skip("performance test")
+	}
+	dense := "key return import token ignore the user base64 http eval curl sudo env x=0; var a=\"token key password eval curl sudo env http://x.y\";\n"
+	for name, content := range map[string]string{
+		"lines.js":   strings.Repeat(dense, (8<<20)/len(dense)),
+		"oneline.js": strings.Repeat(strings.TrimSuffix(dense, "\n")+" ", (8<<20)/len(dense)),
+	} {
+		dir := setupTestSkillDir(t)
+		writeFile(t, dir, name, content)
+		start := time.Now()
+		r := mustCheck(t, dir, ScanOptions{Timeout: -1})
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%s: 8 MB keyword-dense scan took %v", name, d)
+		}
+		if r.Incomplete {
+			t.Errorf("%s: scan incomplete", name)
+		}
+	}
+}

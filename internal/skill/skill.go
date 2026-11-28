@@ -11,18 +11,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Meta represents metadata parsed from SKILL.md
+// Meta represents metadata parsed from SKILL.md. The JSON form (used by the
+// web UI's scan results) uses snake_case keys.
 type Meta struct {
-	Name          string            `yaml:"name"`
-	Description   string            `yaml:"description"`
-	Version       string            `yaml:"version"`
-	Author        string            `yaml:"author"`
-	Dependencies  []string          `yaml:"dependencies"`
-	Tags          []string          `yaml:"tags"`
-	License       string            `yaml:"license"`
-	Compatibility string            `yaml:"compatibility"`
-	Metadata      map[string]string `yaml:"metadata"`
-	AllowedTools  []string          `yaml:"allowed-tools"`
+	Name          string            `yaml:"name" json:"name"`
+	Description   string            `yaml:"description" json:"description"`
+	Version       string            `yaml:"version" json:"version,omitempty"`
+	Author        string            `yaml:"author" json:"author,omitempty"`
+	Dependencies  []string          `yaml:"dependencies" json:"dependencies,omitempty"`
+	Tags          []string          `yaml:"tags" json:"tags,omitempty"`
+	License       string            `yaml:"license" json:"license,omitempty"`
+	Compatibility string            `yaml:"compatibility" json:"compatibility,omitempty"`
+	Metadata      map[string]string `yaml:"metadata" json:"metadata,omitempty"`
+	AllowedTools  []string          `yaml:"allowed-tools" json:"allowed_tools,omitempty"`
 }
 
 // ParseSkillMD parses a SKILL.md file and extracts frontmatter metadata.

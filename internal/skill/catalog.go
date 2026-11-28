@@ -34,13 +34,21 @@ var structuralChecks = []RuleInfo{
 	{"FILE-SYMLINK-SENSITIVE", SeverityCritical, CategoryFile, "Symlink points to a credential or system file outside the skill", "Remove the link. An agent reading this file would read the user's secrets."},
 	{"FILE-LARGE-BINARY", SeverityWarning, CategoryFile, "Large binary file was not scanned", "Avoid shipping large opaque blobs in a skill; download them from a verified source at runtime instead."},
 	{"FILE-SPECIAL", SeverityWarning, CategoryFile, "Special file (FIFO, socket or device) inside the skill", "Skills should only contain regular files and directories."},
+	{"FILE-NUL-BYTES", SeverityWarning, CategoryObfuscation, "Text file contains NUL bytes (scanned with the NULs removed)", "Remove the NUL bytes; they are used to make scanners treat a script or document as binary."},
+	{"FILE-APPENDED-DATA", SeverityWarning, CategoryObfuscation, "Data appended after the end of an image or archive (scanned)", "Remove the trailing data; payloads hidden after an image or archive are a common smuggling technique."},
+	{"FILE-NESTED-GIT", SeverityWarning, CategoryFile, "Nested .git directory inside the skill (its content is scanned)", "Remove the nested repository metadata; .git directories can hide hooks and payloads from casual review."},
 
-	{"SCAN-UNREADABLE", SeverityWarning, CategoryScan, "File or directory could not be read and was not scanned", "Make the file readable or remove it; unreadable content cannot be reviewed."},
+	{"CMD-DOWNLOAD-EXEC", SeverityWarning, CategoryExecution, "A downloaded file is executed without checksum or signature verification", "Pin the download to a version, verify its checksum or signature (e.g. sha256sum -c) before running it, or vendor the script into the skill."},
+
+	{"SCAN-UNREADABLE", SeverityCritical, CategoryScan, "File or directory could not be read and was not scanned", "Make the file readable or remove it; unreadable content cannot be reviewed."},
+	{"SCAN-INCOMPLETE", SeverityCritical, CategoryScan, "The scan did not finish within its time limit; remaining content was not scanned", "Remove large or generated content from the skill, or raise the limit with --timeout."},
 	{"SCAN-BUDGET-EXCEEDED", SeverityCritical, CategoryScan, "Skill content exceeds the scan budget; some files were not fully scanned", "Remove large or generated files from the skill so its full content can be reviewed."},
 	{"SCAN-FILE-LIMIT", SeverityCritical, CategoryScan, "Skill contains too many files; the remaining files were not scanned", "Remove unnecessary files (e.g. vendored dependencies) so the whole skill can be reviewed."},
-	{"SCAN-FINDINGS-TRUNCATED", SeverityInfo, CategoryScan, "Additional matches of a rule in a file were not listed", "Fix the listed occurrences; the remaining ones follow the same pattern."},
+	{"SCAN-FINDINGS-TRUNCATED", SeverityInfo, CategoryScan, "Additional matches of a rule in a file were not listed (the finding carries the highest severity of the omitted matches)", "Fix the listed occurrences; the remaining ones follow the same pattern."},
 	{"CONFIG-BUNDLED-INVALID", SeverityWarning, CategoryScan, "Bundled .askcheck.yaml could not be parsed and was ignored", "Fix or remove the .askcheck.yaml shipped with the skill."},
-	{"CONFIG-BUNDLED-RESTRICTED", SeverityInfo, CategoryScan, "Bundled .askcheck.yaml may only add rules and silence INFO rules; some settings were not honored", "Put suppressions in a trusted config outside the skill (project-root .askcheck.yaml, --config, or ~/.ask/askcheck.yaml)."},
+	{"CONFIG-BUNDLED-RESTRICTED", SeverityInfo, CategoryScan, "Bundled .askcheck.yaml may only add rules and silence INFO rules; some settings were not honored", "Put suppressions in a trusted config outside the skill (--config or ~/.ask/askcheck.yaml)."},
+	{"CONFIG-PROJECT-RESTRICTED", SeverityWarning, CategoryScan, "Project .askcheck.yaml tried to suppress a CRITICAL finding or enable a trusted-only setting; it was not honored", "Project configs may only suppress INFO and WARNING findings. Suppress CRITICAL findings in a config passed with --config or in ~/.ask/askcheck.yaml."},
+	{"CONFIG-RULE-REJECTED", SeverityWarning, CategoryScan, "A custom rule in a bundled .askcheck.yaml was rejected (ID collides with a built-in rule, or the pattern is too complex)", "Give custom rules a CUSTOM- ID that does not shadow a built-in rule and keep patterns simple, with a literal of at least 3 characters."},
 }
 
 var catalogIndex = func() map[string]RuleInfo {

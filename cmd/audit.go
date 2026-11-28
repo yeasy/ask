@@ -58,8 +58,9 @@ targets configured in ask.yaml, and every supported agent directory
 Symlinked skills are followed and each skill is scanned once.
 
 Installed skills are third-party code, so inline ask:ignore comments are not
-honored. Suppressions from a trusted .askcheck.yaml (./.askcheck.yaml or
-~/.ask/askcheck.yaml) apply and are listed separately.
+honored. Suppressions from ~/.ask/askcheck.yaml (fully trusted) and from
+./.askcheck.yaml (project config: INFO and WARNING only, never CRITICAL)
+apply and are listed separately.
 
 Exit codes: 0 no critical findings, 1 critical findings, 2 a skill could not be scanned.
 
@@ -101,12 +102,12 @@ func executeAudit(global bool, format, output string, stdout, stderr io.Writer) 
 		return exitCheckError
 	}
 	lockFile, _ := config.LoadLockFileByScope(global)
-	userCfg, err := loadCheckUserConfig("", cwd, false, global, stderr)
+	userCfg, projectCfg, err := loadCheckConfigs("", cwd, false, global, false, stderr)
 	if err != nil {
 		fprintf(stderr, "Error: %v\n", err)
 		return exitCheckError
 	}
-	opts := skill.ScanOptions{UserConfig: userCfg, HonorInline: false}
+	opts := skill.ScanOptions{UserConfig: userCfg, ProjectConfig: projectCfg, HonorInline: false}
 
 	scope := "project"
 	if global {
@@ -115,7 +116,11 @@ func executeAudit(global bool, format, output string, stdout, stderr io.Writer) 
 	report := AuditReport{SchemaVersion: auditSchemaVersion, GeneratedAt: time.Now(), Version: Version, Scope: scope}
 	aggregated := &skill.CheckResult{SkillName: "installed skills (" + scope + ")", Findings: []skill.Finding{}}
 
-	found, broken := skill.DiscoverSkills(installedSkillRoots(cwd, global))
+	disc := skill.DiscoverSkillsDetailed(installedSkillRoots(cwd, global))
+	found, broken := disc.Skills, disc.Broken
+	for _, u := range disc.Unreadable {
+		aggregated.Errors = append(aggregated.Errors, fmt.Sprintf("%s: directory could not be read", formatPathForDisplay(u)))
+	}
 	for _, d := range found {
 		name := filepath.Base(d.Path)
 		entry := AuditSkillEntry{Name: name, Path: formatPathForDisplay(d.Path), Status: "clean"}
@@ -195,7 +200,7 @@ func executeAudit(global bool, format, output string, stdout, stderr io.Writer) 
 		}
 	}
 
-	if len(aggregated.Errors) > 0 {
+	if len(aggregated.Errors) > 0 || aggregated.Incomplete {
 		return exitCheckError
 	}
 	if !skill.Passed(aggregated, failOn) {

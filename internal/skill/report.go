@@ -26,6 +26,9 @@ type ReportOptions struct {
 	MinSeverity Severity
 	// GeneratedAt overrides the timestamp (default now).
 	GeneratedAt time.Time
+	// PathPrefix is prepended to finding paths in SARIF artifact URIs so they
+	// are relative to the repository root (%SRCROOT%), e.g. "skills/pdf".
+	PathPrefix string
 }
 
 func (o ReportOptions) withDefaults() ReportOptions {
@@ -106,7 +109,7 @@ func safeMatch(f Finding) string {
 	if (f.Category == CategorySecret || strings.HasPrefix(f.RuleID, "SECRET-")) && !strings.Contains(f.Match, "…") {
 		return RedactSecret(f.Match)
 	}
-	return f.Match
+	return RedactText(f.Match)
 }
 
 func countSeverities(findings []Finding) (int, int, int) {
@@ -175,7 +178,8 @@ func location(f Finding) string {
 //	  "modules": ["skill-name", ...],
 //	  "findings":   [Finding, ...],       // unsuppressed, sorted by severity
 //	  "suppressed": [Finding, ...],       // each with "suppression": {kind, source, reason}
-//	  "errors": ["skills that could not be scanned", ...]
+//	  "errors": ["skills that could not be scanned", ...],
+//	  "incomplete": true                  // only when content could not be scanned (exit 2)
 //	}
 //
 //	Finding: {"rule_id", "severity", "category", "description", "remediation",
@@ -219,6 +223,7 @@ type jsonReport struct {
 	Findings    []jsonFinding `json:"findings"`
 	Suppressed  []jsonFinding `json:"suppressed"`
 	Errors      []string      `json:"errors,omitempty"`
+	Incomplete  bool          `json:"incomplete,omitempty"`
 }
 
 func toJSONFindings(in []Finding) []jsonFinding {
@@ -264,6 +269,7 @@ func generateJSON(result *CheckResult, opts ReportOptions) (string, error) {
 		Findings:   toJSONFindings(result.Findings),
 		Suppressed: toJSONFindings(result.Suppressed),
 		Errors:     result.Errors,
+		Incomplete: result.Incomplete,
 	}
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {

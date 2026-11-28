@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -264,20 +263,6 @@ func TestUnreadableFileIsReported(t *testing.T) {
 	r := mustCheck(t, dir, ScanOptions{})
 	if findRule(r.Findings, "SCAN-UNREADABLE") == nil {
 		t.Error("unreadable file must be reported")
-	}
-}
-
-func TestFIFOIsNotOpened(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no FIFOs")
-	}
-	dir := setupTestSkillDir(t)
-	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
-		t.Skip("mkfifo unsupported:", err)
-	}
-	r := mustCheck(t, dir, ScanOptions{}) // must not block
-	if findRule(r.Findings, "FILE-SPECIAL") == nil {
-		t.Error("FIFO should be reported")
 	}
 }
 

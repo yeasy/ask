@@ -100,10 +100,12 @@ func runCreate(cmd *cobra.Command, args []string) {
 	checkContent := `# ASK security check configuration shipped with this skill.
 #
 # A config inside a skill is untrusted by design: it may add custom rules
+# (IDs get a CUSTOM- prefix; at most 20, each with a literal of 3+ characters)
 # and silence INFO-level rules only. It cannot hide warnings or criticals and
-# cannot exclude paths. Put suppressions in a trusted config instead (your
-# project-root .askcheck.yaml, ~/.ask/askcheck.yaml, or ask check --config),
-# or use an inline comment:  # ask:ignore RULE-ID reason
+# cannot exclude paths. Put suppressions in a trusted config instead
+# (ask check --config FILE or ~/.ask/askcheck.yaml; a project-root
+# .askcheck.yaml may suppress INFO/WARNING only), or use an inline comment
+# for local, non-CI runs:  # ask:ignore RULE-ID reason
 ignore: []
 rules: []
 `

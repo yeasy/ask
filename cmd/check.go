@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +16,8 @@ import (
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/git"
+	"github.com/yeasy/ask/internal/repository"
 	"github.com/yeasy/ask/internal/skill"
 	"github.com/yeasy/ask/internal/ui"
 )
@@ -29,7 +31,7 @@ const (
 
 // checkCmd represents the check command
 var checkCmd = &cobra.Command{
-	Use:   "check [skill-path | project-path | owner/repo[/path]]",
+	Use:   "check [skill-path | project-path | https://github.com/owner/repo[/tree/ref/path]]",
 	Short: "Check a skill for security issues",
 	Long: `Scan agent skills for security risks: hardcoded secrets, dangerous or
 obfuscated commands, data exfiltration, prompt injection (including hidden
@@ -40,35 +42,68 @@ TARGET
   A skill directory (contains SKILL.md) is scanned directly. Any other
   directory is scanned as a project: every skill in .agent/skills, skills/,
   agent directories (.claude/skills, ...) and the tree below it is checked.
-  Without an argument the current directory is used. A GitHub reference
-  (owner/repo[/path] or https://github.com/owner/repo) is cloned to a
-  temporary directory and scanned.
+  Without an argument the current directory is used.
+  Remote repositories are scanned only when asked for explicitly: pass an
+  https:// URL (e.g. https://github.com/owner/repo/tree/main/skills/pdf) or
+  use --remote with any source ask install accepts (owner/repo[/path][@ref],
+  <configured-repo>/<skill>). Only the requested directory is fetched. A
+  local path that does not exist is an error (exit 2), never a clone.
 
 EXIT CODES
   0  no findings at or above the fail threshold
   1  findings at or above the fail threshold
-  2  usage error, target not found, or a skill could not be scanned
+  2  usage error, target not found, no skills found (--ci), or the scan is
+     incomplete (unreadable content, scan budget, file limit or --timeout)
   The fail threshold is CRITICAL by default; with --ci it is --severity.
 
-SUPPRESSIONS
-  A trusted .askcheck.yaml (--config, else ./.askcheck.yaml or the project
-  root's, else ~/.ask/askcheck.yaml) may suppress any finding by rule ID,
-  path or both. A .askcheck.yaml inside a skill may only add rules and
-  silence INFO rules. Inline "ask:ignore RULE-ID reason" comments suppress
-  non-CRITICAL findings on that line and the next (disable with --strict).
-  Suppressed findings are always listed separately and never hidden.`,
+CONFIGURATION AND SUPPRESSIONS
+  Fully trusted: --config FILE, else ~/.ask/askcheck.yaml. May suppress any
+  finding by rule ID, path or both.
+  Project: an implicit .askcheck.yaml in the project root or the current
+  directory. May suppress INFO and WARNING findings but never CRITICAL ones;
+  ignored with --strict and for remote targets.
+  Bundled: a .askcheck.yaml inside a skill may only add rules and silence
+  INFO rules.
+  Inline "ask:ignore RULE-ID reason" comments suppress non-CRITICAL
+  findings on that line and the next, only for local targets without --ci
+  (or with --ci when a fully trusted config sets allow_inline_ignore: true).
+  --strict and remote targets never honor them. Suppressed findings are
+  always listed separately and never hidden.`,
 	Example: `  ask check ./my-skill
   ask check . --ci                      # fail on warnings and criticals
   ask check . --format sarif -o ask.sarif
-  ask check anthropics/skills/skills/pdf --format json`,
-	Args: cobra.MaximumNArgs(1),
+  ask check https://github.com/anthropics/skills/tree/main/skills/pdf
+  ask check --remote anthropics/skills/skills/pdf --format json`,
+	Args: checkArgs,
 	Run:  runCheck,
 }
 
 var outputFile string
 
+// checkExit terminates the process for usage errors (a variable for tests).
+var checkExit = os.Exit
+
+// checkUsageError reports a usage error and exits 2. Cobra's own error path
+// exits 1, which CI would confuse with "findings".
+func checkUsageError(cmd *cobra.Command, err error) error {
+	fprintf(cmd.ErrOrStderr(), "Error: %v\nRun '%s --help' for usage.\n", err, cmd.CommandPath())
+	checkExit(exitCheckError)
+	return err
+}
+
+func checkArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 1 {
+		return checkUsageError(cmd, fmt.Errorf("accepts at most 1 argument, received %d", len(args)))
+	}
+	return nil
+}
+
 func init() {
 	registerCheckFlags(checkCmd)
+	for _, c := range []*cobra.Command{checkCmd, checkRootCmd} {
+		c.Args = checkArgs
+		c.SetFlagErrorFunc(checkUsageError)
+	}
 }
 
 // registerCheckFlags defines the check flags on cmd; it is shared by
@@ -78,8 +113,10 @@ func registerCheckFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("ci", false, "CI mode: exit 1 on any finding at or above --severity (default: only CRITICAL fails)")
 	cmd.Flags().String("severity", "warning", "Minimum severity to report: info, warning, critical")
 	cmd.Flags().String("format", "", "Output format: console (default), json, html, markdown, sarif")
-	cmd.Flags().String("config", "", "Trusted .askcheck.yaml with suppressions and custom rules")
-	cmd.Flags().Bool("strict", false, "Ignore inline ask:ignore comments (recommended for third-party skills)")
+	cmd.Flags().String("config", "", "Fully trusted .askcheck.yaml with suppressions and custom rules")
+	cmd.Flags().Bool("strict", false, "Ignore inline ask:ignore comments and implicit project .askcheck.yaml files")
+	cmd.Flags().Bool("remote", false, "Treat the target as a remote source (owner/repo[/path][@ref], URL or configured repo) and fetch it")
+	cmd.Flags().Duration("timeout", skill.DefaultScanTimeout, "Scan time limit per skill; when exceeded the scan fails closed (exit 2). 0 disables")
 	cmd.Flags().Bool("watch", false, "Watch mode: re-check on file changes")
 }
 
@@ -92,11 +129,13 @@ type checkOptions struct {
 	configPath string
 	ci         bool
 	strict     bool
+	remote     bool
 	watch      bool
+	timeout    time.Duration
 }
 
 func runCheck(cmd *cobra.Command, args []string) {
-	o := checkOptions{output: outputFile}
+	o := checkOptions{output: outputFile, timeout: skill.DefaultScanTimeout}
 	if len(args) > 0 {
 		o.target, o.hasArg = args[0], true
 	}
@@ -105,7 +144,11 @@ func runCheck(cmd *cobra.Command, args []string) {
 	o.format, _ = cmd.Flags().GetString("format")
 	o.configPath, _ = cmd.Flags().GetString("config")
 	o.strict, _ = cmd.Flags().GetBool("strict")
+	o.remote, _ = cmd.Flags().GetBool("remote")
 	o.watch, _ = cmd.Flags().GetBool("watch")
+	if t, err := cmd.Flags().GetDuration("timeout"); err == nil {
+		o.timeout = t
+	}
 
 	if code := executeCheck(o, os.Stdout, os.Stderr); code != exitCheckClean {
 		os.Exit(code)
@@ -152,18 +195,20 @@ func reportFormatForFile(name string) string {
 	}
 }
 
-var remoteTargetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]*/[A-Za-z0-9_.\-]+(?:/[^\s]*)?$`)
+// isExplicitRemote reports whether target is a URL, which is always remote.
+// Anything else is a local path unless --remote is given.
+func isExplicitRemote(target string) bool {
+	t := strings.ToLower(strings.TrimSpace(target))
+	return strings.HasPrefix(t, "https://") || strings.HasPrefix(t, "http://") ||
+		strings.HasPrefix(t, "ssh://") || strings.HasPrefix(t, "git@")
+}
 
-// looksRemote reports whether target is a GitHub reference rather than a local path.
-func looksRemote(target string) bool {
-	if strings.HasPrefix(target, "https://github.com/") {
-		return true
+// remoteHint explains how to scan a repository when a local path is missing.
+func remoteHint(target string) string {
+	if strings.Count(strings.Trim(target, "/"), "/") >= 1 && !filepath.IsAbs(target) && !strings.HasPrefix(target, ".") {
+		return fmt.Sprintf("\nTo scan a remote repository, use a URL (https://github.com/%s) or --remote %s.", strings.Trim(target, "/"), target)
 	}
-	if strings.HasPrefix(target, ".") || strings.HasPrefix(target, "/") || strings.HasPrefix(target, "~") ||
-		filepath.IsAbs(target) || strings.Contains(target, `\`) {
-		return false
-	}
-	return remoteTargetRe.MatchString(target)
+	return ""
 }
 
 func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
@@ -189,11 +234,32 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 	if o.ci {
 		failOn = minSev
 	}
+	if o.remote && !o.hasArg {
+		fprintf(stderr, "Error: --remote requires a source (owner/repo[/path][@ref] or URL)\n")
+		return exitCheckError
+	}
 
 	// Resolve the target.
 	var targetPath, label string
-	remote := false
+	remote := o.remote || (o.hasArg && isExplicitRemote(o.target))
 	switch {
+	case remote:
+		if o.watch {
+			fprintf(stderr, "Error: --watch cannot be used with a remote target\n")
+			return exitCheckError
+		}
+		if config.IsOffline() {
+			fprintf(stderr, "Error: %s is a remote source and offline mode prevents fetching it\n", o.target)
+			return exitCheckError
+		}
+		fprintf(stderr, "Fetching %s...\n", ui.Sanitize(o.target))
+		cloneRoot, dir, src, fetchErr := fetchRemoteTarget(o.target)
+		if fetchErr != nil {
+			fprintf(stderr, "Error: cannot fetch %s: %v\n", ui.Sanitize(o.target), fetchErr)
+			return exitCheckError
+		}
+		defer func() { _ = os.RemoveAll(cloneRoot) }()
+		targetPath, label = dir, src.Display()
 	case !o.hasArg:
 		if targetPath, err = os.Getwd(); err != nil {
 			fprintf(stderr, "Error getting current directory: %v\n", err)
@@ -201,42 +267,40 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 		}
 		label = formatPathForDisplay(targetPath)
 	default:
-		if _, statErr := os.Stat(o.target); statErr == nil {
-			if targetPath, err = filepath.Abs(o.target); err != nil {
-				fprintf(stderr, "Error resolving path: %v\n", err)
-				return exitCheckError
-			}
-			label = formatPathForDisplay(targetPath)
-			break
-		} else if !looksRemote(o.target) {
-			fprintf(stderr, "Error: %s: no such file or directory\n", o.target)
+		if _, statErr := os.Stat(o.target); statErr != nil {
+			fprintf(stderr, "Error: %s: %v%s\n", ui.Sanitize(o.target), statErrText(statErr), remoteHint(o.target))
 			return exitCheckError
 		}
-		if config.IsOffline() {
-			fprintf(stderr, "Error: %s is not a local path and offline mode prevents cloning it\n", o.target)
+		if targetPath, err = filepath.Abs(o.target); err != nil {
+			fprintf(stderr, "Error resolving path: %v\n", err)
 			return exitCheckError
 		}
-		fprintf(stderr, "Fetching %s...\n", o.target)
-		cloneRoot, clonedPath, cloneErr := cloneForScore(o.target)
-		if cloneErr != nil {
-			fprintf(stderr, "Error: %s is neither a local path nor a cloneable GitHub repository: %v\n", o.target, cloneErr)
-			return exitCheckError
-		}
-		defer func() { _ = os.RemoveAll(cloneRoot) }()
-		targetPath, label, remote = clonedPath, o.target, true
+		label = formatPathForDisplay(targetPath)
 	}
 	if fi, statErr := os.Stat(targetPath); statErr != nil || !fi.IsDir() {
 		fprintf(stderr, "Error: %s is not a directory\n", label)
 		return exitCheckError
 	}
+	if _, readErr := os.ReadDir(targetPath); readErr != nil {
+		fprintf(stderr, "Error: %s cannot be read: %v\n", label, statErrText(readErr))
+		return exitCheckError
+	}
 
 	isSkill := skill.FindSkillMD(targetPath)
-	userCfg, err := loadCheckUserConfig(o.configPath, targetPath, isSkill, remote, stderr)
+	userCfg, projectCfg, err := loadCheckConfigs(o.configPath, targetPath, isSkill, remote, o.strict, stderr)
 	if err != nil {
 		fprintf(stderr, "Error: %v\n", err)
 		return exitCheckError
 	}
-	scanOpts := skill.ScanOptions{UserConfig: userCfg, HonorInline: !o.strict}
+	// Inline ask:ignore comments are written by the skill author: honored
+	// only for local targets outside CI, or in CI when a fully trusted config
+	// opts in. --strict and remote targets never honor them.
+	honorInline := !o.strict && !remote && (!o.ci || (userCfg != nil && userCfg.AllowInlineIgnore))
+	timeout := o.timeout
+	if timeout == 0 {
+		timeout = -1 // --timeout 0: no limit
+	}
+	scanOpts := skill.ScanOptions{UserConfig: userCfg, ProjectConfig: projectCfg, HonorInline: honorInline, Timeout: timeout}
 
 	if o.watch {
 		runWatchMode(targetPath, o.severity, scanOpts)
@@ -244,6 +308,7 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 	}
 
 	var result *skill.CheckResult
+	found := 1
 	if isSkill {
 		result, err = skill.CheckSafetyWithOptions(targetPath, scanOpts)
 		if err != nil {
@@ -251,15 +316,14 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 			return exitCheckError
 		}
 	} else {
-		var found int
 		result, found = scanProject(targetPath, label, scanOpts, stderr)
 		if found == 0 {
-			fprintf(stderr, "No skills found in %s.\n", label)
+			fprintf(stderr, "Warning: no skills found in %s (looked for SKILL.md in skills/, agent skill directories and the tree below).\n", ui.Sanitize(label))
 		}
 	}
 
 	filtered := filterBySeverity(result, o.severity)
-	opts := skill.ReportOptions{ToolVersion: Version, FailOn: failOn, MinSeverity: minSev}
+	opts := skill.ReportOptions{ToolVersion: Version, FailOn: failOn, MinSeverity: minSev, PathPrefix: sarifPathPrefix(targetPath)}
 
 	if format == "" {
 		printConsoleReport(stdout, filtered, opts, !isSkill)
@@ -282,33 +346,165 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if len(result.Errors) > 0 {
-		fprintf(stderr, "Error: %d skill(s) could not be scanned.\n", len(result.Errors))
+	switch {
+	case len(result.Errors) > 0:
+		fprintf(stderr, "Error: %d skill(s) or director(ies) could not be scanned.\n", len(result.Errors))
 		return exitCheckError
-	}
-	if !skill.Passed(filtered, failOn) {
+	case result.Incomplete:
+		fprintf(stderr, "Error: the scan is incomplete (unreadable content, scan budget, file limit or timeout); see the SCAN-* findings.\n")
+		return exitCheckError
+	case found == 0 && o.ci:
+		fprintf(stderr, "Error: nothing was scanned (no skills found); failing in --ci mode.\n")
+		return exitCheckError
+	case !skill.Passed(filtered, failOn):
 		return exitCheckFindings
 	}
 	return exitCheckClean
 }
 
-// loadCheckUserConfig returns the trusted check configuration: --config, else
-// .askcheck.yaml in the project root (project scans of local paths) or the
-// current directory (when it is not inside the scanned skill), else
-// ~/.ask/askcheck.yaml. Configs inside cloned remote repositories are never trusted.
-func loadCheckUserConfig(explicit, targetPath string, isSkill, remote bool, stderr io.Writer) (*skill.CheckConfig, error) {
+func statErrText(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
+}
+
+// fetchRemoteTarget resolves input with the repository resolver (the same
+// syntax as ask install) and fetches only the requested directory at the
+// requested ref into a temporary directory. It returns that directory's
+// root (to remove afterwards) and the directory to scan.
+func fetchRemoteTarget(input string) (cloneRoot, dir string, src repository.Source, err error) {
+	cfg, cfgErr := config.LoadConfig()
+	if cfgErr != nil || cfg == nil {
+		def := config.DefaultConfig()
+		cfg = &def
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), git.CloneTimeout)
+	defer cancel()
+	resolver := repository.NewResolver(cfg)
+	resolver.AllowRemote = false // bare names must be known locally; no registry lookups
+	if src, err = resolver.Resolve(ctx, input); err != nil {
+		return "", "", src, err
+	}
+	if src.IsLocal() {
+		return "", "", src, fmt.Errorf("%s is a local directory; pass it without --remote", src.URL)
+	}
+	tmp, err := os.MkdirTemp("", "ask-check-*")
+	if err != nil {
+		return "", "", src, err
+	}
+	var paths []string
+	if src.Path != "" {
+		paths = []string{src.Path}
+	}
+	dest := filepath.Join(tmp, "repo")
+	var creds *git.Credentials
+	if src.Private {
+		creds = src.Credentials()
+	}
+	_, err = git.Fetch(ctx, git.FetchOptions{URL: src.URL, Ref: src.Ref, Paths: paths, Dest: dest, Auth: creds})
+	if err != nil && creds == nil && git.IsAuthError(err) {
+		if c := src.Credentials(); c != nil {
+			_ = os.RemoveAll(dest)
+			_, err = git.Fetch(ctx, git.FetchOptions{URL: src.URL, Ref: src.Ref, Paths: paths, Dest: dest, Auth: c})
+		}
+	}
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", "", src, err
+	}
+	dir = dest
+	if src.Path != "" {
+		if dir, err = git.ContainedPath(dest, src.Path); err != nil {
+			_ = os.RemoveAll(tmp)
+			return "", "", src, err
+		}
+		if fi, statErr := os.Stat(dir); statErr != nil || !fi.IsDir() {
+			_ = os.RemoveAll(tmp)
+			return "", "", src, fmt.Errorf("path %s not found in %s", src.Path, src.Display())
+		}
+	}
+	return tmp, dir, src, nil
+}
+
+// sarifPathPrefix returns targetPath relative to the root GitHub code
+// scanning resolves SARIF URIs against: the enclosing git repository's top
+// level, else the working directory. "" if the target is that root or
+// outside it.
+func sarifPathPrefix(targetPath string) string {
+	target := resolvePath(targetPath)
+	base := gitToplevel(target)
+	if base == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			base = resolvePath(cwd)
+		}
+	}
+	if base == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+func resolvePath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return p
+}
+
+// gitToplevel returns the closest directory at or above dir containing .git.
+func gitToplevel(dir string) string {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// loadCheckConfigs returns the fully trusted configuration (--config, else
+// ~/.ask/askcheck.yaml) and the project-trust configuration (an implicit
+// .askcheck.yaml in the project root, for project scans, or in the current
+// directory when it is not inside the scanned skill). Implicit configs are
+// not used with --config, --strict or remote targets.
+func loadCheckConfigs(explicit, targetPath string, isSkill, remote, strict bool, stderr io.Writer) (user, project *skill.CheckConfig, err error) {
 	if explicit != "" {
 		cfg, err := skill.LoadCheckConfigFile(explicit)
 		if err != nil {
-			return nil, fmt.Errorf("--config: %w", err)
+			return nil, nil, fmt.Errorf("--config: %w", err)
 		}
-		return cfg, nil
+		fprintf(stderr, "Using check configuration %s (trusted)\n", formatPathForDisplay(cfg.Path()))
+		return cfg, nil, nil
+	}
+	if dir, dirErr := config.GetGlobalConfigDir(); dirErr == nil {
+		p := filepath.Join(dir, "askcheck.yaml")
+		if fi, statErr := os.Stat(p); statErr == nil && fi.Mode().IsRegular() {
+			if user, err = skill.LoadCheckConfigFile(p); err != nil {
+				return nil, nil, err
+			}
+			fprintf(stderr, "Using check configuration %s (trusted)\n", formatPathForDisplay(user.Path()))
+		}
+	}
+	if remote || strict {
+		return user, nil, nil
 	}
 	var candidates []string
-	if !remote && !isSkill {
+	if !isSkill {
 		candidates = append(candidates, skill.FindCheckConfig(targetPath))
 	}
-	if cwd, err := os.Getwd(); err == nil {
+	if cwd, cwdErr := os.Getwd(); cwdErr == nil {
 		inside := false
 		if isSkill {
 			if rel, relErr := filepath.Rel(targetPath, cwd); relErr == nil && !strings.HasPrefix(rel, "..") {
@@ -319,24 +515,17 @@ func loadCheckUserConfig(explicit, targetPath string, isSkill, remote bool, stde
 			candidates = append(candidates, skill.FindCheckConfig(cwd))
 		}
 	}
-	if dir, err := config.GetGlobalConfigDir(); err == nil {
-		p := filepath.Join(dir, "askcheck.yaml")
-		if fi, statErr := os.Stat(p); statErr == nil && fi.Mode().IsRegular() {
-			candidates = append(candidates, p)
-		}
-	}
 	for _, p := range candidates {
 		if p == "" {
 			continue
 		}
-		cfg, err := skill.LoadCheckConfigFile(p)
-		if err != nil {
-			return nil, err
+		if project, err = skill.LoadCheckConfigFile(p); err != nil {
+			return nil, nil, err
 		}
-		fprintf(stderr, "Using check configuration %s\n", formatPathForDisplay(cfg.Path()))
-		return cfg, nil
+		fprintf(stderr, "Using project check configuration %s (cannot suppress CRITICAL findings)\n", formatPathForDisplay(project.Path()))
+		return user, project, nil
 	}
-	return nil, nil
+	return user, nil, nil
 }
 
 func formatPathForDisplay(path string) string {
@@ -423,9 +612,15 @@ func dedupeStrings(in []string) []string {
 // Skills that cannot be scanned are recorded in result.Errors (never ignored).
 func scanProject(rootDir, label string, opts skill.ScanOptions, progress io.Writer) (*skill.CheckResult, int) {
 	roots := append(installedSkillRoots(rootDir, false), rootDir, filepath.Join(rootDir, "skills"))
-	found, broken := skill.DiscoverSkills(dedupeStrings(roots))
+	disc := skill.DiscoverSkillsDetailed(dedupeStrings(roots))
+	found, broken := disc.Skills, disc.Broken
 
 	aggregated := &skill.CheckResult{SkillName: label, Findings: []skill.Finding{}}
+	for _, u := range disc.Unreadable {
+		msg := fmt.Sprintf("%s: directory could not be read", formatPathForDisplay(u))
+		fprintf(progress, "  %s %s\n", color.RedString("error:"), ui.Sanitize(msg))
+		aggregated.Errors = append(aggregated.Errors, msg)
+	}
 	for _, b := range broken {
 		fprintf(progress, "Warning: broken skill link %s -> %s\n", ui.Sanitize(formatPathForDisplay(b.Path)), ui.Sanitize(b.Target))
 	}

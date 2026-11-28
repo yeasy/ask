@@ -2,19 +2,24 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
+	"path"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -31,6 +36,22 @@ const (
 	maxDescriptionReadBytes = 4096
 	// maxResponseBodySize limits how much of an HTTP response body we read
 	maxResponseBodySize = 5 * 1024 * 1024 // 5MB
+	// maxSkillDepth bounds how deep below a search path skills are discovered.
+	maxSkillDepth = 3
+	// descriptionConcurrency bounds parallel SKILL.md downloads.
+	descriptionConcurrency = 8
+
+	// Cache lifetimes.
+	ttlListing     = time.Hour
+	ttlDescription = 24 * time.Hour
+	ttlRepoDetails = 6 * time.Hour
+	ttlNegative    = 10 * time.Minute
+)
+
+// Endpoints; variables so tests can point them at httptest servers.
+var (
+	apiBaseURL = "https://api.github.com"
+	rawBaseURL = "https://raw.githubusercontent.com"
 )
 
 // safeRedirect strips the Authorization header on cross-host redirects to
@@ -70,7 +91,6 @@ func isOffline() bool {
 }
 
 func init() {
-	// Initialize cache with default settings
 	var err error
 	searchCache, err = cache.New("", cache.DefaultTTL)
 	if err != nil {
@@ -89,12 +109,12 @@ func cacheGet(key string, dest any) bool {
 	return searchCache.Get(key, dest)
 }
 
-// cacheSet safely writes to the global cache under a write lock.
-func cacheSet(key string, value any) {
+// cacheSet safely writes to the global cache with an explicit lifetime.
+func cacheSet(key string, value any, ttl time.Duration) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	if searchCache != nil {
-		if err := searchCache.Set(key, value); err != nil {
+		if err := searchCache.SetWithTTL(key, value, ttl); err != nil {
 			log.Printf("cache write failed for key %s: %v", key, err)
 		}
 	}
@@ -114,6 +134,7 @@ type Repository struct {
 	HTMLURL         string    `json:"html_url"`
 	StargazersCount int       `json:"stargazers_count"`
 	CloneURL        string    `json:"clone_url"`
+	DefaultBranch   string    `json:"default_branch,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	Source          string    `json:"-"` // Source name (e.g., "community", "anthropics")
 	Owner           struct {
@@ -121,233 +142,288 @@ type Repository struct {
 	} `json:"owner"`
 }
 
-// getAuthToken returns the GitHub token from environment variables.
-// Priority: ASK_GITHUB_TOKEN → GITHUB_TOKEN → GH_TOKEN.
-func getAuthToken() string {
-	if token := os.Getenv("ASK_GITHUB_TOKEN"); token != "" {
-		return token
-	}
-	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
-		return token
-	}
-	return os.Getenv("GH_TOKEN")
+// RateLimitError is returned when GitHub refuses a request because the API
+// rate limit is exhausted.
+type RateLimitError struct {
+	Reset         time.Time
+	Authenticated bool
 }
 
-// GetTokenForRepo returns the best available token for a given repo config.
-// Priority: per-repo token → environment variable → empty string.
-func GetTokenForRepo(repo config.Repo) string {
-	if repo.Token != "" {
-		return repo.Token
+func (e *RateLimitError) Error() string {
+	when := ""
+	if !e.Reset.IsZero() {
+		when = fmt.Sprintf(" (resets at %s)", e.Reset.Local().Format("15:04"))
 	}
-	return getAuthToken()
+	if e.Authenticated {
+		return "GitHub API rate limit exceeded for your token" + when + "; wait for the reset or run `ask repo sync` to use the local cache"
+	}
+	return "GitHub API rate limit exceeded; set GITHUB_TOKEN or run `gh auth login`" + when
+}
+
+// APIError is a non-success response from the GitHub API.
+type APIError struct {
+	Status int
+	URL    string
+}
+
+func (e *APIError) Error() string {
+	switch e.Status {
+	case http.StatusNotFound:
+		return "not found on GitHub (if the repository is private, set GITHUB_TOKEN or run `gh auth login`)"
+	case http.StatusUnauthorized:
+		return "GitHub rejected the credentials (check GITHUB_TOKEN or run `gh auth login` again)"
+	default:
+		return fmt.Sprintf("GitHub API returned status %d", e.Status)
+	}
+}
+
+// IsNotFound reports whether err is a GitHub 404.
+func IsNotFound(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusNotFound
+}
+
+// get performs an authenticated GET and returns the (size-limited) body.
+func get(ctx context.Context, client *http.Client, rawURL, accept string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	token := Token(DefaultHost)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if accept == "" {
+		accept = "application/vnd.github+json"
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", "ask-cli")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	limited := io.LimitReader(resp.Body, limit)
+	defer func() {
+		_, _ = io.Copy(io.Discard, limited)
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		if rl := rateLimitFrom(resp, token != ""); rl != nil {
+			return nil, rl
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &APIError{Status: resp.StatusCode, URL: rawURL}
+	}
+	return io.ReadAll(limited)
+}
+
+// rateLimitFrom inspects a 403/429 response for rate limiting.
+func rateLimitFrom(resp *http.Response, authenticated bool) *RateLimitError {
+	remaining := resp.Header.Get("X-RateLimit-Remaining")
+	retryAfter := resp.Header.Get("Retry-After")
+	if remaining != "0" && retryAfter == "" && resp.StatusCode != http.StatusTooManyRequests {
+		return nil
+	}
+	e := &RateLimitError{Authenticated: authenticated}
+	if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && reset > 0 {
+		e.Reset = time.Unix(reset, 0)
+	} else if secs, err := strconv.Atoi(retryAfter); err == nil {
+		e.Reset = time.Now().Add(time.Duration(secs) * time.Second)
+	}
+	return e
+}
+
+func getJSON(ctx context.Context, client *http.Client, rawURL string, v any) error {
+	body, err := get(ctx, client, rawURL, "", maxResponseBodySize)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, v)
 }
 
 // SearchTopic searches GitHub for repositories with a specific topic and keyword
 func SearchTopic(topic, keyword string) ([]Repository, error) {
 	cacheKey := fmt.Sprintf("topic:%s:%s", topic, keyword)
 
-	// Try cache first
-	// In offline mode, we MUST find it in cache or return error
 	var cached []Repository
 	if cacheGet(cacheKey, &cached) {
 		return cached, nil
 	}
-
 	if isOffline() {
 		return nil, fmt.Errorf("offline mode: data not found in cache")
 	}
 
-	// Construct query: topic:<topic> <keyword>
-	q := fmt.Sprintf("topic:%s %s", topic, keyword)
-
 	params := url.Values{}
-	params.Add("q", q)
+	params.Add("q", strings.TrimSpace(fmt.Sprintf("topic:%s %s", topic, keyword)))
 	params.Add("sort", "stars")
 	params.Add("order", "desc")
 
-	req, err := http.NewRequest("GET", APIURL+"?"+params.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	// Request created above
-	if token := getAuthToken(); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := httpClientDefault.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status: %d", resp.StatusCode)
-	}
-
+	ctx, cancel := context.WithTimeout(context.Background(), httpTimeoutDefault)
+	defer cancel()
 	var result SearchResult
-	if err := json.NewDecoder(limitedBody).Decode(&result); err != nil {
+	if err := getJSON(ctx, httpClientDefault, apiBaseURL+"/search/repositories?"+params.Encode(), &result); err != nil {
 		return nil, err
 	}
-
-	// Cache the result
-	cacheSet(cacheKey, result.Items)
-
+	cacheSet(cacheKey, result.Items, ttlListing)
 	return result.Items, nil
 }
 
-// Content represents a file or directory in a GitHub repository
-type Content struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	HTMLURL string `json:"html_url"`
+// treeResponse is the git trees API payload.
+type treeResponse struct {
+	Tree []struct {
+		Path string `json:"path"`
+		Type string `json:"type"`
+	} `json:"tree"`
+	Truncated bool `json:"truncated"`
 }
 
-// SearchDir searches a specific directory in a GitHub repository for subdirectories (skills)
-func SearchDir(owner, repo, path string) ([]Repository, error) {
-	cacheKey := fmt.Sprintf("dir:%s/%s/%s", owner, repo, path)
+// ListSkillDirs returns the repository-relative directories that contain a
+// SKILL.md file, using a single git-trees API call. ref may be empty (default
+// branch). The result is sorted.
+func ListSkillDirs(ctx context.Context, owner, repo, ref string) ([]string, error) {
+	if ref == "" {
+		ref = "HEAD"
+	}
+	cacheKey := fmt.Sprintf("tree:%s/%s@%s", owner, repo, ref)
+	var cached []string
+	if cacheGet(cacheKey, &cached) {
+		return cached, nil
+	}
+	if isOffline() {
+		return nil, fmt.Errorf("offline mode: repository listing for %s/%s not cached", owner, repo)
+	}
+	apiURL := fmt.Sprintf("%s/repos/%s/%s/git/trees/%s?recursive=1", apiBaseURL,
+		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
+	var tr treeResponse
+	if err := getJSON(ctx, httpClientDefault, apiURL, &tr); err != nil {
+		return nil, fmt.Errorf("list %s/%s: %w", owner, repo, err)
+	}
+	if tr.Truncated {
+		return nil, fmt.Errorf("list %s/%s: repository tree too large for the GitHub API; run `ask repo sync` to index it locally", owner, repo)
+	}
+	dirs := []string{}
+	for _, e := range tr.Tree {
+		if e.Type != "blob" || !strings.EqualFold(path.Base(e.Path), "SKILL.md") {
+			continue
+		}
+		d := path.Dir(e.Path)
+		if d == "." {
+			d = ""
+		}
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+	cacheSet(cacheKey, dirs, ttlListing)
+	return dirs, nil
+}
 
-	// Try cache first
+// SearchDir lists the skills (directories containing SKILL.md) below path in
+// a GitHub repository. It costs one trees API call plus one repository call;
+// descriptions are fetched from raw.githubusercontent.com (not rate limited)
+// in parallel and cached.
+func SearchDir(owner, repo, dirPath string) ([]Repository, error) {
+	dirPath = strings.Trim(dirPath, "/")
+	cacheKey := fmt.Sprintf("dir2:%s/%s/%s", owner, repo, dirPath)
 	var cached []Repository
 	if cacheGet(cacheKey, &cached) {
 		return cached, nil
 	}
-
 	if isOffline() {
 		return nil, fmt.Errorf("offline mode: data not found in cache")
 	}
 
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/contents/%s", url.PathEscape(owner), url.PathEscape(repo), escapePathSegments(path))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
-	req, err := http.NewRequest("GET", apiURL, nil)
+	all, err := ListSkillDirs(ctx, owner, repo, "")
 	if err != nil {
 		return nil, err
 	}
-
-	if token := getAuthToken(); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := httpClientDefault.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status: %d", resp.StatusCode)
-	}
-
-	var contents []Content
-	if err := json.NewDecoder(limitedBody).Decode(&contents); err != nil {
-		return nil, err
-	}
-
-	// Fetch repo details for stars
-	repoDetails, err := FetchRepoDetails(owner, repo)
-	stars := 0
-	cloneURL := ""
-	if err == nil && repoDetails != nil {
-		stars = repoDetails.StargazersCount
-		cloneURL = repoDetails.CloneURL
-	}
-
-	var skills []Repository
-	for _, item := range contents {
-		if item.Type == "dir" {
-			// Try to get description from SKILL.md
-			skillPath := path + "/" + item.Name
-			if path == "" {
-				skillPath = item.Name
+	var dirs []string
+	for _, d := range all {
+		rel := d
+		if dirPath != "" {
+			if d != dirPath && !strings.HasPrefix(d, dirPath+"/") {
+				continue
 			}
-			desc := fetchSkillDescription(owner, repo, skillPath)
+			rel = strings.TrimPrefix(strings.TrimPrefix(d, dirPath), "/")
+		}
+		if rel != "" && strings.Count(rel, "/") >= maxSkillDepth {
+			continue
+		}
+		dirs = append(dirs, d)
+	}
+
+	stars := 0
+	if details, err := FetchRepoDetails(owner, repo); err == nil && details != nil {
+		stars = details.StargazersCount
+	}
+
+	skills := make([]Repository, len(dirs))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(descriptionConcurrency)
+	for i, d := range dirs {
+		g.Go(func() error {
+			desc := fetchSkillDescription(gctx, owner, repo, d)
 			if desc == "" {
 				desc = "Skill from " + owner + "/" + repo
 			}
-
-			skills = append(skills, Repository{
-				Name:            item.Name,
-				FullName:        fmt.Sprintf("%s/%s/%s/%s", owner, repo, path, item.Name),
+			name := path.Base(d)
+			if d == "" {
+				name = repo
+			}
+			spec := owner + "/" + repo
+			if d != "" {
+				spec += "/" + d
+			}
+			skills[i] = Repository{
+				Name:            name,
+				FullName:        spec,
 				Description:     desc,
-				HTMLURL:         item.HTMLURL,
+				HTMLURL:         spec, // install argument
 				StargazersCount: stars,
-				CloneURL:        cloneURL,
-			})
-		}
+				CloneURL:        fmt.Sprintf("https://github.com/%s/%s.git", owner, repo),
+			}
+			return nil
+		})
 	}
+	_ = g.Wait()
 
-	// Cache the result
-	cacheSet(cacheKey, skills)
-
+	cacheSet(cacheKey, skills, ttlListing)
 	return skills, nil
 }
 
-// fetchSkillDescription fetches the description from a skill's SKILL.md file
-func fetchSkillDescription(owner, repo, skillPath string) string {
-	// Check cache first
-	cacheKey := fmt.Sprintf("skill-desc:%s/%s/%s", owner, repo, skillPath)
+// fetchSkillDescription fetches the description from a skill's SKILL.md file.
+// Results (including "no description") are cached.
+func fetchSkillDescription(ctx context.Context, owner, repo, skillPath string) string {
+	cacheKey := fmt.Sprintf("skill-desc2:%s/%s/%s", owner, repo, skillPath)
 	var cached string
 	if cacheGet(cacheKey, &cached) {
 		return cached
 	}
-
-	// Fetch SKILL.md content
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/contents/%s/SKILL.md", url.PathEscape(owner), url.PathEscape(repo), escapePathSegments(skillPath))
-
-	req, err := http.NewRequest("GET", apiURL, nil)
+	p := "SKILL.md"
+	if skillPath != "" {
+		p = skillPath + "/SKILL.md"
+	}
+	rawURL := fmt.Sprintf("%s/%s/%s/HEAD/%s", rawBaseURL, url.PathEscape(owner), url.PathEscape(repo), escapePathSegments(p))
+	body, err := get(ctx, httpClientShort, rawURL, "text/plain", maxDescriptionReadBytes)
 	if err != nil {
+		var rl *RateLimitError
+		if !errors.As(err, &rl) && IsNotFound(err) {
+			cacheSet(cacheKey, "", ttlNegative)
+		}
 		return ""
 	}
-
-	if token := getAuthToken(); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	desc := parseDescriptionFromSkillMD(string(body))
+	ttl := ttlDescription
+	if desc == "" {
+		ttl = ttlNegative
 	}
-
-	req.Header.Set("Accept", "application/vnd.github.v3.raw") // Get raw file content
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := httpClientShort.Do(req)
-	if err != nil {
-		return ""
-	}
-	limitedBody := io.LimitReader(resp.Body, maxDescriptionReadBytes)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return ""
-	}
-
-	data, err := io.ReadAll(limitedBody)
-	if err != nil || len(data) == 0 {
-		return ""
-	}
-	content := string(data)
-
-	// Parse description from SKILL.md (check both frontmatter and first paragraph)
-	desc := parseDescriptionFromSkillMD(content)
-
-	// Cache the description
-	if desc != "" {
-		cacheSet(cacheKey, desc)
-	}
-
+	cacheSet(cacheKey, desc, ttl)
 	return desc
 }
 
@@ -364,7 +440,6 @@ func parseDescriptionFromSkillMD(content string) string {
 				inFrontmatter = false
 				continue
 			}
-			// Look for description field
 			if strings.HasPrefix(line, "description:") {
 				desc := trimQuotes(strings.TrimPrefix(line, "description:"))
 				if desc != "" {
@@ -380,10 +455,9 @@ func parseDescriptionFromSkillMD(content string) string {
 		if line == "" || line == "---" {
 			continue
 		}
-		if len(line) > 0 && line[0] == '#' {
+		if line[0] == '#' {
 			continue // Skip headings
 		}
-		// Found first content line
 		return truncate(line, 60)
 	}
 
@@ -392,7 +466,7 @@ func parseDescriptionFromSkillMD(content string) string {
 
 // splitLines splits a string into lines by newline character.
 func splitLines(s string) []string {
-	return strings.Split(s, "\n")
+	return strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 }
 
 func trimQuotes(s string) string {
@@ -436,45 +510,17 @@ type RepoInfo struct {
 // Client provides GitHub API access
 type Client struct {
 	httpClient *http.Client
-	token      string
 }
 
 // NewClient creates a new GitHub API client
 func NewClient() *Client {
-	return &Client{
-		httpClient: httpClientDefault,
-		token:      getAuthToken(),
-	}
+	return &Client{httpClient: httpClientDefault}
 }
 
 // GetRepoInfo fetches enriched repository metadata for trust scoring
 func (c *Client) GetRepoInfo(owner, repo string) (*RepoInfo, error) {
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))
-	req, err := http.NewRequest("GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status: %d", resp.StatusCode)
-	}
-
+	ctx, cancel := context.WithTimeout(context.Background(), httpTimeoutDefault)
+	defer cancel()
 	var raw struct {
 		Stars   int `json:"stargazers_count"`
 		Forks   int `json:"forks_count"`
@@ -482,12 +528,12 @@ func (c *Client) GetRepoInfo(owner, repo string) (*RepoInfo, error) {
 			Key string `json:"key"`
 		} `json:"license"`
 		Owner struct {
-			Type      string    `json:"type"`
-			CreatedAt time.Time `json:"created_at"`
+			Type string `json:"type"`
 		} `json:"owner"`
 	}
-	if decErr := json.NewDecoder(limitedBody).Decode(&raw); decErr != nil {
-		return nil, decErr
+	apiURL := fmt.Sprintf("%s/repos/%s/%s", apiBaseURL, url.PathEscape(owner), url.PathEscape(repo))
+	if err := getJSON(ctx, c.httpClient, apiURL, &raw); err != nil {
+		return nil, err
 	}
 
 	info := &RepoInfo{
@@ -496,84 +542,41 @@ func (c *Client) GetRepoInfo(owner, repo string) (*RepoInfo, error) {
 		IsOrg:      raw.Owner.Type == "Organization",
 		HasLicense: raw.License != nil && raw.License.Key != "",
 	}
-
 	// Owner created_at is not included in repo response; fetch owner separately
-	ownerAge, _ := c.fetchOwnerAge(owner)
+	ownerAge, _ := c.fetchOwnerAge(ctx, owner)
 	info.OwnerAge = ownerAge
-
 	return info, nil
 }
 
 // fetchOwnerAge returns the age of a GitHub account in years
-func (c *Client) fetchOwnerAge(owner string) (int, error) {
-	apiURL := fmt.Sprintf("https://api.github.com/users/%s", url.PathEscape(owner))
-	req, err := http.NewRequest("GET", apiURL, nil)
-	if err != nil {
-		return 0, err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("GitHub API returned status: %d", resp.StatusCode)
-	}
-
+func (c *Client) fetchOwnerAge(ctx context.Context, owner string) (int, error) {
 	var user struct {
 		CreatedAt time.Time `json:"created_at"`
 	}
-	if decErr := json.NewDecoder(limitedBody).Decode(&user); decErr != nil {
-		return 0, decErr
+	if err := getJSON(ctx, c.httpClient, fmt.Sprintf("%s/users/%s", apiBaseURL, url.PathEscape(owner)), &user); err != nil {
+		return 0, err
 	}
-
-	years := int(time.Since(user.CreatedAt).Hours() / 8760)
-	return years, nil
+	return int(time.Since(user.CreatedAt).Hours() / 8760), nil
 }
 
-// FetchRepoDetails fetches details of a GitHub repository including star count
+// FetchRepoDetails fetches details of a GitHub repository including star count.
+// Results are cached for several hours.
 func FetchRepoDetails(owner, repo string) (*Repository, error) {
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))
-	req, err := http.NewRequest("GET", apiURL, nil)
-	if err != nil {
-		return nil, err
+	cacheKey := fmt.Sprintf("repo:%s/%s", strings.ToLower(owner), strings.ToLower(repo))
+	var cached Repository
+	if cacheGet(cacheKey, &cached) {
+		return &cached, nil
 	}
-
-	if token := getAuthToken(); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if isOffline() {
+		return nil, fmt.Errorf("offline mode: repository details not cached")
 	}
-
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := httpClientDefault.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status: %d", resp.StatusCode)
-	}
-
+	ctx, cancel := context.WithTimeout(context.Background(), httpTimeoutDefault)
+	defer cancel()
 	var repoInfo Repository
-	if err := json.NewDecoder(limitedBody).Decode(&repoInfo); err != nil {
+	apiURL := fmt.Sprintf("%s/repos/%s/%s", apiBaseURL, url.PathEscape(owner), url.PathEscape(repo))
+	if err := getJSON(ctx, httpClientDefault, apiURL, &repoInfo); err != nil {
 		return nil, err
 	}
+	cacheSet(cacheKey, repoInfo, ttlRepoDetails)
 	return &repoInfo, nil
 }

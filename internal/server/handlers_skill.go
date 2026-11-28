@@ -118,7 +118,7 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 	lockURLs := make(map[string]string)
 	if lock := loadProjectLock(root); lock != nil {
 		for _, entry := range lock.Skills {
-			lockURLs[entry.Name] = entry.URL
+			lockURLs[entry.Name] = lockBrowseURL(entry)
 		}
 	}
 
@@ -203,6 +203,30 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 		return skills[i].Name < skills[j].Name
 	})
 	return skills
+}
+
+// lockBrowseURL turns a lock entry (clone URL + path + commit/ref) into a URL
+// that opens the exact installed skill directory in a browser.
+func lockBrowseURL(e config.LockEntry) string {
+	if e.IsLocal() || e.URL == "" {
+		return ""
+	}
+	base := strings.TrimSuffix(strings.TrimSuffix(e.URL, "/"), ".git")
+	if e.Path == "" && e.Commit == "" && e.Ref == "" {
+		return base
+	}
+	rev := e.Commit
+	if rev == "" {
+		rev = e.Ref
+	}
+	if rev == "" {
+		rev = "HEAD"
+	}
+	u := base + "/tree/" + rev
+	if p := strings.Trim(e.Path, "/"); p != "" {
+		u += "/" + p
+	}
+	return u
 }
 
 // canonicalRepoName maps an owner/repo slug to the configured repository
@@ -364,7 +388,7 @@ func localSearchResult(e cache.SkillEntry, repo cache.RepoInfo, reposDir string)
 		RepoName:    e.RepoName,
 		Install:     e.Name,
 	}
-	rel, err := filepath.Rel(filepath.Join(reposDir, e.RepoName), e.Path)
+	rel, err := filepath.Rel(filepath.Join(reposDir, cache.RepoDirName(e.RepoName)), e.Path)
 	if err != nil || !filepath.IsLocal(rel) {
 		rel = ""
 	}
@@ -472,6 +496,9 @@ func searchRepo(r config.Repo, keyword string) ([]github.Repository, error) {
 type InstallRequest struct {
 	Name  string `json:"name"`
 	Agent string `json:"agent,omitempty"`
+	// Confirm is set after the user agreed to install a skill that was
+	// resolved through a remote registry (passed to the CLI as --yes).
+	Confirm bool `json:"confirm,omitempty"`
 }
 
 func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
@@ -502,10 +529,17 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 		}
 		args = append(args, "--agent", req.Agent)
 	}
+	if req.Confirm {
+		args = append(args, "--yes")
+	}
 	args = append(args, "--", req.Name)
 
 	extendWriteDeadline(w)
-	if _, err := runCLI(r, s.ProjectRoot(), args...); err != nil {
+	if out, err := runCLI(r, s.ProjectRoot(), args...); err != nil {
+		if !req.Confirm && needsRegistryConfirmation(out) {
+			writeConfirmationRequired(w, out)
+			return
+		}
 		writeCLIError(w, fmt.Sprintf("Failed to install %s", req.Name), err)
 		return
 	}

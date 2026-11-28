@@ -627,3 +627,80 @@ func TestSkillImport_LocalFolder(t *testing.T) {
 		t.Errorf("folder without SKILL.md: status = %d, want 422", rr.Code)
 	}
 }
+
+func TestLocalSearchResult_OwnerRepoCacheName(t *testing.T) {
+	reposDir := t.TempDir()
+	e := cache.SkillEntry{
+		Name:     "pdf",
+		RepoName: "anthropics/skills",
+		Path:     filepath.Join(reposDir, cache.RepoDirName("anthropics/skills"), "skills", "pdf"),
+	}
+	r := localSearchResult(e, cache.RepoInfo{URL: "https://github.com/anthropics/skills"}, reposDir)
+	if r.Install != "anthropics/skills/skills/pdf" {
+		t.Errorf("Install = %q, want anthropics/skills/skills/pdf", r.Install)
+	}
+	if r.URL != "https://github.com/anthropics/skills/tree/HEAD/skills/pdf" {
+		t.Errorf("URL = %q", r.URL)
+	}
+}
+
+func TestLockBrowseURL(t *testing.T) {
+	cases := []struct {
+		e    config.LockEntry
+		want string
+	}{
+		{config.LockEntry{URL: "https://github.com/o/r.git", Path: "skills/pdf", Commit: "abc"}, "https://github.com/o/r/tree/abc/skills/pdf"},
+		{config.LockEntry{URL: "https://github.com/o/r.git", Path: "skills/pdf", Ref: "v1"}, "https://github.com/o/r/tree/v1/skills/pdf"},
+		{config.LockEntry{URL: "https://github.com/o/r.git", Path: "x"}, "https://github.com/o/r/tree/HEAD/x"},
+		{config.LockEntry{URL: "https://github.com/o/r"}, "https://github.com/o/r"},
+		{config.LockEntry{URL: "/tmp/x", Source: config.SourceLocal}, ""},
+	}
+	for _, c := range cases {
+		if got := lockBrowseURL(c.e); got != c.want {
+			t.Errorf("lockBrowseURL(%+v) = %q, want %q", c.e, got, c.want)
+		}
+	}
+}
+
+func TestSkillInstall_RegistryConfirmation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the ask executable")
+	}
+	home := isolatedHome(t)
+	root := filepath.Join(home, "proj")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(home, "fake-ask")
+	writeFile(t, script, `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--yes" ]; then echo "installed"; exit 0; fi
+done
+echo 'Error: "pdf" was resolved via a remote registry (skillhub) to o/r/pdf; re-run with --yes to confirm, or install it by explicit source: ask install o/r/pdf' >&2
+exit 1
+`)
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := askExecutable
+	askExecutable = func() (string, error) { return script, nil }
+	t.Cleanup(func() { askExecutable = orig })
+	s := newProjectServer(t, root)
+
+	rr := postJSON(t, s.handleSkillInstall, "/api/skills/install", `{"name":"pdf"}`)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("status = %d (%s), want 409", rr.Code, rr.Body.String())
+	}
+	var body map[string]string
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["code"] != "confirmation_required" || !strings.Contains(body["detail"], "o/r/pdf") || strings.Contains(body["detail"], "--yes") {
+		t.Errorf("body = %v", body)
+	}
+
+	rr = postJSON(t, s.handleSkillInstall, "/api/skills/install", `{"name":"pdf","confirm":true}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("confirmed install: status = %d (%s)", rr.Code, rr.Body.String())
+	}
+}

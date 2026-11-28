@@ -3,15 +3,12 @@ package server
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/yeasy/ask/internal/config"
-	"github.com/yeasy/ask/internal/filesystem"
 	"github.com/yeasy/ask/internal/skill"
-	"gopkg.in/yaml.v3"
 )
 
 // The server never changes the process working directory. The project root is
@@ -19,14 +16,9 @@ import (
 // config files are read from <root>/ask.yaml, relative skill directories are
 // resolved against <root>, and CLI subprocesses run with cmd.Dir = <root>.
 //
-// internal/config only exposes cwd-relative LoadConfig/Save, so the small
-// helpers below mirror its behavior (symlink and size guards, default
-// merging, atomic writes) for an explicit directory.
-
-const (
-	projectConfigFile = "ask.yaml"
-	maxProjectFile    = 1 << 20 // 1MB, same limit as internal/config
-)
+// Config and lock files are loaded with internal/config's directory-based
+// APIs, so symlink/size guards, default merging and secret stripping are
+// identical to the CLI.
 
 // ProjectRoot returns the directory the server currently operates on.
 func (s *Server) ProjectRoot() string {
@@ -56,96 +48,33 @@ func (s *Server) SetProjectRoot(dir string) error {
 	return nil
 }
 
-// readRegularFile reads a regular (non-symlink) file with a size limit.
-func readRegularFile(path string, maxSize int64) ([]byte, error) {
-	linfo, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing to read non-regular file: %s", path)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing to read non-regular file: %s", path)
-	}
-	if info.Size() > maxSize {
-		return nil, fmt.Errorf("file too large: %s", path)
-	}
-	return io.ReadAll(io.LimitReader(f, maxSize))
-}
-
 // loadProjectConfig loads <root>/ask.yaml. When the file does not exist it
 // returns the default configuration and exists=false; it never creates it.
 func loadProjectConfig(root string) (cfg *config.Config, exists bool, err error) {
-	data, err := readRegularFile(filepath.Join(root, projectConfigFile), maxProjectFile)
+	cfg, err = config.LoadConfigFrom(root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			def := config.DefaultConfig()
 			return &def, false, nil
 		}
-		return nil, false, err
+		return nil, true, fmt.Errorf("load %s: %w", config.ConfigFileName, err)
 	}
-	var c config.Config
-	if err := yaml.Unmarshal(data, &c); err != nil {
-		return nil, true, fmt.Errorf("parse %s: %w", projectConfigFile, err)
-	}
-	mergeConfigDefaults(&c)
-	return &c, true, nil
-}
-
-// mergeConfigDefaults mirrors config.mergeDefaults: default repositories and
-// tool targets are added when missing.
-func mergeConfigDefaults(cfg *config.Config) {
-	have := make(map[string]bool, len(cfg.Repos))
-	for _, r := range cfg.Repos {
-		have[r.Name] = true
-	}
-	for _, r := range config.DefaultConfig().Repos {
-		if !have[r.Name] {
-			cfg.Repos = append(cfg.Repos, r)
-		}
-	}
-	haveTarget := make(map[string]bool, len(cfg.ToolTargets))
-	for _, t := range cfg.ToolTargets {
-		haveTarget[t.Name] = true
-	}
-	for _, t := range config.DefaultToolTargets() {
-		if !haveTarget[t.Name] {
-			cfg.ToolTargets = append(cfg.ToolTargets, t)
-		}
-	}
+	return cfg, true, nil
 }
 
 // saveProjectConfig atomically writes cfg to <root>/ask.yaml.
 func saveProjectConfig(root string, cfg *config.Config) error {
-	data, err := yaml.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	return filesystem.AtomicWriteFile(filepath.Join(root, projectConfigFile), data, 0600)
+	return cfg.SaveTo(root)
 }
 
 // loadProjectLock loads <root>/ask.lock, returning nil if it is missing or
 // unreadable (the lock file only provides optional metadata to the UI).
 func loadProjectLock(root string) *config.LockFile {
-	data, err := readRegularFile(filepath.Join(root, config.LockFileName), maxProjectFile)
+	lock, err := config.LoadLockFileFrom(root)
 	if err != nil {
 		return nil
 	}
-	var lock config.LockFile
-	if err := yaml.Unmarshal(data, &lock); err != nil {
-		return nil
-	}
-	return &lock
+	return lock
 }
 
 // resolveIn resolves a configured directory against the project root. Paths

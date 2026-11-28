@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -123,6 +124,40 @@ func runCLI(r *http.Request, root string, args ...string) (string, error) {
 	}
 	log.Printf("ask %s: ok", strings.Join(args, " "))
 	return output, nil
+}
+
+// registryConfirmationMarker is printed by `ask skill install` when a name was
+// resolved through a remote registry and needs explicit consent (--yes).
+const registryConfirmationMarker = "re-run with --yes"
+
+// needsRegistryConfirmation reports whether a failed install only needs the
+// user's consent to proceed.
+func needsRegistryConfirmation(output string) bool {
+	return strings.Contains(output, registryConfirmationMarker)
+}
+
+// writeConfirmationRequired answers 409 with code "confirmation_required" and
+// the CLI's explanation (which names the resolved source), so the UI can ask
+// the user and retry with {"confirm": true}.
+func writeConfirmationRequired(w http.ResponseWriter, output string) {
+	detail := ""
+	for _, line := range strings.Split(sanitizeOutput(output), "\n") {
+		if strings.Contains(line, registryConfirmationMarker) {
+			detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Error:"))
+			if i := strings.Index(detail, "; "+registryConfirmationMarker); i > 0 {
+				detail = detail[:i] + "."
+			}
+			break
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error":  "This skill was found via a remote registry and needs your confirmation",
+		"code":   "confirmation_required",
+		"detail": detail,
+	})
 }
 
 // writeCLIError writes a JSON error for a failed subprocess, including the

@@ -460,18 +460,34 @@ func mergeDefaults(cfg *Config) {
 	}
 }
 
+// ConfigFileName is the project configuration file name.
+const ConfigFileName = "ask.yaml"
+
 // LoadConfig loads the current ask.yaml configuration
 func LoadConfig() (*Config, error) {
-	return loadConfigFromPath("ask.yaml")
+	return loadConfigFromPath(ConfigFileName)
+}
+
+// LoadConfigFrom loads <dir>/ask.yaml with the same validation, legacy-token
+// handling and default merging as LoadConfig. A missing file is reported as
+// an error wrapping os.ErrNotExist so callers can fall back to DefaultConfig.
+func LoadConfigFrom(dir string) (*Config, error) {
+	return loadConfigFromPath(filepath.Join(dir, ConfigFileName))
 }
 
 // Save saves the configuration to ask.yaml atomically
 func (c *Config) Save() error {
+	return c.SaveTo(".")
+}
+
+// SaveTo atomically writes the configuration to <dir>/ask.yaml, never
+// persisting secrets.
+func (c *Config) SaveTo(dir string) error {
 	data, err := marshalConfig(c)
 	if err != nil {
 		return err
 	}
-	return filesystem.AtomicWriteFile("ask.yaml", data, 0600)
+	return filesystem.AtomicWriteFile(filepath.Join(dir, ConfigFileName), data, 0600)
 }
 
 // RemoveSkill removes a skill from the configuration

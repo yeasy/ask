@@ -1834,6 +1834,7 @@ button.recent-skill-card {
   color: var(--text-secondary);
   line-height: 1.6;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 /* File tree */

@@ -233,11 +233,12 @@
     // API
     // ------------------------------------------------------------------
     class ApiError extends Error {
-        constructor(message, { status = 0, detail = '' } = {}) {
+        constructor(message, { status = 0, detail = '', code = '' } = {}) {
             super(message);
             this.name = 'ApiError';
             this.status = status;
             this.detail = detail || '';
+            this.code = code || '';
         }
     }
 
@@ -264,7 +265,7 @@
         }
         if (!res.ok) {
             const message = (data && data.error) || `Request failed (HTTP ${res.status})`;
-            throw new ApiError(message, { status: res.status, detail: data && data.detail });
+            throw new ApiError(message, { status: res.status, detail: data && data.detail, code: data && data.code });
         }
         return data;
     }
@@ -310,7 +311,7 @@
     }
 
     function toastError(err, fallback) {
-        if (err && err.name === 'AbortError') return;
+        if (err && (err.name === 'AbortError' || err.cancelled)) return;
         const message = (err && err.message) || fallback || 'Something went wrong';
         const opts = { type: 'error', detail: err && err.detail };
         if (err && err.status === 401) {
@@ -991,6 +992,26 @@
         openModal('install-skill-modal', ref ? 'button[type="submit"]' : '#install-skill-name');
     }
 
+    // installSkill posts an install request. Skills that were resolved through
+    // a remote registry (SkillHub) need explicit consent before ASK installs
+    // them, so the server answers 409 "confirmation_required" and we ask.
+    async function installSkill(body) {
+        try {
+            return await api('/api/skills/install', { method: 'POST', body });
+        } catch (err) {
+            if (!(err instanceof ApiError) || err.code !== 'confirmation_required') throw err;
+            const ok = await showConfirm('Install from SkillHub?',
+                `${err.detail || err.message}\n\nOnly continue if you trust this source.`,
+                { confirmLabel: 'Install' });
+            if (!ok) {
+                const cancelled = new ApiError('Installation cancelled');
+                cancelled.cancelled = true;
+                throw cancelled;
+            }
+            return api('/api/skills/install', { method: 'POST', body: { ...body, confirm: true } });
+        }
+    }
+
     async function performInstall(form) {
         const name = byId('install-skill-name').value.trim();
         const agent = byId('install-skill-agent').value;
@@ -1002,7 +1023,7 @@
             try {
                 const body = { name };
                 if (agent) body.agent = agent;
-                await api('/api/skills/install', { method: 'POST', body });
+                await installSkill(body);
                 closeModal('install-skill-modal');
                 toast(`Installed ${name}`, { type: 'success' });
                 await refreshAfterSkillChange();
@@ -1349,7 +1370,7 @@
         const ref = skill && skill.url && /^https:\/\/github\.com\//i.test(skill.url) ? skill.url : name;
         await withBusy(btn, null, async () => {
             try {
-                await api('/api/skills/install', { method: 'POST', body: { name: ref, agent } });
+                await installSkill({ name: ref, agent });
                 toast(`Installed ${name} for ${agent}`, { type: 'success' });
                 await refreshAfterSkillChange();
                 if (state.detailSkill === name) renderSyncBadges(name);

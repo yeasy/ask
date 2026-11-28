@@ -105,6 +105,12 @@ func (c *ReposCache) IsStale(repoName string, ttl time.Duration) bool {
 // updating the same cached repository.
 const cacheLockTimeout = 5 * time.Minute
 
+// RepoDirName returns the directory name used for a cached repository,
+// so callers that only know the cache root can locate a repo's checkout.
+func RepoDirName(repoName string) string {
+	return sanitizeRepoName(repoName)
+}
+
 // RepoPath returns the on-disk path of a cached repository.
 func (c *ReposCache) RepoPath(repoName string) string {
 	return filepath.Join(c.baseDir, sanitizeRepoName(repoName))

@@ -142,6 +142,11 @@ func LoadLockFile() (*LockFile, error) {
 	return loadLockFromPath(LockFileName)
 }
 
+// LoadLockFileFrom loads <dir>/ask.lock. A missing file yields an empty lock.
+func LoadLockFileFrom(dir string) (*LockFile, error) {
+	return loadLockFromPath(filepath.Join(dir, LockFileName))
+}
+
 // marshal writes the lock at the current schema version. While any legacy
 // entry remains (not yet reinstalled), the file keeps version 1 so those
 // entries are still recognized as imprecise on the next load.

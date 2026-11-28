@@ -17,16 +17,45 @@ const (
 	logFileName = "ask.log"
 )
 
+// ServeArgs are the arguments `ask service start` passes to the background
+// `ask serve` process. They are also used to recognize that process again.
+var ServeArgs = []string{"serve", "--no-open"}
+
 // Manager handles service process management
 type Manager struct {
 	homeDir string
+	// isServe reports whether a live PID belongs to the ASK service. It is
+	// a field so tests can substitute it.
+	isServe func(pid int) bool
 }
 
 // NewManager creates a new service manager
 func NewManager(homeDir string) *Manager {
 	return &Manager{
 		homeDir: homeDir,
+		isServe: isServeProcess,
 	}
+}
+
+// IsServeCommandLine reports whether a process command line is the ASK
+// background service, i.e. "<ask executable> serve --no-open [flags]".
+func IsServeCommandLine(cmdline string) bool {
+	return strings.Contains(cmdline, " "+strings.Join(ServeArgs, " "))
+}
+
+// IsService reports whether pid is a running ASK background service. A PID
+// file can outlive its process and the PID can be reused by an unrelated
+// program, so both liveness and the command line are checked before the PID
+// is trusted (e.g. before sending it a signal).
+func (m *Manager) IsService(pid int) bool {
+	if !m.IsRunning(pid) {
+		return false
+	}
+	check := m.isServe
+	if check == nil {
+		check = isServeProcess
+	}
+	return check(pid)
 }
 
 // GetPIDFilePath returns the path to the PID file
@@ -79,7 +108,9 @@ func (m *Manager) ClearPID() error {
 	return os.Remove(m.GetPIDFilePath())
 }
 
-// GetStatus returns the status of the service (pid, running, error)
+// GetStatus returns the status of the service (pid, running, error). A PID
+// file whose process has exited, or whose PID now belongs to a different
+// program, is treated as stale and removed.
 func (m *Manager) GetStatus() (int, bool, error) {
 	pid, err := m.ReadPID()
 	if os.IsNotExist(err) {
@@ -89,8 +120,7 @@ func (m *Manager) GetStatus() (int, bool, error) {
 		return 0, false, err
 	}
 
-	running := m.IsRunning(pid)
-	if !running {
+	if !m.IsService(pid) {
 		// Stale PID file
 		_ = m.ClearPID()
 		return 0, false, nil

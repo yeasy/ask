@@ -10,10 +10,34 @@
 
 ---
 
+## 安装脚本（推荐）
+
+**macOS 与 Linux：**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yeasy/ask/main/install.sh | sh
+```
+
+**Windows（PowerShell）：**
+
+```powershell
+irm https://raw.githubusercontent.com/yeasy/ask/main/install.ps1 | iex
+```
+
+脚本会下载适合当前系统和架构的最新版本，用 `checksums.txt` 校验后安装，不需要 `sudo` 或管理员权限：
+
+| | 默认位置 | 选项 |
+|---|---|---|
+| `install.sh` | `/usr/local/bin`（可写时），否则 `~/.local/bin` | `ASK_VERSION=1.12.2`、`ASK_INSTALL_DIR=<目录>` |
+| `install.ps1` | `%LOCALAPPDATA%\Programs\ask`（自动加入用户 `PATH`） | `$env:ASK_VERSION`、`$env:ASK_INSTALL_DIR` |
+
+再次运行同一条命令即可升级。
+
+---
+
 ## macOS 与 Linux（Homebrew）
 
 ```bash
-brew tap yeasy/tap
 brew install --cask yeasy/tap/ask          # 命令行工具
 brew install --cask yeasy/tap/ask-desktop  # 桌面应用（仅 macOS）
 ```
@@ -24,6 +48,9 @@ brew install --cask yeasy/tap/ask-desktop  # 桌面应用（仅 macOS）
 brew upgrade --cask yeasy/tap/ask
 ```
 
+> [!NOTE]
+> `ask` 早期以 Homebrew formula 发布，停留在 1.9.9。`brew update` 会自动迁移到 cask；如果没有迁移，请运行 `brew uninstall --formula ask && brew install --cask yeasy/tap/ask`。
+
 ---
 
 ## Linux
@@ -33,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 发布包命名为 `ask_<version>_<os>_<arch>.tar.gz`，并列在 `checksums.txt` 中。安装前请先校验下载内容：
 
 ```bash
-VERSION=1.12.1
+VERSION=1.12.2
 ARCH=amd64   # 或 arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
@@ -61,20 +88,23 @@ ask version
 
 ## Windows
 
-1. 从 [Releases](https://github.com/yeasy/ask/releases) 下载 `ask_<version>_windows_amd64.zip`（或 `_arm64.zip`）
-2. 解压 zip 文件
-3. 把解压目录加入 `PATH`
+推荐使用[安装脚本](#安装脚本推荐)。手动安装：从 [Releases](https://github.com/yeasy/ask/releases) 下载 `ask_<version>_windows_amd64.zip`（或 `_arm64.zip`），解压出 `ask.exe`，放到 `PATH` 中的某个目录。
 
-### 使用 PowerShell
+---
 
-```powershell
-$Version = "1.12.1"
-Invoke-WebRequest -Uri "https://github.com/yeasy/ask/releases/download/v$Version/ask_${Version}_windows_amd64.zip" -OutFile "ask.zip"
-Expand-Archive -Path "ask.zip" -DestinationPath "C:\tools\ask"
+## 下载文件的安全提示
 
-# 加入 PATH（需以管理员身份运行）
-[Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\tools\ask", "Machine")
-```
+ASK 的二进制目前还没有代码签名。操作系统只检查被浏览器标记为“来自互联网”的文件，所以通过安装脚本、Homebrew（安装后会清除该标记）或 `go install` 安装都不会弹出提示。对于在浏览器中下载的文件：
+
+- **macOS**（“Apple 无法验证……”）：清除下载标记后即可正常运行或打开：
+  ```bash
+  xattr -d com.apple.quarantine ./ask
+  xattr -dr com.apple.quarantine /Applications/ask-desktop.app
+  ```
+  也可以先打开一次，再到 **系统设置 > 隐私与安全性** 点击 **仍要打开**。
+- **Windows**（“Windows 已保护你的电脑”）：点击 **更多信息 > 仍要运行**；或者在运行前右键下载的 zip，选择 **属性**，勾选 **解除锁定** 后重新解压。
+
+手动下载的文件请先用 `checksums.txt` 校验。
 
 ---
 

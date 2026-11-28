@@ -56,6 +56,16 @@ homebrew_casks:
     directory: Casks
     homepage: "https://github.com/yeasy/ask"
     description: "Agent Skills Kit - The Package Manager for Agent Skills"
+    # The binary is not Developer ID-signed. Homebrew quarantines cask
+    # downloads, so without this macOS Gatekeeper refuses to run `ask`
+    # ("Apple could not verify ..."). Formulae and `curl | sh` installs are
+    # never quarantined; this gives cask users the same experience.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/ask"], must_succeed: false
+          end
 
 nfpms:
   - file_name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"

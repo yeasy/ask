@@ -10,10 +10,34 @@ This guide covers all methods of installing ASK on your system.
 
 ---
 
+## Install Script (recommended)
+
+**macOS and Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yeasy/ask/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/yeasy/ask/main/install.ps1 | iex
+```
+
+The scripts download the latest release for your OS and architecture, verify it against `checksums.txt`, and install it without `sudo` or administrator rights:
+
+| | Default location | Options |
+|---|---|---|
+| `install.sh` | `/usr/local/bin` if writable, otherwise `~/.local/bin` | `ASK_VERSION=1.12.2`, `ASK_INSTALL_DIR=<dir>` |
+| `install.ps1` | `%LOCALAPPDATA%\Programs\ask` (added to your user `PATH`) | `$env:ASK_VERSION`, `$env:ASK_INSTALL_DIR` |
+
+Run the same command again to upgrade.
+
+---
+
 ## macOS and Linux (Homebrew)
 
 ```bash
-brew tap yeasy/tap
 brew install --cask yeasy/tap/ask          # CLI
 brew install --cask yeasy/tap/ask-desktop  # Desktop app (macOS only)
 ```
@@ -24,6 +48,9 @@ To update:
 brew upgrade --cask yeasy/tap/ask
 ```
 
+> [!NOTE]
+> `ask` used to be a Homebrew formula, which stopped at 1.9.9. `brew update` migrates it to the cask; if it does not, run `brew uninstall --formula ask && brew install --cask yeasy/tap/ask`.
+
 ---
 
 ## Linux
@@ -33,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 Release archives are named `ask_<version>_<os>_<arch>.tar.gz` and listed in `checksums.txt`. Verify the download before installing:
 
 ```bash
-VERSION=1.12.1
+VERSION=1.12.2
 ARCH=amd64   # or arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
@@ -61,20 +88,23 @@ ask version
 
 ## Windows
 
-1. Download `ask_<version>_windows_amd64.zip` (or `_arm64.zip`) from [Releases](https://github.com/yeasy/ask/releases)
-2. Extract the zip file
-3. Add the directory to your `PATH`
+Use the [install script](#install-script-recommended). To install by hand, download `ask_<version>_windows_amd64.zip` (or `_arm64.zip`) from [Releases](https://github.com/yeasy/ask/releases), extract `ask.exe`, and put it in a directory on your `PATH`.
 
-### Using PowerShell
+---
 
-```powershell
-$Version = "1.12.1"
-Invoke-WebRequest -Uri "https://github.com/yeasy/ask/releases/download/v$Version/ask_${Version}_windows_amd64.zip" -OutFile "ask.zip"
-Expand-Archive -Path "ask.zip" -DestinationPath "C:\tools\ask"
+## Security Prompts on Downloaded Files
 
-# Add to PATH (run as Administrator)
-[Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\tools\ask", "Machine")
-```
+ASK's binaries are not yet code-signed. The operating system only checks files that a browser marks as downloaded from the internet, so the install script, Homebrew (which clears the mark after installing) and `go install` never show a prompt. For files downloaded in a browser:
+
+- **macOS** ("Apple could not verify …"): clear the download mark, then run the binary or open the app normally:
+  ```bash
+  xattr -d com.apple.quarantine ./ask
+  xattr -dr com.apple.quarantine /Applications/ask-desktop.app
+  ```
+  Or open it once, then choose **System Settings > Privacy & Security > Open Anyway**.
+- **Windows** ("Windows protected your PC"): choose **More info > Run anyway**, or before running it, right-click the downloaded zip, choose **Properties**, tick **Unblock** and extract again.
+
+Always verify a manual download against `checksums.txt` first.
 
 ---
 

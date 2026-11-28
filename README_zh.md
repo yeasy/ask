@@ -100,15 +100,23 @@ make install-wails && make build-desktop && ./build/bin/ask-desktop
 
 ### 1. 安装
 
-**Homebrew (macOS/Linux):**
+**安装脚本（macOS/Linux）：**
 ```bash
-brew tap yeasy/tap
-brew install --cask yeasy/tap/ask          # 命令行版本
-brew install --cask yeasy/tap/ask-desktop  # 桌面应用 (仅 macOS)
+curl -fsSL https://raw.githubusercontent.com/yeasy/ask/main/install.sh | sh
 ```
 
-> [!NOTE]
-> **macOS 用户请注意**：首次打开 `ask-desktop` 时若提示"无法验证开发者"，请前往 **系统设置 > 隐私与安全性**，在"安全性"区域点击 **"仍要打开" (Open Anyway)** 即可正常运行。
+**Windows（PowerShell）：**
+```powershell
+irm https://raw.githubusercontent.com/yeasy/ask/main/install.ps1 | iex
+```
+
+**Homebrew（macOS/Linux）：**
+```bash
+brew install --cask yeasy/tap/ask          # 命令行
+brew install --cask yeasy/tap/ask-desktop  # 桌面应用（仅 macOS）
+```
+
+安装脚本会校验发布包的 checksum，不需要 `sudo` 或管理员权限。通过脚本、Homebrew 或 `go install` 安装都不会弹出安全提示；只有在浏览器中下载的文件才会触发 macOS Gatekeeper 或 Windows SmartScreen，处理方法见[安装文档](docs/installation_zh.md#下载文件的安全提示)。
 
 **Go Install（需要 Go 1.26+）:**
 ```bash
@@ -123,8 +131,7 @@ make build && mv ask /usr/local/bin/
 make build-desktop # 构建桌面应用（需要 Wails）
 ```
 
-**二进制 / 手动安装 (Windows / Linux / Desktop):**
-请前往 [Releases](https://github.com/yeasy/ask/releases) 页面下载对应系统的预编译二进制文件或桌面应用。
+**手动下载：** 压缩包、`.deb`/`.rpm` 安装包和桌面应用都在 [Releases](https://github.com/yeasy/ask/releases) 页面，附带 `checksums.txt`。
 
 
 

@@ -78,6 +78,10 @@ jobs:
         with:
           version: v2.15.0
 
+      # shellcheck is preinstalled on GitHub's Ubuntu runners.
+      - name: Check install script
+        run: shellcheck -s sh install.sh
+
   web:
     name: Web UI
     runs-on: ubuntu-latest

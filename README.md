@@ -100,15 +100,23 @@ make install-wails && make build-desktop && ./build/bin/ask-desktop
 
 ### 1. Install
 
+**Install script (macOS/Linux):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/yeasy/ask/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/yeasy/ask/main/install.ps1 | iex
+```
+
 **Homebrew (macOS/Linux):**
 ```bash
-brew tap yeasy/tap
-brew install --cask yeasy/tap/ask          # CLI version
+brew install --cask yeasy/tap/ask          # CLI
 brew install --cask yeasy/tap/ask-desktop  # Desktop App (macOS only)
 ```
 
-> [!NOTE]
-> **macOS Users**: When opening `ask-desktop` for the first time, if you see an "unidentified developer" warning, please go to **System Settings > Privacy & Security**, and click **"Open Anyway"** in the Security section.
+The scripts verify the release checksum and need no `sudo` or administrator rights. Installs from the scripts, Homebrew and `go install` run without a security prompt. Only files downloaded in a browser trigger macOS Gatekeeper or Windows SmartScreen; see [Installation](docs/installation.md#security-prompts-on-downloaded-files).
 
 **Go Install (Go 1.26+):**
 ```bash
@@ -123,8 +131,7 @@ make build && mv ask /usr/local/bin/
 make build-desktop  # Build Desktop App (requires Wails)
 ```
 
-**Binary / Manual Install (Windows / Linux / Desktop):**
-Download the latest pre-compiled binary or Desktop App for your system from [Releases](https://github.com/yeasy/ask/releases).
+**Manual download:** archives, `.deb`/`.rpm` packages and the Desktop App are on the [Releases](https://github.com/yeasy/ask/releases) page, with `checksums.txt`.
 
 
 ### 2. Initialize

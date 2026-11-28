@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- One-line installers: `install.sh` (macOS/Linux) and `install.ps1` (Windows) download the latest release, verify it against `checksums.txt`, and install without `sudo` or administrator rights. Downloads made this way are not quarantined, so the unsigned binaries run without a Gatekeeper or SmartScreen prompt.
+
+### Fixed
+- Homebrew: the `ask` and `ask-desktop` casks clear macOS quarantine after installing, so `ask` is no longer blocked with "Apple could not verify …". The stale `ask` formula (stuck at 1.9.9) was removed from the tap and migrates to the cask on `brew update`.
+
 ## [1.12.2] - 2026-11-28
 
 ### Upgrade notes

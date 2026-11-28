@@ -34,7 +34,7 @@ make install-wails   # Wails CLI at the version pinned in go.mod
 make build-desktop   # Output in build/bin/
 ```
 
-The desktop app reopens the project root you used last. It talks to the server in-process, so it needs no login link.
+The desktop app opens the GUI when launched without a command (double-click, Dock or Start menu) and reopens the project root you used last. It talks to the server in-process, so it needs no login link. Desktop downloads come with `ask-desktop-checksums.txt` for verification.
 
 ## Features
 
@@ -44,7 +44,7 @@ The desktop app reopens the project root you used last. It talks to the server i
 
 ### 2. Skills
 - **Search** across the synced repository cache first and then the configured sources; sources that fail or time out are shown as warnings instead of failing the search.
-- **Install** with one click. Skills that are found only through SkillHub ask for your confirmation before they are installed.
+- **Install** with one click, or by pasting an `https://` GitHub URL or `owner/repo[/path][@ref]`. Skills that are found only through SkillHub ask for your confirmation before they are installed.
 - **Uninstall** with a confirmation dialog.
 - **Details:** rendered `SKILL.md`, the skill's files, and which agents it is linked into; add an installed skill to another enabled agent without downloading it again. Symlinked skills (agent directories linked to the central store) are listed and readable.
 - **Filter** installed skills by agent.
@@ -65,7 +65,7 @@ The desktop app reopens the project root you used last. It talks to the server i
 ![Settings](images/settings.png)
 
 - **Theme** (system, light, dark), **language** (English, 中文) and **auto-refresh interval**.
-- **Project root:** the directory whose `ask.yaml` and agent folders the UI manages. Switching the root does not create an `ask.yaml` there; one is written only when you change something.
+- **Project root:** the directory whose `ask.yaml` and agent folders the UI manages. Switching the root does not create an `ask.yaml` there; one is written only when you change something, and a `skills_dir` inside the project is stored as a relative path.
 - **Clear cache:** clears cached GitHub API and search results and the repository index. Cloned repositories are kept; use **Sync** to refresh them.
 
 Keyboard support: `/` focuses search, `Escape` closes dialogs, and dialogs trap focus.
@@ -91,4 +91,7 @@ The server only listens on the loopback interface. Only the browser that opened 
 
 - Errors are JSON: `{"error": "…", "detail": "…"}`. `detail` is a sanitized, secret-redacted summary of the CLI output.
 - Installing a SkillHub-resolved name returns `409` with `"code": "confirmation_required"`; the UI asks you and retries with confirmation.
-- `GET /api/skills/search` returns `{"results": [...], "source": "local" | "remote", "warnings": [...]}`; each result carries the exact `install` reference (`owner/repo/path`).
+- `GET /api/skills/search` returns `{"results": [...], "source": "local" | "remote", "warnings": [...]}`; each result carries the exact `install` reference (`owner/repo/path`). Items of `GET /api/skills` carry an `install` reference too.
+- `POST /api/skills/install` accepts a skill name, `owner/repo[/path][@ref]` or an `https://` URL; flags and local paths are rejected.
+- `POST /api/skills/link` with `{"name": "…", "agent": "…"}` links an installed skill into another enabled agent without downloading it again. It answers `409` if something not created by ASK is already there and `404` with `"code": "not_installed"` if the skill is not installed.
+- Uninstalling a skill that is not installed returns `404`.

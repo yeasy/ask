@@ -2,7 +2,7 @@
 
 Complete reference for all ASK commands. Run `ask <command> --help` for the authoritative flag list of your installed version.
 
-**Shortcuts.** `ask install` (aliases `ask add`, `ask i`), `ask list`, `ask search`, `ask uninstall`, `ask update` and `ask check` are shortcuts for the matching `ask skill …` command; `ask sync` is a shortcut for `ask repo sync`. `ask skills` is an alias for `ask skill`.
+**Shortcuts.** `ask install` (aliases `ask add`, `ask i`), `ask list`, `ask search`, `ask uninstall`, `ask update`, `ask outdated` and `ask check` are shortcuts for the matching `ask skill …` command; `ask sync` is a shortcut for `ask repo sync`. `ask skills` is an alias for `ask skill`.
 
 ---
 
@@ -117,7 +117,7 @@ ask skill install some-name --yes                                  # Confirm a S
 - `--agent, -a`: Target agent(s) (comma-separated or repeated; 19 agents, e.g. `claude`, `cursor`, `codex`)
 - `--global, -g`: Install to the global directory (`~/.ask/skills`)
 - `--repo, -r`: Install skill(s) from a specific configured repository (all of them when no names are given)
-- `--force`: Replace an installed skill that came from a different source or version, or a directory ASK did not install
+- `--force`: Replace an installed skill that came from a different source or version, a locally modified copy, a directory ASK did not install, or a real (non-symlink) file or folder in an agent skills directory
 - `--yes, -y`: Do not prompt; confirm skills resolved via a remote registry (SkillHub)
 - `--min-score`: Minimum acceptable trust grade, `A`–`F` (default `D`)
 - `--allow-untrusted`: Install even if the trust grade is below `--min-score`, including grade F (prints a prominent warning)
@@ -130,9 +130,9 @@ ask skill install some-name --yes                                  # Confirm a S
 4. Renames the staged copy into `.agent/skills/<name>/` atomically and links it into every target agent directory. `.git` is never copied.
 5. Records the source in `ask.yaml` and pins the exact commit and content hash in `ask.lock`, under an inter-process lock.
 
-A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Without `--agent`, skills go to `.agent/skills/` and are linked into the agent directories enabled in `ask.yaml`.
+A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Skills always go to `.agent/skills/` (staged in `.agent/skills/.ask-staging/`) and are linked into the agent directories enabled in `ask.yaml`, or into the agents given with `--agent`. Project installs, with or without `--agent`, create `ask.yaml` if it is missing and always record the skill in `ask.lock`. Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.35 the whole commit is checked out instead of only the skill directory).
 
-**Restoring (no arguments):** installs every skill exactly as recorded in `ask.lock` (falling back to `ask.yaml` when there is no lock file), at the locked commits and with content-hash verification. Names are never re-resolved remotely. See also [`ask lock-install`](#ask-lock-install).
+**Restoring (no arguments):** installs every skill exactly as recorded in `ask.lock` (falling back to `ask.yaml` when there is no lock file), at the locked commits and with content-hash verification. Names are never re-resolved remotely. Locally modified skills are reported and kept (exit 1) unless `--force` is given. See also [`ask lock-install`](#ask-lock-install).
 
 ---
 
@@ -209,11 +209,13 @@ ask skill update                  # Update all skills
 ask skill update <skill>...       # Update specific skills
 ask skill update --latest         # Move tag-pinned skills to the newest semver tag
 ask skill update --dry-run        # Show what would change
+ask skill update --force pdf      # Update pdf even though its files were modified locally
 ```
 
 **Flags:**
 - `--latest`: Move tag- or commit-pinned skills to the newest semver tag
 - `--dry-run`: Show what would be updated without changing anything
+- `--force`: Discard local modifications and replace conflicting files in agent directories
 - `--global, -g`: Update global skills
 - `--min-score`, `--allow-untrusted`: Trust gate, as for `install`
 
@@ -221,6 +223,7 @@ ask skill update --dry-run        # Show what would change
 - Skills that track a branch (or the default branch) move to its latest commit; skills pinned to a tag or commit stay pinned unless `--latest` is given
 - Queries remotes in parallel with `git ls-remote` (no clone) and never runs git inside installed skills
 - Updates go through the normal install pipeline: exact fetch, trust-score check, atomic replacement and an updated `ask.lock` entry
+- A skill whose installed files were modified locally is not replaced without `--force`; the other skills are still updated and the command exits 1
 
 ---
 
@@ -229,7 +232,7 @@ ask skill update --dry-run        # Show what would change
 Check which skills have updates available.
 
 ```bash
-ask skill outdated
+ask skill outdated          # or: ask outdated
 ask skill outdated --json
 ```
 
@@ -253,13 +256,15 @@ ask skill outdated --json
 Scan skills for security risks and SKILL.md format problems. `ask check` is a shortcut.
 
 ```bash
-ask check [skill-path | project-path | owner/repo[/path]] [flags]
+ask check [skill-path | project-path | URL] [flags]
+ask check --remote <owner/repo[/path][@ref] | configured-repo/skill> [flags]
 ```
 
 **Targets:**
 - A directory containing `SKILL.md` is scanned as one skill.
 - Any other directory is scanned as a project: every skill in `.agent/skills`, `skills/`, agent directories (`.claude/skills`, …) and the tree below it. Without an argument the current directory is used.
-- `owner/repo[/path]` or `https://github.com/owner/repo` is cloned to a temporary directory and scanned (not possible with `--offline`). Configuration files inside the clone are never trusted.
+- Remote repositories are scanned only when you ask explicitly: an `https://`, `http://`, `ssh://` or `git@` URL (browser URLs such as `https://github.com/owner/repo/tree/main/skills/pdf` work), or `--remote` with any source `ask install` accepts (`owner/repo[/path][@ref]`, `<configured-repo>/<skill>`). The source is resolved like an install and only the requested directory is fetched (not possible with `--offline`). Configuration files inside the fetched tree are never trusted.
+- A local path that does not exist is an error (exit 2) with a hint to use `--remote`; it is never cloned implicitly.
 
 **Examples:**
 
@@ -267,9 +272,10 @@ ask check [skill-path | project-path | owner/repo[/path]] [flags]
 ask check ./my-skill
 ask check . --ci                                   # Fail on warnings and criticals
 ask check . --format sarif -o ask.sarif            # SARIF for GitHub Code Scanning
-ask check anthropics/skills/skills/pdf --format json > pdf.json
+ask check --remote anthropics/skills/skills/pdf --format json > pdf.json
+ask check https://github.com/anthropics/skills/tree/main/skills/pdf
 ask check ./my-skill -o report.html                # Format inferred from the extension
-ask check ./third-party-skill --strict             # Ignore inline ask:ignore comments
+ask check ./third-party-skill --strict             # Ignore inline comments and project configs
 ask check ./my-skill --watch                       # Re-check on every change
 ```
 
@@ -278,9 +284,11 @@ ask check ./my-skill --watch                       # Re-check on every change
 - `--severity`: Minimum severity to report and, with `--ci`, to fail on: `info`, `warning` (default), `critical`
 - `--format`: `console` (default), `json`, `html`, `markdown`, `sarif`. Without `-o` the report is printed to stdout; progress messages go to stderr
 - `--output, -o`: Write the report to a file; without `--format` the format follows the extension (`.json`, `.sarif`, `.html`, otherwise Markdown)
-- `--config`: Trusted `.askcheck.yaml` with suppressions and custom rules
-- `--strict`: Ignore inline `ask:ignore` comments (recommended for third-party skills)
-- `--watch`: Re-check on file changes
+- `--config`: Fully trusted `.askcheck.yaml` with suppressions and custom rules (replaces `~/.ask/askcheck.yaml` and the project config)
+- `--strict`: Ignore inline `ask:ignore` comments and implicit project `.askcheck.yaml` files (recommended for third-party skills)
+- `--remote`: Treat the target as a remote source and fetch it
+- `--timeout`: Scan time limit per skill (default `60s`, `0` disables); when exceeded the scan fails closed with `SCAN-INCOMPLETE` (exit 2)
+- `--watch`: Re-check on file changes (local targets only)
 
 **Exit codes:**
 
@@ -288,11 +296,17 @@ ask check ./my-skill --watch                       # Re-check on every change
 | :---: | :--- |
 | `0` | No finding at or above the fail threshold |
 | `1` | Findings at or above the fail threshold (CRITICAL by default; `--severity` with `--ci`) |
-| `2` | Usage error, target not found, or a skill could not be scanned |
+| `2` | Usage error (unknown flag, too many arguments, bad value), target not found, no skills found with `--ci`, or an incomplete scan: unreadable content, scan budget or file limit exceeded, or `--timeout` reached |
 
-**Suppressions.** A trusted `.askcheck.yaml` (`--config`, else the project root's or `./.askcheck.yaml`, else `~/.ask/askcheck.yaml`) may suppress any finding by rule ID, path or both. A `.askcheck.yaml` inside a skill may only add rules and silence INFO rules. Inline `ask:ignore RULE-ID reason` comments suppress non-CRITICAL findings on that line and the next. Suppressed findings are always listed separately.
+**Configuration and suppressions.**
+- *Fully trusted:* `--config FILE`, else `~/.ask/askcheck.yaml`. May suppress any finding by rule ID, path or both.
+- *Project:* an implicit `.askcheck.yaml` in the project root or the current directory. May suppress INFO and WARNING findings but never CRITICAL ones (nor `CONFIG-*`/`SCAN-*`); ignored with `--strict` and for remote targets.
+- *Bundled:* a `.askcheck.yaml` inside a skill may only add rules and silence INFO rules.
+- *Inline:* `ask:ignore RULE-ID reason` comments suppress non-CRITICAL findings on that line and the next, only for local targets without `--ci` (or with `--ci` when a fully trusted config sets `allow_inline_ignore: true`); never with `--strict` or remote targets.
 
-**Reports.** Secrets are redacted in every format. JSON reports carry `"version": "1"`, tool metadata, `status`, `fail_on`, `min_severity`, a `summary`, `modules`, `findings`, `suppressed` and `errors`; each finding has `rule_id`, `severity`, `category`, `description`, `remediation`, `module`, `file`, `line`, `match`, `fingerprint` and `help_uri`. SARIF output is 2.1.0 with rule help links, `security-severity`, fingerprints and suppressions. HTML reports are self-contained (no scripts or external requests).
+Suppressed findings are always listed separately.
+
+**Reports.** Secrets are redacted in every format. JSON reports carry `"version": "1"`, tool metadata, `status`, `fail_on`, `min_severity`, a `summary`, `modules`, `findings`, `suppressed`, `errors` and, when content could not be scanned, `"incomplete": true`; each finding has `rule_id`, `severity`, `category`, `description`, `remediation`, `module`, `file`, `line`, `match`, `fingerprint` and `help_uri`. SARIF output is 2.1.0 with rule help links, `security-severity`, fingerprints and suppressions; file URIs are relative to the enclosing git repository root (else the current directory) with `uriBaseId` `%SRCROOT%`, so GitHub Code Scanning annotates the right files. HTML reports are self-contained (no scripts or external requests).
 
 See [Security Rules](security-rules.md) for every rule ID and the full suppression model.
 
@@ -303,22 +317,29 @@ See [Security Rules](security-rules.md) for every rule ID and the full suppressi
 Compute a trust score (0–100, grades A–F) for a skill.
 
 ```bash
-ask skill score <path-or-url> [flags]
+ask skill score <path | URL> [flags]
+ask skill score --remote <owner/repo[/path][@ref]> [flags]
 ```
 
 **Examples:**
 
 ```bash
-ask skill score ./my-skill                              # Local skill
-ask skill score ./my-skill --json                       # JSON output
-ask skill score anthropics/skills/skills/pdf            # Remote skill (cloned to a temp dir)
-ask skill score --batch ./skills-dir                    # Every skill in a directory
-ask skill score --batch anthropics/skills/skills --json
+ask skill score ./my-skill                                    # Local skill
+ask skill score ./my-skill --json                             # JSON output
+ask skill score https://github.com/anthropics/skills/tree/main/skills/pdf
+ask skill score --remote anthropics/skills/skills/pdf         # Only that directory is fetched
+ask skill score ./my-skill --min-grade B                      # Exit 1 below grade B
+ask skill score --batch ./skills-dir                          # Every skill directly below a directory
+ask skill score --batch --remote anthropics/skills/skills --json
 ```
 
 **Flags:**
 - `--json`: Output score as JSON
-- `--batch`: Score every skill in a directory or repository path
+- `--batch`: Score every skill directly below a directory
+- `--min-grade`: Exit 1 if a skill scores below this grade, `A`–`F` (default `D`, so grade F fails)
+- `--remote`: Treat the target as a remote source and fetch it
+
+**Exit codes:** `0` every scored skill meets `--min-grade`; `1` a skill scored below it; `2` usage error, target not found or scoring failed.
 
 **How the score is computed:**
 
@@ -327,12 +348,12 @@ ask skill score --batch anthropics/skills/skills --json
 | Security | 45% | `secret`, `execution`, `network`, `file`, `scan` and custom-rule findings |
 | Transparency | 20% | `obfuscation`, `exfiltration` and `prompt-injection` findings |
 | Quality | 20% | SKILL.md format findings and completeness (description length, body, version) |
-| Publisher | 15% | GitHub signals (organization, stars, account age, license); **not evaluated** for local skills and excluded from the total |
+| Publisher | 15% | GitHub signals (organization, stars, account age, license); for local skills shown as "n/a (unknown, not counted)" and excluded from the total |
 
 - Security and Transparency start at 100: each distinct WARNING rule costs 15 points (plus 2 per additional occurrence, at most 10 extra per rule); INFO findings cost 1 point each (at most 10).
 - **Any CRITICAL finding, or a scan that fails, forces grade F**, caps the score at 59 and is listed under "Blocking issues".
 - Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, otherwise F.
-- The scan ignores inline suppressions and trusted configuration, so the score reflects the skill as shipped.
+- The scan ignores inline comments and trusted or project configuration, so the score reflects the skill as shipped. The install gate limits its scan to 30 seconds per skill.
 
 The same score gates `ask install`, `ask update`, `ask lock-install` and `ask quickstart` (`--min-score`, default D; grade F is always blocked).
 
@@ -583,7 +604,7 @@ ask audit --global                             # Audit global skills
 
 **What it does:**
 - Scans the ASK skills directory, the `skills_dir` and tool targets in `ask.yaml`, and every agent directory; symlinked skills are followed and each skill is scanned once; broken links are reported
-- Ignores inline `ask:ignore` comments (installed skills are third-party code); suppressions from a trusted `./.askcheck.yaml` or `~/.ask/askcheck.yaml` apply and are listed separately
+- Ignores inline `ask:ignore` comments (installed skills are third-party code); suppressions from `~/.ask/askcheck.yaml` (fully trusted) and `./.askcheck.yaml` (project config: INFO and WARNING only, never CRITICAL) apply and are listed separately
 - Includes provenance from `ask.lock` (URL, version, commit, install time)
 - JSON output has `schema_version: "2"`, totals per severity, and a per-skill `status` (`clean`, `info`, `warning`, `critical`, `error`, `broken-link`)
 - Exit codes: `0` no critical findings, `1` critical findings, `2` a skill could not be scanned
@@ -612,7 +633,7 @@ ask lock-install --force      # Discard local modifications and restore the lock
 - Fetches every skill at its locked commit and verifies its files against the recorded content hash; any mismatch is an error
 - Leaves skills that already match the lock untouched; installed copies that were modified locally are reported and kept (the command exits non-zero) unless `--force` is given
 - Upgrades lock entries written by older versions (format v1): each entry is re-resolved locally and re-recorded with its commit and hash
-- Reports that there is nothing to do when `ask.lock` is missing or empty; respects enterprise `allowed_sources`, `require_lock` and `require_check` (see [Configuration](configuration.md#enterprise-policy))
+- Fails (exit 1) when there is no `ask.lock`, and reports that there is nothing to do when it is empty; respects enterprise `allowed_sources`, `require_lock` and `require_check` (see [Configuration](configuration.md#enterprise-policy))
 
 ---
 
@@ -686,7 +707,7 @@ ask skill search <keyword> --offline
 ```
 
 - Search uses the local cache only
-- Commands that need the network (`install`, `update`, `outdated`, `check owner/repo`) fail with a clear error instead of hanging
+- Commands that need the network (`install`, `update`, `outdated`, remote `check`) fail with a clear error instead of hanging
 - Useful for air-gapped environments or low connectivity
 
 ### --log-level
@@ -699,3 +720,7 @@ ask --log-level warn skill search mcp
 ```
 
 **Values:** `debug`, `info` (default), `warn`, `error`
+
+### --config (deprecated)
+
+Accepted for compatibility with older scripts but has no effect (a deprecation warning is printed); ASK reads `./ask.yaml` and `~/.ask/config.yaml`. It is unrelated to `ask check --config`.

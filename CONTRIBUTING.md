@@ -137,6 +137,7 @@ go test ./internal/config -run TestDefaultConfig -v
 - Use table-driven tests where appropriate
 - Aim for at least 60% code coverage
 - Test both success and error cases
+- The repository enforces LF line endings (`.gitattributes`); tests must pass on Linux, macOS and Windows
 - Never hit the network in unit tests: use `internal/git/gittest` for local git repositories and `httptest` servers for GitHub/SkillHub (live tests are opt-in via `ASK_LIVE_TESTS`)
 - When adding or changing a scanner rule, add true- and false-positive cases to `internal/skill/rules_test.go` and update `docs/security-rules.md` and `docs/security-rules_zh.md`
 

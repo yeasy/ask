@@ -120,12 +120,12 @@ skills:
 | `path` | 技能在仓库中的目录（位于仓库根目录时省略） |
 | `ref` | 请求的标签、分支或提交（省略表示默认分支） |
 | `commit` | 实际安装的完整提交 SHA |
-| `integrity` | 已安装文件的内容哈希（`h1:` 加 base64 编码的 SHA-256，与 Go 的 `dirhash` 格式相同）；不包括 `.git`、符号链接和根目录下的 `.env` |
+| `integrity` | 已安装文件的内容哈希（`h1:` 加 base64 编码的 SHA-256，与 Go 的 `dirhash` 格式相同）；不包括 `.git`、符号链接和根目录下的 `.env`。哈希与平台无关：技能检出时统一使用 LF 换行，且不检出仓库中的符号链接 |
 | `installed_at` | 安装时间（RFC 3339） |
 
 ### 用途
 
-- **恢复：** `ask install`（不带参数）和 `ask lock-install` 会按锁定的提交抓取每个技能并校验完整性哈希，不一致即报错。
+- **恢复：** `ask install`（不带参数）和 `ask lock-install` 会按锁定的提交抓取每个技能并校验完整性哈希，不一致即报错；被本地修改过的技能会被保留（退出码 1），除非指定 `--force`。
 - **重复安装不做改动：** 以相同来源和版本再次安装技能时，锁文件保持不变。
 - **更新：** `ask skill outdated` 将锁定的提交与远程比较；`ask skill update` 会重新锁定条目。
 - **篡改检测：** `ask skill info` 和 `ask skill outdated` 会报告与哈希不一致的已安装文件；`ask lock-install --force` 可将其恢复。
@@ -157,8 +157,11 @@ v1.12.0 之前写入的锁文件（`version: 1`，只有 `url`、`commit` 和 `v
 
 | 位置 | 可信度 | 允许的键 |
 | :--- | :--- | :--- |
-| `--config <file>`、项目根目录或当前目录、`~/.ask/askcheck.yaml` | 受信任 | `ignore`、`ignore_paths`、`suppressions`、`allow_inline_critical`、`rules`（未知键视为错误） |
-| 技能目录内（由技能作者附带） | 不受信任 | `rules`，以及仅针对 INFO 规则的 `ignore` |
+| `--config <file>`；否则为 `~/.ask/askcheck.yaml` | 完全受信任 | `ignore`、`ignore_paths`、`suppressions`、`allow_inline_ignore`、`allow_inline_critical`、`rules`；可抑制任意发现（未知键视为错误） |
+| 项目根目录或当前目录下的 `.askcheck.yaml` | 项目配置 | 键相同，但抑制只对 INFO 和 WARNING 发现生效（不能抑制 CRITICAL 或 `CONFIG-*`/`SCAN-*`），`allow_inline_*` 被忽略；使用 `--config`、`--strict` 或扫描远程目标时不加载 |
+| 技能目录内（由技能作者附带） | 不受信任 | 最多 20 条简单的 `rules`，以及仅针对 INFO 规则的 `ignore` |
+
+自定义规则的 ID 会带上 `CUSTOM-` 前缀报告，且不得重用内置规则的 ID。
 
 ```yaml
 ignore: [NET-HTTP]
@@ -167,9 +170,10 @@ suppressions:
   - rule: SECRET-GENERIC-TOKEN
     path: "examples/*.py"
     reason: 文档中的示例凭据
-allow_inline_critical: false
+allow_inline_ignore: false     # 在 --ci 下也采纳 ask:ignore 注释（仅限完全受信任的配置）
+allow_inline_critical: false   # 允许 ask:ignore 注释屏蔽 CRITICAL（仅限完全受信任的配置）
 rules:
-  - id: CUSTOM-INTERNAL-HOST
+  - id: INTERNAL-HOST           # 报告为 CUSTOM-INTERNAL-HOST
     pattern: 'internal\.example\.corp'
     severity: warning
     description: Reference to an internal host

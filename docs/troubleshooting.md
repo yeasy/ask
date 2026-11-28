@@ -74,7 +74,15 @@ The same applies to a directory in `.agent/skills/` that ASK did not install (or
 
 ### "… has local modifications"
 
-The installed files differ from the hash in `ask.lock`, so ASK will not overwrite them. Run `ask skill outdated` to see which skills were modified; use `--force` (or `ask lock-install --force`) to discard the changes and reinstall the locked version.
+The installed files differ from the hash in `ask.lock`, so ASK will not overwrite them: `ask install`, `ask lock-install` and `ask update` report the skill and exit 1 (other skills are still processed). Run `ask skill outdated` to see which skills were modified; use `--force` (`ask lock-install --force`, `ask update --force <skill>`) to discard the changes.
+
+### "… already exists and is a directory …, not a link created by ask"
+
+An agent skills directory (for example `.claude/skills/pdf`) already contains a real file or folder with the skill's name. ASK never replaces something it did not create: move it away, or pass `--force` to replace it with a link to ASK's copy.
+
+### "git 2.25+ is required"
+
+Installing needs git 2.25 or newer; private repositories need 2.31+ (tokens are passed through `GIT_CONFIG_COUNT`, never on the command line). With git older than 2.35 ASK checks out the whole commit instead of only the skill directory, which is correct but slower. Check with `git --version` and `ask doctor`.
 
 ### "… is a symbolic link in the repository"
 
@@ -82,7 +90,7 @@ The requested path is (or is inside) a symlink in the source repository. ASK doe
 
 ### "refusing to install …: trust grade F"
 
-The skill has at least one CRITICAL finding (for example a hard-coded secret or a reverse shell) and is blocked. The installer prints the blocking findings; review them with `ask check owner/repo/path` (or a local path) and [Security Rules](security-rules.md). Only if you trust the code:
+The skill has at least one CRITICAL finding (for example a hard-coded secret or a reverse shell) and is blocked. The installer prints the blocking findings; review them with `ask check --remote owner/repo/path` (or a local path) and [Security Rules](security-rules.md). Only if you trust the code:
 
 ```bash
 ask install <source> --allow-untrusted
@@ -188,16 +196,25 @@ An `ask.yaml` written by an older release still contains a repository `token:`. 
 
 ### `ask check` fails CI unexpectedly
 
-Exit codes: `0` clean, `1` findings at or above the fail threshold, `2` usage error, missing path or a skill that could not be scanned. Without `--ci` only CRITICAL findings fail; with `--ci`, anything at or above `--severity` (default `warning`) fails.
+Exit codes: `0` clean, `1` findings at or above the fail threshold, `2` usage error, missing path, no skills found with `--ci`, or an incomplete scan (unreadable content, scan budget, file limit or `--timeout`). Without `--ci` only CRITICAL findings fail; with `--ci`, anything at or above `--severity` (default `warning`) fails. In `--ci`, inline `ask:ignore` comments are ignored unless a fully trusted config sets `allow_inline_ignore: true`, so findings you silenced locally can reappear.
 
 ```bash
 ask check . --ci --severity critical    # fail only on criticals
 ask check . --severity info             # show everything
 ```
 
+### "no such file or directory … To scan a remote repository, use a URL or --remote"
+
+`ask check` and `ask skill score` never clone a path that does not exist locally. Scan a remote skill explicitly:
+
+```bash
+ask check https://github.com/anthropics/skills/tree/main/skills/pdf
+ask check --remote anthropics/skills/skills/pdf
+```
+
 ### Suppressing a false positive
 
-Use a trusted config in the project root (or `--config`, or `~/.ask/askcheck.yaml`), or an inline comment for non-CRITICAL findings:
+For WARNING and INFO findings, use a `.askcheck.yaml` in the project root or an inline comment (local runs, or `--ci` with `allow_inline_ignore`). CRITICAL findings can only be suppressed by a fully trusted config: `--config <file>` or `~/.ask/askcheck.yaml`. A project config that tries is reported as `CONFIG-PROJECT-RESTRICTED`.
 
 ```yaml
 # .askcheck.yaml
@@ -211,11 +228,11 @@ suppressions:
 curl -fsSL http://mirror.acme.io/tool.tgz -o tool.tgz   # ask:ignore NET-HTTP mirror without TLS
 ```
 
-Suppressed findings are still listed. A `.askcheck.yaml` **inside a skill** cannot hide WARNING or CRITICAL findings (`CONFIG-BUNDLED-RESTRICTED`). See [Security Rules](security-rules.md#suppressing-findings).
+Suppressed findings are still listed. A `.askcheck.yaml` **inside a skill** cannot hide WARNING or CRITICAL findings (`CONFIG-BUNDLED-RESTRICTED`). Custom rule IDs are reported as `CUSTOM-<id>`; a custom rule that reuses a built-in ID is an error in your config (exit 2) and is rejected in a bundled one (`CONFIG-RULE-REJECTED`). See [Security Rules](security-rules.md#suppressing-findings).
 
-### `SCAN-BUDGET-EXCEEDED` or `SCAN-FILE-LIMIT`
+### `SCAN-*` findings and exit code 2
 
-The skill has more than 64 MiB of content or 50,000 files, so part of it could not be reviewed. Remove generated files, vendored dependencies or large data from the skill.
+`SCAN-UNREADABLE`, `SCAN-BUDGET-EXCEEDED` (more than 64 MiB), `SCAN-FILE-LIMIT` (more than 50,000 files) and `SCAN-INCOMPLETE` (time limit) mean part of the skill could not be reviewed, so the scan fails closed with a CRITICAL finding and exit 2. Make files readable, remove generated files, vendored dependencies or large data, or raise the limit with `--timeout 5m` (`0` disables it). Only a fully trusted config can suppress `SCAN-*` findings.
 
 ---
 
@@ -292,7 +309,7 @@ ask init
 ```bash
 ask init                          # 1. Initialize
 ask search <keyword>              # 2. Find skills
-ask check owner/repo/path         # 3. Review before installing
+ask check --remote owner/repo/path # 3. Review before installing
 ask install <source>              # 4. Install (pinned in ask.lock)
 ask list                          # 5. Verify
 ask skill outdated && ask update  # 6. Keep up to date

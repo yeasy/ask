@@ -56,9 +56,10 @@ ask skill uninstall pdf --all
 # Update skills (branch-tracking skills move; tag-pinned stay unless --latest)
 ask skill update
 ask skill update --latest --dry-run
+ask skill update --force pdf     # replace even though files were modified locally
 
 # Check for outdated or locally modified skills
-ask skill outdated
+ask outdated                     # same as: ask skill outdated
 ask skill outdated --json
 ```
 
@@ -83,17 +84,21 @@ ask repo sync anthropics
 ### Security
 
 ```bash
-# Scan a skill, a project, or a GitHub skill (cloned to a temp dir)
+# Scan a skill, a project, or a remote skill (URL or --remote; only that directory is fetched)
 ask check <path>
 ask check .
-ask check anthropics/skills/skills/pdf
+ask check --remote anthropics/skills/skills/pdf
+ask check https://github.com/anthropics/skills/tree/main/skills/pdf
 ask check ./skills/pdf -o report.html
 ask check . --ci --format sarif -o ask.sarif   # CI gate
-ask check ./third-party --strict               # ignore inline ask:ignore comments
+ask check ./third-party --strict               # ignore inline comments and project .askcheck.yaml
+ask check . --timeout 2m                       # scan time limit per skill (default 60s)
 
-# Exit codes: 0 clean, 1 findings at/above threshold (CRITICAL; --severity with --ci, default warning), 2 usage/scan error
+# Exit codes: 0 clean, 1 findings at/above threshold (CRITICAL; --severity with --ci, default warning),
+#             2 usage error, missing path, no skills with --ci, or incomplete scan (unreadable/budget/timeout)
 # Rules and suppressions: docs/security-rules.md
-# Trusted suppressions: .askcheck.yaml via --config, project root/current dir, or ~/.ask/askcheck.yaml
+# Suppressions: --config or ~/.ask/askcheck.yaml (anything); project/cwd .askcheck.yaml (INFO/WARNING only);
+#   skill-bundled .askcheck.yaml (INFO only); inline ask:ignore (non-CRITICAL, local targets, not in --ci)
 # Install trust gate: grade F (any CRITICAL finding) is blocked unless --allow-untrusted; --min-score (default D)
 ```
 
@@ -106,8 +111,9 @@ ask skill create <name>
 # Generate XML for agent system prompts
 ask skill prompt [paths...]
 
-# Compute trust score for a skill (A-F; any CRITICAL => F)
-ask skill score <path-or-url>
+# Compute trust score for a skill (A-F; any CRITICAL => F); exit 1 below --min-grade (default D)
+ask skill score <path | URL>
+ask skill score --remote owner/repo/path --min-grade B
 
 # Run validation checks on a skill
 ask skill test [skill-path]
@@ -208,9 +214,9 @@ Skills are automatically installed to detected agent directories:
 If you encounter issues:
 1. Run `ask doctor` to diagnose problems (`--json` exits 1 on failures)
 2. Use `ask --log-level debug <command>` for detailed logs
-3. Ensure `git` is installed and accessible
+3. Ensure `git` 2.25+ is installed and accessible (2.31+ for private repos)
 4. Run `ask repo sync` to refresh local cache ("not found in the local index")
-5. Use `--force` to replace a skill installed from a different source or version
+5. Use `--force` to replace a skill installed from a different source or version, a locally modified skill (`ask lock-install --force`, `ask update --force <skill>`), or a real folder in an agent skills dir
 6. Use `--yes` (or answer the prompt) for names resolved via SkillHub
 7. Ctrl-C during install exits 130 and leaves nothing half-installed
 

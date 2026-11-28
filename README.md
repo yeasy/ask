@@ -59,7 +59,7 @@ $ readlink .claude/skills/pdf
 | :--- | :--- |
 | **🤖 19 Agents, One CLI** | Install once, auto-sync to Claude, Cursor, Codex, Copilot, Windsurf, Gemini CLI, OpenClaw, and 12 more. No vendor lock-in. |
 | **📦 Reproducible Installs** | `ask.lock` pins the exact commit and a content hash of every skill. `ask lock-install` restores and verifies them, like `npm ci`. Installs are atomic: a failure or Ctrl-C never leaves a half-installed skill. |
-| **🛡️ Security Scanner** | [54 documented rules](docs/security-rules.md) for secrets, reverse shells, `curl \| sh`, exfiltration, prompt injection, hidden Unicode, disguised binaries and more. SARIF 2.1.0, JSON, HTML and Markdown reports; a reliable CI gate with clear exit codes. |
+| **🛡️ Security Scanner** | [61 documented rules](docs/security-rules.md) for secrets, reverse shells, `curl \| sh`, exfiltration, prompt injection, hidden Unicode, disguised binaries and more. SARIF 2.1.0, JSON, HTML and Markdown reports; a reliable CI gate with clear exit codes. |
 | **🚦 Trust Gate** | Every install is scored A–F on the exact files being installed. Any critical finding means grade F, and grade F is blocked. |
 | **🔍 Curated Registry** | Search across the [official registry](https://github.com/yeasy/awesome-agent-skills), GitHub repos, and community sources. |
 | **⚡ Blazing Fast** | Written in Go. One shallow, sparse fetch per repository, parallel update checks, and no runtime dependencies besides git. |
@@ -154,7 +154,7 @@ ask install mcp-builder --agent claude,cursor
 ask install --repo anthropics pdf docx
 
 # Review a skill before installing it
-ask check anthropics/skills/skills/pdf
+ask check --remote anthropics/skills/skills/pdf
 ask check ./my-skill -o report.html
 
 # Restore exactly what ask.lock records (commits + content hashes)
@@ -175,15 +175,15 @@ Skills are code and instructions that your agent will follow, so ASK treats them
 ```bash
 ask check ./my-skill                              # one skill
 ask check .                                       # every skill in a project
-ask check anthropics/skills/skills/pdf            # a GitHub skill, cloned to a temp dir
+ask check --remote anthropics/skills/skills/pdf   # a GitHub skill (only that directory is fetched)
 ask check . --ci --format sarif -o ask.sarif      # CI gate + GitHub Code Scanning
 ask audit                                         # everything installed for this project
 ```
 
-- **54 rules** across secrets, dangerous execution, obfuscation, exfiltration, prompt injection, hidden Unicode, network and file checks. Each has a [documented ID](docs/security-rules.md) with remediation.
-- **Hard to bypass:** only `.git` is skipped, binaries are detected by content, long lines are scanned, symlinks escaping the skill are flagged, and a skill too large to scan fully is a critical finding.
-- **Reliable exit codes:** `0` clean, `1` findings at or above the threshold (CRITICAL; or `--severity` with `--ci`), `2` usage or scan error.
-- **Honest suppressions:** only a trusted `.askcheck.yaml` (yours, not the skill's) can suppress warnings and criticals; suppressed findings are always shown.
+- **61 rules** across secrets, dangerous execution, obfuscation, exfiltration, prompt injection, hidden Unicode, network and file checks. Each has a [documented ID](docs/security-rules.md) with remediation.
+- **Hard to bypass:** files are classified by content, text is normalized (Unicode look-alikes, line continuations, padding), NUL bytes, appended payloads and nested `.git` directories are caught, symlinks escaping the skill are flagged, and anything that cannot be scanned fully fails closed.
+- **Reliable exit codes:** `0` clean, `1` findings at or above the threshold (CRITICAL; or `--severity` with `--ci`), `2` usage error, missing target or incomplete scan.
+- **Honest suppressions:** only your own config (`--config` or `~/.ask/askcheck.yaml`) can suppress criticals; a repository's `.askcheck.yaml` can silence warnings at most, a skill's own config only INFO, and `--ci` ignores inline comments. Suppressed findings are always shown.
 - **Trust gate:** installs, updates and restores score the exact files being installed; grade F is blocked unless you pass `--allow-untrusted`.
 
 **GitHub Actions** — scan skills on every pull request and upload results to Code Scanning:
@@ -334,7 +334,7 @@ See detailed security audit reports generated for top skill repositories:
 | :--- | :---: | :---: | :---: |
 | **Multi-agent support** | ✅ 19 agents | Claude only | Cursor only |
 | **Version locking** | ✅ `ask.lock` | ❌ | ❌ |
-| **Security scanning** | ✅ 54 rules + trust gate | ❌ | ❌ |
+| **Security scanning** | ✅ 61 rules + trust gate | ❌ | ❌ |
 | **Offline mode** | ✅ | ❌ | ❌ |
 | **Team sharing** | ✅ lock file | ❌ | ❌ |
 | **Private repos / Enterprise** | ✅ | ❌ | ❌ |

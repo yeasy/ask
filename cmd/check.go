@@ -205,10 +205,17 @@ func isExplicitRemote(target string) bool {
 
 // remoteHint explains how to scan a repository when a local path is missing.
 func remoteHint(target string) string {
-	if strings.Count(strings.Trim(target, "/"), "/") >= 1 && !filepath.IsAbs(target) && !strings.HasPrefix(target, ".") {
-		return fmt.Sprintf("\nTo scan a remote repository, use a URL (https://github.com/%s) or --remote %s.", strings.Trim(target, "/"), target)
+	t := strings.Trim(target, "/")
+	if strings.Count(t, "/") < 1 || filepath.IsAbs(target) || strings.HasPrefix(target, ".") {
+		return ""
 	}
-	return ""
+	parts := strings.SplitN(t, "/", 3)
+	url := "https://github.com/" + parts[0] + "/" + parts[1]
+	if len(parts) == 3 {
+		// A path inside the repository needs the /tree/<ref>/ form.
+		url += "/tree/HEAD/" + parts[2]
+	}
+	return fmt.Sprintf("\nTo scan a remote repository, use a URL (%s) or --remote %s.", url, t)
 }
 
 func executeCheck(o checkOptions, stdout, stderr io.Writer) int {

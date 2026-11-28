@@ -158,7 +158,7 @@ Key properties:
 
 ### Git hardening
 
-All git commands go through one runner: no terminal prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no askpass, SSH batch mode), repository hooks and fsmonitor disabled, no CRLF conversion, stderr captured into actionable errors. Tokens are passed only via an environment-scoped `http.<host>.extraHeader` and redacted from output. Only `https://` remotes are accepted outside tests.
+All git commands go through one runner: no terminal prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no askpass, SSH batch mode), repository hooks and fsmonitor disabled, no CRLF conversion, stderr captured into actionable errors. Tokens are passed only via an environment-scoped `http.<host>.extraHeader` (`GIT_CONFIG_COUNT`) and redacted from output. `git@` and `ssh://` inputs are normalized to `https://` clone URLs; `file://` remotes are accepted only in tests. Checkouts use `core.eol=lf` and `core.symlinks=false` without global attributes, so content hashes are identical on every platform. ASK requires git 2.25+ to install (2.31+ for private repositories; sparse checkout needs 2.35+, older versions check out the whole commit).
 
 ### Credentials
 
@@ -168,23 +168,25 @@ Tokens are resolved at runtime and never written to disk. One rule decides which
 
 ```mermaid
 graph LR
-    D[Skill dir] --> W[Walk: skip only .git]
+    D[Skill dir] --> W[Walk: skip only root .git<br/>nested .git flagged]
     W --> T{Entry type}
     T -->|symlink| SL[FILE-SYMLINK*]
     T -->|FIFO/device| SP[FILE-SPECIAL, never opened]
     T -->|regular| K[Sniff content]
-    K -->|text / UTF-16| R[54 rules, line by line,<br/>long lines in windows]
-    K -->|executable| EX[FILE-EXECUTABLE-BINARY<br/>FILE-DISGUISED-BINARY]
-    K -->|archive / media| AR[Not scanned, reported]
-    R --> SUP[Suppressions:<br/>trusted config, bundled INFO, inline]
+    K -->|text / UTF-16 / NUL tricks| N[Normalize:<br/>NFKC, homoglyphs, continuations]
+    N --> R[Line rules + multi-line<br/>state machines]
+    K -->|executable / binary| EX[FILE-EXECUTABLE-BINARY<br/>printable strings scanned]
+    K -->|image / archive| AR[Printable strings +<br/>appended data scanned]
+    R --> SUP[Suppressions:<br/>trusted, project, bundled INFO, inline]
     SUP --> RES[CheckResult: findings + suppressed]
     RES --> REP[console / JSON / SARIF / HTML / Markdown]
     RES --> SC[Trust score]
 ```
 
 - One scanner backs `ask check`, `ask audit`, `ask skill score` and the install gate. Every rule has an ID, severity, category, description and remediation; see [Security Rules](security-rules.md).
-- Bypass resistance: content-based binary detection, no skipped directories other than `.git`, overlapping windows for long lines, a 64 MiB / 50,000-file budget whose overflow is CRITICAL, and per-file errors reported as findings.
-- Trust model for configuration: a `.askcheck.yaml` inside the skill is untrusted (may add rules and silence INFO only); trusted configs come from `--config`, the project root or current directory, or `~/.ask/askcheck.yaml`. Suppressed findings are always reported. The trust score ignores all suppressions.
+- Bypass resistance: content-based classification (NUL bytes cannot disguise text; binaries and media get printable-string scanning; data appended to images and archives is scanned), only the root `.git` skipped, text normalization (line continuations, `$IFS`, quoting, NFKC, homoglyphs), long lines matched on a compacted copy, and per-file state machines for download-then-execute, multi-line reverse shells and environment exfiltration.
+- Fail closed: unreadable content, the 64 MiB / 50,000-file budget and the per-skill deadline (`--timeout`, 60s by default, 30s in the install gate) produce CRITICAL `SCAN-*` findings and exit code 2.
+- Trust model for configuration: `--config` and `~/.ask/askcheck.yaml` are fully trusted; a project-root or working-directory `.askcheck.yaml` may suppress INFO/WARNING only and is ignored with `--strict` and for remote targets; a `.askcheck.yaml` inside the skill may add up to 20 simple rules and silence INFO only. `CONFIG-*`/`SCAN-*` findings can only be suppressed by a fully trusted config, custom rule IDs are namespaced `CUSTOM-*`, and inline comments are honoured only for local, non-CI scans (unless `allow_inline_ignore`). Suppressed findings are always reported. The trust score ignores all suppressions.
 - Trust score = weighted mean of Security (45%), Transparency (20%), Quality (20%) and Publisher (15%, skipped when unknown). Any CRITICAL finding or a failed scan forces grade F and caps the score at 59. Grade F always blocks installation unless `--allow-untrusted`.
 - Secrets are redacted at the source, and every report renderer redacts again.
 
@@ -274,8 +276,8 @@ Where symlinks are not supported, skills are copied into agent directories inste
 - **Toolchain:** `go.mod` declares `go 1.26.0` and pins `toolchain go1.27.4`; CI reads the Go version from `go.mod`.
 - **Make targets:** `build` (`-trimpath -ldflags "-s -w"`), `test` and `coverage` (with `-race`), `lint` (golangci-lint, pinned), `vuln` (govulncheck), `sec` (gosec with audited exclusions), `check-js` (`node --check` on the web UI), `tidy-check`, and `ci`, which runs everything CI enforces.
 - **CI (`ci.yml`):** tests with `-race` on Ubuntu, macOS and Windows; lint (`go mod tidy -diff`, golangci-lint); web UI JavaScript check. `security.yml` runs `make vuln` and `make sec` on push, pull requests and weekly. All third-party actions are pinned by commit SHA.
-- **Release (`release.yml`):** a verify job checks that the tag matches `ask version` and runs the tests before GoReleaser (pinned) publishes binaries, `.deb`/`.rpm` packages, checksums and the Homebrew cask. Desktop apps are built for Linux, Windows and macOS (universal). Workflow permissions default to none and each job requests only what it needs.
-- **GitHub Action:** `.github/actions/ask-check` downloads a release for the runner (Linux/macOS, x64/ARM64), verifies it against `checksums.txt`, runs `ask check --ci`, derives its outputs from a SARIF report and can upload to Code Scanning.
+- **Release (`release.yml`):** a verify job checks that the tag matches `ask version` and runs the tests before GoReleaser (pinned) publishes binaries, `.deb`/`.rpm` packages, checksums and the Homebrew cask. Desktop apps are built for Linux, Windows and macOS (universal) before anything is published and attached with their own `ask-desktop-checksums.txt`. Workflow permissions default to none and each job requests only what it needs.
+- **GitHub Action:** `.github/actions/ask-check` downloads a release for the runner (Linux/macOS, x64/ARM64), verifies it against `checksums.txt`, runs `ask check --ci`, derives its outputs from the unsuppressed results of a SARIF report and can upload to Code Scanning.
 
 ## Technical Decisions
 

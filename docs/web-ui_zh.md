@@ -34,7 +34,7 @@ make install-wails   # 安装与 go.mod 中版本一致的 Wails CLI
 make build-desktop   # 产物位于 build/bin/
 ```
 
-桌面应用会重新打开上次使用的项目根目录。它在进程内与服务器通信，因此不需要登录链接。
+桌面应用在不带命令启动时（双击、程序坞或开始菜单）会直接打开图形界面，并重新打开上次使用的项目根目录。它在进程内与服务器通信，因此不需要登录链接。桌面版下载附带 `ask-desktop-checksums.txt`，可用于校验。
 
 ## 功能
 
@@ -44,7 +44,7 @@ make build-desktop   # 产物位于 build/bin/
 
 ### 2. 技能
 - **搜索**：先查已同步的仓库缓存，再查已配置的来源；失败或超时的来源以警告形式显示，不会导致整个搜索失败。
-- **安装**：一键安装。仅能通过 SkillHub 找到的技能，安装前会请您确认。
+- **安装**：一键安装，也可以粘贴 `https://` GitHub URL 或 `owner/repo[/path][@ref]`。仅能通过 SkillHub 找到的技能，安装前会请您确认。
 - **卸载**：带确认对话框。
 - **详情**：渲染后的 `SKILL.md`、技能文件列表，以及该技能已链接到哪些 Agent；还可以把已安装的技能链接到另一个已启用的 Agent，无需重新下载。符号链接形式的技能（Agent 目录链接到中心存储）同样可以列出和查看。
 - **筛选**：按 Agent 筛选已安装技能。
@@ -65,7 +65,7 @@ make build-desktop   # 产物位于 build/bin/
 ![设置](images/settings.png)
 
 - **主题**（跟随系统、浅色、深色）、**语言**（English、中文）和**自动刷新间隔**。
-- **项目根目录**：UI 所管理的 `ask.yaml` 与 Agent 目录所在的目录。切换根目录不会在那里创建 `ask.yaml`；只有当您实际修改设置时才会写入。
+- **项目根目录**：UI 所管理的 `ask.yaml` 与 Agent 目录所在的目录。切换根目录不会在那里创建 `ask.yaml`；只有当您实际修改设置时才会写入，位于项目内的 `skills_dir` 会以相对路径保存。
 - **清除缓存**：清除 GitHub API 与搜索结果缓存以及仓库索引。已克隆的仓库会保留；如需刷新请使用 **同步**。
 
 键盘支持：`/` 聚焦搜索框，`Escape` 关闭对话框，对话框打开时焦点不会移出。
@@ -91,4 +91,7 @@ make build-desktop   # 产物位于 build/bin/
 
 - 错误以 JSON 返回：`{"error": "…", "detail": "…"}`。`detail` 是经过清理、已隐去密钥的 CLI 输出摘要。
 - 安装经 SkillHub 解析的名称时返回 `409` 且带 `"code": "confirmation_required"`；UI 会询问您，确认后再重试。
-- `GET /api/skills/search` 返回 `{"results": [...], "source": "local" | "remote", "warnings": [...]}`；每个结果都带有精确的 `install` 引用（`owner/repo/path`）。
+- `GET /api/skills/search` 返回 `{"results": [...], "source": "local" | "remote", "warnings": [...]}`；每个结果都带有精确的 `install` 引用（`owner/repo/path`）。`GET /api/skills` 的每一项同样带有 `install` 引用。
+- `POST /api/skills/install` 接受技能名称、`owner/repo[/path][@ref]` 或 `https://` URL；参数形式的输入和本地路径会被拒绝。
+- `POST /api/skills/link` 携带 `{"name": "…", "agent": "…"}`，把已安装的技能链接到另一个已启用的 Agent，无需重新下载。若目标位置已有并非 ASK 创建的内容，返回 `409`；若技能未安装，返回 `404` 及 `"code": "not_installed"`。
+- 卸载未安装的技能返回 `404`。

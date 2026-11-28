@@ -78,19 +78,38 @@ jobs:
 | `severity` | Minimum severity: `info`, `warning`, `critical` | `warning` |
 | `format` | Report format: `console`, `sarif`, `json`, `html`, `markdown` | `sarif` |
 | `output` | Report file path (ignored for `console`, which prints to the job log) | `ask-check-results.<ext>` |
-| `version` | ASK release to install, e.g. `v1.11.0` | `latest` |
+| `version` | ASK release to install, e.g. `v1.12.0` (needs v1.12.0 or newer) | `latest` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning (`sarif` format only) | `true` |
 | `fail-on-findings` | Fail if any finding is at or above `severity` | `true` |
+| `config` | Trusted `.askcheck.yaml` passed as `--config` (may suppress CRITICAL findings) | `""` |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
-| `findings-count` | Number of findings at or above `severity` |
-| `critical-count` | Number of critical findings |
+| `findings-count` | Number of unsuppressed findings at or above `severity` |
+| `critical-count` | Number of unsuppressed critical findings |
 | `report-path` | Path to the generated report (empty for `console`) |
 
-The counts are always computed from a SARIF report, whatever `format` is chosen. The action fails regardless of `fail-on-findings` if `ask check` itself errors, for example when `path` does not exist.
+The counts are always computed from a SARIF report, whatever `format` is chosen; suppressed results (listed in SARIF with a `suppressions` entry) are not counted. The action fails regardless of `fail-on-findings` if `ask check` itself errors, for example when `path` does not exist.
+
+## Suppressions in CI
+
+The action runs `ask check --ci`, so:
+
+- a `.askcheck.yaml` in the scanned project root may suppress INFO and WARNING findings, never CRITICAL ones;
+- inline `ask:ignore` comments are **not** honoured unless a fully trusted config enables them;
+- to suppress CRITICAL findings or enable inline comments (`allow_inline_ignore: true`), pass a fully trusted config with the `config` input:
+
+```yaml
+- uses: yeasy/ask/.github/actions/ask-check@main
+  with:
+    config: '.github/askcheck.yaml'
+```
+
+Exit code 2 from `ask check` (unreadable files, an incomplete scan, a usage error) always fails the action, even with `fail-on-findings: false`.
+
+See the [suppression model](../../../docs/security-rules.md#suppressing-findings) and the [rule reference](../../../docs/security-rules.md).
 
 ## Permissions
 

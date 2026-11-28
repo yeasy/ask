@@ -206,3 +206,18 @@ func TestScore_MissingLocalPath(t *testing.T) {
 		t.Errorf("exit %d, want 2", code)
 	}
 }
+
+func TestRemoteHint(t *testing.T) {
+	cases := map[string]string{
+		"anthropics/skills":            "https://github.com/anthropics/skills)",
+		"anthropics/skills/skills/pdf": "https://github.com/anthropics/skills/tree/HEAD/skills/pdf)",
+		"./missing":                    "",
+		"missing":                      "",
+	}
+	for in, want := range cases {
+		got := remoteHint(in)
+		if want == "" && got != "" || want != "" && !strings.Contains(got, want) {
+			t.Errorf("remoteHint(%q) = %q, want it to contain %q", in, got, want)
+		}
+	}
+}

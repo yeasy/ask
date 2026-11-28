@@ -2,7 +2,7 @@
 
 所有 ASK 命令的完整参考手册。以 `ask <command> --help` 输出的参数列表为准。
 
-**快捷命令。** `ask install`（别名 `ask add`、`ask i`）、`ask list`、`ask search`、`ask uninstall`、`ask update` 和 `ask check` 分别是对应 `ask skill …` 命令的快捷方式；`ask sync` 是 `ask repo sync` 的快捷方式。`ask skills` 是 `ask skill` 的别名。
+**快捷命令。** `ask install`（别名 `ask add`、`ask i`）、`ask list`、`ask search`、`ask uninstall`、`ask update`、`ask outdated` 和 `ask check` 分别是对应 `ask skill …` 命令的快捷方式；`ask sync` 是 `ask repo sync` 的快捷方式。`ask skills` 是 `ask skill` 的别名。
 
 ---
 
@@ -117,7 +117,7 @@ ask skill install some-name --yes                                  # 确认经 S
 - `--agent, -a`：目标 Agent（逗号分隔或重复使用；支持 19 种，如 `claude`、`cursor`、`codex`）
 - `--global, -g`：安装到全局目录（`~/.ask/skills`）
 - `--repo, -r`：从指定的已配置仓库安装（不指定名称时安装全部技能）
-- `--force`：替换来源或版本不同的已安装技能，或并非由 ASK 安装的目录
+- `--force`：替换来源或版本不同的已安装技能、被本地修改过的副本、并非由 ASK 安装的目录，或 Agent 技能目录中真实存在的（非符号链接）文件或文件夹
 - `--yes, -y`：不提示；确认安装经远程注册表（SkillHub）解析的技能
 - `--min-score`：可接受的最低信任评级，`A`–`F`（默认 `D`）
 - `--allow-untrusted`：即使信任评级低于 `--min-score`（包括 F）也安装，并打印醒目警告
@@ -130,9 +130,9 @@ ask skill install some-name --yes                                  # 确认经 S
 4. 将暂存副本以原子方式重命名为 `.agent/skills/<name>/`，并链接到每个目标 Agent 目录。`.git` 永远不会被复制。
 5. 在进程间锁保护下，把来源记录到 `ask.yaml`，并把精确提交和内容哈希锁定到 `ask.lock`。
 
-失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。未指定 `--agent` 时，技能安装到 `.agent/skills/`，并链接到 `ask.yaml` 中启用的 Agent 目录。
+失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。技能始终安装到 `.agent/skills/`（暂存在 `.agent/skills/.ask-staging/`），并链接到 `ask.yaml` 中启用的 Agent 目录，或 `--agent` 指定的 Agent。项目安装（无论是否指定 `--agent`）在缺少 `ask.yaml` 时都会创建它，并始终把技能记录到 `ask.lock`。安装需要 git 2.25 或更高版本（私有仓库需要 2.31+；低于 2.35 时会检出整个提交，而不是只检出技能目录）。
 
-**恢复（不带参数）：** 严格按照 `ask.lock` 的记录安装每个技能（没有锁文件时回退到 `ask.yaml`），使用锁定的提交并校验内容哈希。名称永远不会被重新远程解析。另见 [`ask lock-install`](#ask-lock-install)。
+**恢复（不带参数）：** 严格按照 `ask.lock` 的记录安装每个技能（没有锁文件时回退到 `ask.yaml`），使用锁定的提交并校验内容哈希。名称永远不会被重新远程解析。被本地修改过的技能会被报告并保留（退出码 1），除非指定 `--force`。另见 [`ask lock-install`](#ask-lock-install)。
 
 ---
 
@@ -209,11 +209,13 @@ ask skill update                  # 更新全部技能
 ask skill update <skill>...       # 更新指定技能
 ask skill update --latest         # 把固定到标签的技能升级到最新的 semver 标签
 ask skill update --dry-run        # 只显示将会发生的变化
+ask skill update --force pdf      # 即使 pdf 的文件被本地修改过也照样更新
 ```
 
 **参数：**
 - `--latest`：把固定到标签或提交的技能移到最新的 semver 标签
 - `--dry-run`：只显示将要更新的内容，不做任何修改
+- `--force`：丢弃本地修改，并替换 Agent 目录中有冲突的文件
 - `--global, -g`：更新全局技能
 - `--min-score`、`--allow-untrusted`：信任门禁，与 `install` 相同
 
@@ -221,6 +223,7 @@ ask skill update --dry-run        # 只显示将会发生的变化
 - 跟踪分支（或默认分支）的技能会移到该分支的最新提交；固定到标签或提交的技能保持不变，除非指定 `--latest`
 - 使用 `git ls-remote` 并行查询远程（无需克隆），绝不会在已安装的技能目录中运行 git
 - 更新走完整的安装流程：精确抓取、信任评分检查、原子替换，并更新 `ask.lock` 条目
+- 已安装文件被本地修改过的技能不会被替换，除非指定 `--force`；其他技能照常更新，命令以 1 退出
 
 ---
 
@@ -229,7 +232,7 @@ ask skill update --dry-run        # 只显示将会发生的变化
 检查哪些技能有可用更新。
 
 ```bash
-ask skill outdated
+ask skill outdated          # 或者：ask outdated
 ask skill outdated --json
 ```
 
@@ -253,13 +256,15 @@ ask skill outdated --json
 扫描技能的安全风险和 SKILL.md 格式问题。`ask check` 是其快捷方式。
 
 ```bash
-ask check [skill-path | project-path | owner/repo[/path]] [flags]
+ask check [skill-path | project-path | URL] [flags]
+ask check --remote <owner/repo[/path][@ref] | configured-repo/skill> [flags]
 ```
 
 **扫描目标：**
 - 包含 `SKILL.md` 的目录按单个技能扫描。
 - 其他目录按项目扫描：`.agent/skills`、`skills/`、各 Agent 目录（`.claude/skills` 等）以及其下目录树中的所有技能。未指定参数时使用当前目录。
-- `owner/repo[/path]` 或 `https://github.com/owner/repo` 会被克隆到临时目录后扫描（`--offline` 下不可用）。克隆仓库中的配置文件永远不受信任。
+- 只有在您明确要求时才会扫描远程仓库：传入 `https://`、`http://`、`ssh://` 或 `git@` URL（`https://github.com/owner/repo/tree/main/skills/pdf` 这样的网页 URL 也可以），或者用 `--remote` 加上 `ask install` 接受的任意来源（`owner/repo[/path][@ref]`、`<已配置仓库>/<技能>`）。来源按安装时的方式解析，且只抓取所请求的目录（`--offline` 下不可用）。抓取下来的目录中的配置文件永远不受信任。
+- 不存在的本地路径会报错（退出码 2）并提示使用 `--remote`；绝不会被隐式克隆。
 
 **示例：**
 
@@ -267,9 +272,10 @@ ask check [skill-path | project-path | owner/repo[/path]] [flags]
 ask check ./my-skill
 ask check . --ci                                   # 有警告或严重问题即失败
 ask check . --format sarif -o ask.sarif            # 生成供 GitHub Code Scanning 使用的 SARIF
-ask check anthropics/skills/skills/pdf --format json > pdf.json
+ask check --remote anthropics/skills/skills/pdf --format json > pdf.json
+ask check https://github.com/anthropics/skills/tree/main/skills/pdf
 ask check ./my-skill -o report.html                # 根据扩展名推断格式
-ask check ./third-party-skill --strict             # 忽略行内 ask:ignore 注释
+ask check ./third-party-skill --strict             # 忽略行内注释和项目配置
 ask check ./my-skill --watch                       # 文件变更时重新检查
 ```
 
@@ -278,9 +284,11 @@ ask check ./my-skill --watch                       # 文件变更时重新检查
 - `--severity`：报告的最低级别，配合 `--ci` 时也是失败阈值：`info`、`warning`（默认）、`critical`
 - `--format`：`console`（默认）、`json`、`html`、`markdown`、`sarif`。未指定 `-o` 时报告输出到 stdout，进度信息输出到 stderr
 - `--output, -o`：把报告写入文件；未指定 `--format` 时按扩展名决定格式（`.json`、`.sarif`、`.html`，其余为 Markdown）
-- `--config`：受信任的 `.askcheck.yaml`，包含抑制规则和自定义规则
-- `--strict`：忽略行内 `ask:ignore` 注释（检查第三方技能时推荐使用）
-- `--watch`：文件变更时重新检查
+- `--config`：完全受信任的 `.askcheck.yaml`，包含抑制规则和自定义规则（取代 `~/.ask/askcheck.yaml` 和项目配置）
+- `--strict`：忽略行内 `ask:ignore` 注释和隐式的项目 `.askcheck.yaml`（检查第三方技能时推荐使用）
+- `--remote`：把目标当作远程来源并抓取
+- `--timeout`：每个技能的扫描时限（默认 `60s`，`0` 表示不限）；超时即按失败处理，报告 `SCAN-INCOMPLETE`（退出码 2）
+- `--watch`：文件变更时重新检查（仅限本地目标）
 
 **退出码：**
 
@@ -288,11 +296,17 @@ ask check ./my-skill --watch                       # 文件变更时重新检查
 | :---: | :--- |
 | `0` | 没有达到失败阈值的发现 |
 | `1` | 存在达到失败阈值的发现（默认为 CRITICAL；使用 `--ci` 时为 `--severity`） |
-| `2` | 用法错误、目标不存在，或有技能无法扫描 |
+| `2` | 用法错误（未知参数、参数过多、取值无效）、目标不存在、`--ci` 下未找到任何技能，或扫描不完整：内容无法读取、超出扫描预算或文件数限制，或达到 `--timeout` |
 
-**抑制。** 受信任的 `.askcheck.yaml`（`--config`；否则为项目根目录或当前目录下的 `.askcheck.yaml`；再否则为 `~/.ask/askcheck.yaml`）可以按规则 ID、路径或两者组合抑制任意发现。技能目录内自带的 `.askcheck.yaml` 只能添加规则和屏蔽 INFO 规则。行内注释 `ask:ignore RULE-ID 原因` 可抑制该行及下一行的非 CRITICAL 发现。被抑制的发现始终会单独列出。
+**配置与抑制。**
+- *完全受信任：* `--config FILE`；否则为 `~/.ask/askcheck.yaml`。可以按规则 ID、路径或两者组合抑制任意发现。
+- *项目配置：* 项目根目录或当前目录下的隐式 `.askcheck.yaml`。可以抑制 INFO 和 WARNING 发现，但绝不能抑制 CRITICAL（也不能抑制 `CONFIG-*`/`SCAN-*`）；`--strict` 和远程目标会忽略它。
+- *技能自带：* 技能目录内的 `.askcheck.yaml` 只能添加规则和屏蔽 INFO 规则。
+- *行内注释：* `ask:ignore RULE-ID 原因` 可抑制该行及下一行的非 CRITICAL 发现，但只对未使用 `--ci` 的本地目标生效（或在 `--ci` 下由完全受信任的配置设置 `allow_inline_ignore: true`）；`--strict` 和远程目标从不采纳。
 
-**报告。** 所有格式中的密钥都会脱敏。JSON 报告包含 `"version": "1"`、工具信息、`status`、`fail_on`、`min_severity`、`summary`、`modules`、`findings`、`suppressed` 和 `errors`；每条发现包含 `rule_id`、`severity`、`category`、`description`、`remediation`、`module`、`file`、`line`、`match`、`fingerprint` 和 `help_uri`。SARIF 输出为 2.1.0 版本，带规则帮助链接、`security-severity`、指纹和抑制信息。HTML 报告完全自包含（无脚本，无外部请求）。
+被抑制的发现始终会单独列出。
+
+**报告。** 所有格式中的密钥都会脱敏。JSON 报告包含 `"version": "1"`、工具信息、`status`、`fail_on`、`min_severity`、`summary`、`modules`、`findings`、`suppressed`、`errors`，内容无法扫描时还有 `"incomplete": true`；每条发现包含 `rule_id`、`severity`、`category`、`description`、`remediation`、`module`、`file`、`line`、`match`、`fingerprint` 和 `help_uri`。SARIF 输出为 2.1.0 版本，带规则帮助链接、`security-severity`、指纹和抑制信息；文件 URI 相对于所在 git 仓库的根目录（不在仓库中时相对于当前目录），`uriBaseId` 为 `%SRCROOT%`，因此 GitHub Code Scanning 能标注到正确的文件。HTML 报告完全自包含（无脚本，无外部请求）。
 
 全部规则 ID 及完整的抑制模型见[安全规则](security-rules_zh.md)。
 
@@ -303,22 +317,29 @@ ask check ./my-skill --watch                       # 文件变更时重新检查
 计算技能的信任评分（0–100，评级 A–F）。
 
 ```bash
-ask skill score <path-or-url> [flags]
+ask skill score <path | URL> [flags]
+ask skill score --remote <owner/repo[/path][@ref]> [flags]
 ```
 
 **示例：**
 
 ```bash
-ask skill score ./my-skill                              # 本地技能
-ask skill score ./my-skill --json                       # JSON 输出
-ask skill score anthropics/skills/skills/pdf            # 远程技能（克隆到临时目录）
-ask skill score --batch ./skills-dir                    # 目录中的所有技能
-ask skill score --batch anthropics/skills/skills --json
+ask skill score ./my-skill                                    # 本地技能
+ask skill score ./my-skill --json                             # JSON 输出
+ask skill score https://github.com/anthropics/skills/tree/main/skills/pdf
+ask skill score --remote anthropics/skills/skills/pdf         # 只抓取该目录
+ask skill score ./my-skill --min-grade B                      # 低于 B 级时以 1 退出
+ask skill score --batch ./skills-dir                          # 目录下一层的所有技能
+ask skill score --batch --remote anthropics/skills/skills --json
 ```
 
 **参数：**
 - `--json`：以 JSON 格式输出评分
-- `--batch`：为目录或仓库路径中的每个技能评分
+- `--batch`：为目录下一层的每个技能评分
+- `--min-grade`：技能评级低于该级别时以 1 退出，`A`–`F`（默认 `D`，即 F 级视为失败）
+- `--remote`：把目标当作远程来源并抓取
+
+**退出码：** `0` 所有技能都达到 `--min-grade`；`1` 有技能低于该级别；`2` 用法错误、目标不存在或评分失败。
 
 **评分方式：**
 
@@ -327,12 +348,12 @@ ask skill score --batch anthropics/skills/skills --json
 | 安全（Security） | 45% | `secret`、`execution`、`network`、`file`、`scan` 以及自定义规则的发现 |
 | 透明度（Transparency） | 20% | `obfuscation`、`exfiltration` 和 `prompt-injection` 的发现 |
 | 质量（Quality） | 20% | SKILL.md 格式问题与完整度（描述长度、正文、版本号） |
-| 发布者（Publisher） | 15% | GitHub 信号（组织账号、星标、账号年龄、许可证）；本地技能**不评估**此项，也不计入总分 |
+| 发布者（Publisher） | 15% | GitHub 信号（组织账号、星标、账号年龄、许可证）；本地技能显示为“n/a (unknown, not counted)”，不计入总分 |
 
 - 安全和透明度以 100 分起算：每条不同的 WARNING 规则扣 15 分（同一规则每多出现一次再扣 2 分，每条规则最多额外扣 10 分）；每条 INFO 发现扣 1 分（合计最多 10 分）。
 - **任何 CRITICAL 发现或扫描失败都会强制评级为 F**，总分封顶 59，并列在“Blocking issues”中。
 - 评级：A ≥ 90，B ≥ 80，C ≥ 70，D ≥ 60，其余为 F。
-- 评分扫描不采纳行内抑制和受信任配置，因此反映的是技能发布时的原貌。
+- 评分扫描不采纳行内注释、受信任配置或项目配置，因此反映的是技能发布时的原貌。安装门禁对每个技能的扫描时限为 30 秒。
 
 `ask install`、`ask update`、`ask lock-install` 和 `ask quickstart` 都用同一评分做门禁（`--min-score`，默认 D；评级 F 始终被阻止）。
 
@@ -583,7 +604,7 @@ ask audit --global                             # 审计全局技能
 
 **功能说明：**
 - 扫描 ASK 技能目录、`ask.yaml` 中的 `skills_dir` 和工具目标，以及所有 Agent 目录；跟随符号链接且每个技能只扫描一次；报告损坏的链接
-- 忽略行内 `ask:ignore` 注释（已安装技能属于第三方代码）；受信任的 `./.askcheck.yaml` 或 `~/.ask/askcheck.yaml` 中的抑制规则会生效，并单独列出
+- 忽略行内 `ask:ignore` 注释（已安装技能属于第三方代码）；`~/.ask/askcheck.yaml`（完全受信任）和 `./.askcheck.yaml`（项目配置：只能抑制 INFO 和 WARNING，不能抑制 CRITICAL）中的抑制规则会生效，并单独列出
 - 包含来自 `ask.lock` 的来源信息（URL、版本、提交、安装时间）
 - JSON 输出带有 `schema_version: "2"`、各级别计数，以及每个技能的 `status`（`clean`、`info`、`warning`、`critical`、`error`、`broken-link`）
 - 退出码：`0` 无严重问题，`1` 存在严重问题，`2` 有技能无法扫描
@@ -612,7 +633,7 @@ ask lock-install --force      # 丢弃本地修改，恢复锁定的文件
 - 按锁定的提交抓取每个技能，并用记录的内容哈希校验文件；任何不一致都视为错误
 - 已与锁文件一致的技能保持不动；被本地修改过的已安装副本会被报告并保留（命令以非零状态退出），除非指定 `--force`
 - 升级旧版本（v1 格式）写入的锁条目：每个条目在本地重新解析，并补录提交和哈希
-- `ask.lock` 缺失或为空时提示无需安装；遵循企业策略 `allowed_sources`、`require_lock` 和 `require_check`（见[配置](configuration_zh.md#企业策略)）
+- 没有 `ask.lock` 时报错（退出码 1），锁文件为空时提示无需安装；遵循企业策略 `allowed_sources`、`require_lock` 和 `require_check`（见[配置](configuration_zh.md#企业策略)）
 
 ---
 
@@ -686,7 +707,7 @@ ask skill search <keyword> --offline
 ```
 
 - 搜索只使用本地缓存
-- 需要网络的命令（`install`、`update`、`outdated`、`check owner/repo`）会给出明确错误，而不是卡住
+- 需要网络的命令（`install`、`update`、`outdated`、远程 `check`）会给出明确错误，而不是卡住
 - 适用于隔离网络环境或网络不佳的场景
 
 ### --log-level
@@ -699,3 +720,7 @@ ask --log-level warn skill search mcp
 ```
 
 **取值：** `debug`、`info`（默认）、`warn`、`error`
+
+### --config（已弃用）
+
+为兼容旧脚本仍可使用，但不起任何作用（会打印弃用警告）；ASK 读取的是 `./ask.yaml` 和 `~/.ask/config.yaml`。它与 `ask check --config` 无关。

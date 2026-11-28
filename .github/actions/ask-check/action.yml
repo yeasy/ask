@@ -36,6 +36,12 @@ inputs:
     description: 'Fail the action if any findings are at or above the severity threshold'
     required: false
     default: 'true'
+  config:
+    description: >-
+      Path to a trusted .askcheck.yaml (passed as --config). Only a trusted
+      config can suppress CRITICAL findings or allow inline ask:ignore in CI.
+    required: false
+    default: ''
 
 outputs:
   findings-count:
@@ -118,6 +124,7 @@ runs:
         SEVERITY: ${{ inputs.severity }}
         FORMAT: ${{ inputs.format }}
         OUTPUT: ${{ inputs.output }}
+        CONFIG: ${{ inputs.config }}
       run: |
         set -euo pipefail
 
@@ -133,7 +140,11 @@ runs:
         esac
 
         # Flags first and `--` before the path, so a path can never be parsed as a flag.
-        args=(check --ci --severity "$SEVERITY")
+        common=(check --ci --severity "$SEVERITY")
+        if [ -n "$CONFIG" ]; then
+          common+=(--config "$CONFIG")
+        fi
+        args=("${common[@]}")
         if [ "$FORMAT" != "console" ]; then
           args+=(--format "$FORMAT" --output "$OUTPUT")
           rm -f -- "$OUTPUT" # never count or upload a stale report
@@ -153,7 +164,8 @@ runs:
         else
           sarif="$RUNNER_TEMP/ask-check-count.sarif"
           rm -f "$sarif"
-          ask check --severity "$SEVERITY" --format sarif --output "$sarif" -- "$TARGET_PATH" > /dev/null || true
+          # Same flags as the main run, so suppressions are counted identically.
+          ask "${common[@]}" --format sarif --output "$sarif" -- "$TARGET_PATH" > /dev/null || true
         fi
         if [ ! -s "$sarif" ] || ! jq -e . "$sarif" > /dev/null 2>&1; then
           echo "::error::ask check did not produce a report (exit code $exit_code)"
@@ -165,9 +177,10 @@ runs:
         total="$(jq "$active | length" "$sarif")"
         critical="$(jq "$active | map(select(.level == \"error\")) | length" "$sarif")"
 
-        # --ci exits non-zero only for findings; any other failure (e.g. a
-        # missing path) is an error regardless of fail-on-findings.
-        if [ "$exit_code" -ne 0 ] && [ "$total" -eq 0 ]; then
+        # Exit 1 means findings at or above the threshold. Exit 2 (usage error,
+        # unreadable files, incomplete scan) and any other failure are errors
+        # regardless of fail-on-findings.
+        if [ "$exit_code" -ge 2 ] || { [ "$exit_code" -ne 0 ] && [ "$total" -eq 0 ]; }; then
           echo "::error::ask check failed (exit code $exit_code)"
           exit "$exit_code"
         fi

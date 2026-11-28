@@ -287,7 +287,7 @@ func skillRelPath(spec github.Spec, s github.Repository) (string, bool) {
 func registerInstallFlags(cmd *cobra.Command) {
 	cmd.Flags().StringSliceP("agent", "a", []string{}, "Target agent(s) to install for (e.g. claude, cursor)")
 	cmd.Flags().StringP("repo", "r", "", "Install skill(s) from a specific configured repository")
-	cmd.Flags().Bool("force", false, "Replace an installed skill from a different source or version")
+	cmd.Flags().Bool("force", false, "Replace an existing skill: a different source or version, local modifications, or unmanaged files in agent directories")
 	cmd.Flags().BoolP("yes", "y", false, "Do not prompt; confirm installing skills resolved via a remote registry (SkillHub)")
 	registerTrustFlags(cmd)
 }

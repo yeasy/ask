@@ -26,10 +26,10 @@ ASK 是一个用于管理 AI Agent 技能的命令行工具，类似于 Homebrew
 | `ask skill list` | 列出已安装技能 | ✅ |
 | `ask skill info <skill>` | 显示技能详情 | ✅ |
 | `ask skill update [skill]` | 更新技能到最新版本 | ✅ |
-| `ask skill outdated` | 检查可更新的技能 | ✅ |
+| `ask skill outdated` | 检查可更新的技能（根命令别名 `ask outdated`） | ✅ |
 | `ask skill create <name>` | 创建技能模板 | ✅ |
-| `ask skill check [path\|owner/repo[/path]]` | 检查技能安全问题（54 条规则，退出码 0/1/2，SARIF/JSON/HTML/Markdown 报告） | ✅ |
-| `ask skill score <path-or-url>` | 计算技能信任评分 | ✅ |
+| `ask skill check [path\|URL]`、`--remote owner/repo[/path]` | 检查技能安全问题（61 条规则，退出码 0/1/2，SARIF/JSON/HTML/Markdown 报告） | ✅ |
+| `ask skill score <path\|URL>` | 计算技能信任评分（`--min-grade`，低于该等级时退出码 1） | ✅ |
 | `ask skill test [skill-path]` | 运行技能验证检查 | ✅ |
 | `ask skill prompt [paths...]` | 生成 XML 技能列表供 Agent 使用 | ✅ |
 | `ask skill publish [skill-path]` | 验证并准备技能发布 | ✅ |
@@ -91,7 +91,7 @@ v0.5.0 已实现:
 - [x] 统一的来源解析器（owner/repo[/path][@ref]、GitHub URL、已配置仓库名、本地索引名、本地目录）
 - [x] ask.lock v2：锁定克隆 URL、路径、ref、提交与 `h1:` 内容哈希；兼容并自动升级 v1
 - [x] 原子安装、精确提交抓取、Ctrl-C 不留残缺目录；同源重复安装为空操作，替换需 `--force`
-- [x] 防绕过扫描器（54 条规则）、受信任/技能自带配置的信任模型、密钥脱敏
+- [x] 防绕过扫描器（61 条规则）、三级配置信任模型（完全受信任 / 项目 / 技能自带）、失败即关闭的扫描（超时、无法读取即退出码 2）、密钥脱敏
 - [x] 信任评分失败即关闭（任何 CRITICAL 发现强制 F 级并阻止安装）
 - [x] Web UI 安全加固：每次启动的 API 令牌、同源校验、防 DNS 重绑定、严格 CSP
 - [x] 令牌不再写入配置文件；运行时从环境变量或 `gh auth token` 获取

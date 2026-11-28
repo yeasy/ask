@@ -158,7 +158,7 @@ sequenceDiagram
 
 ### Git 加固
 
-所有 git 命令都经由同一个执行器：不弹出终端提示（`GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、不使用 askpass、SSH 批处理模式），禁用仓库钩子和 fsmonitor，不做 CRLF 转换，并把 stderr 整理成可操作的错误信息。令牌只通过限定在环境中的 `http.<host>.extraHeader` 传递，并从输出中隐去。除测试外只接受 `https://` 远程地址。
+所有 git 命令都经由同一个执行器：不弹出终端提示（`GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、不使用 askpass、SSH 批处理模式），禁用仓库钩子和 fsmonitor，不做 CRLF 转换，并把 stderr 整理成可操作的错误信息。令牌只通过限定在环境中的 `http.<host>.extraHeader`（`GIT_CONFIG_COUNT`）传递，并从输出中隐去。`git@` 和 `ssh://` 输入会被规范化为 `https://` 克隆 URL；`file://` 远程地址只在测试中接受。检出时使用 `core.eol=lf` 和 `core.symlinks=false`，并且不加载全局属性，因此内容哈希在所有平台上完全一致。ASK 安装需要 git 2.25+（私有仓库需要 2.31+；稀疏检出需要 2.35+，更旧的版本会检出整个提交）。
 
 ### 凭据
 
@@ -168,23 +168,25 @@ sequenceDiagram
 
 ```mermaid
 graph LR
-    D[Skill dir] --> W[Walk: skip only .git]
+    D[Skill dir] --> W[Walk: skip only root .git<br/>nested .git flagged]
     W --> T{Entry type}
     T -->|symlink| SL[FILE-SYMLINK*]
     T -->|FIFO/device| SP[FILE-SPECIAL, never opened]
     T -->|regular| K[Sniff content]
-    K -->|text / UTF-16| R[54 rules, line by line,<br/>long lines in windows]
-    K -->|executable| EX[FILE-EXECUTABLE-BINARY<br/>FILE-DISGUISED-BINARY]
-    K -->|archive / media| AR[Not scanned, reported]
-    R --> SUP[Suppressions:<br/>trusted config, bundled INFO, inline]
+    K -->|text / UTF-16 / NUL tricks| N[Normalize:<br/>NFKC, homoglyphs, continuations]
+    N --> R[Line rules + multi-line<br/>state machines]
+    K -->|executable / binary| EX[FILE-EXECUTABLE-BINARY<br/>printable strings scanned]
+    K -->|image / archive| AR[Printable strings +<br/>appended data scanned]
+    R --> SUP[Suppressions:<br/>trusted, project, bundled INFO, inline]
     SUP --> RES[CheckResult: findings + suppressed]
     RES --> REP[console / JSON / SARIF / HTML / Markdown]
     RES --> SC[Trust score]
 ```
 
 - `ask check`、`ask audit`、`ask skill score` 和安装门禁共用同一个扫描器。每条规则都有 ID、级别、分类、说明和修复建议，见[安全规则](security-rules_zh.md)。
-- 防绕过：按内容识别二进制文件；除 `.git` 外不跳过任何目录；长行以重叠窗口扫描；64 MiB / 50,000 个文件的扫描预算，超出即为 CRITICAL；单个文件的错误以发现形式报告。
-- 配置的信任模型：技能目录内的 `.askcheck.yaml` 不受信任（只能添加规则和屏蔽 INFO 规则）；受信任的配置来自 `--config`、项目根目录或当前目录，或 `~/.ask/askcheck.yaml`。被抑制的发现始终会报告。信任评分忽略一切抑制。
+- 防绕过：按内容分类文件（NUL 字节无法伪装文本；二进制与媒体文件扫描可打印字符串；附加在图片和压缩包末尾的数据会被扫描）；只跳过根目录的 `.git`；规范化文本（续行、`$IFS`、引号拼接、NFKC、形近字）；超长行在压缩后的副本上匹配；并用逐文件的状态机识别先下载后执行、多行反弹 Shell 和环境变量外泄。
+- 失败即关闭：无法读取的内容、64 MiB / 50,000 个文件的扫描预算以及每个技能的时限（`--timeout`，默认 60 秒，安装门禁为 30 秒）都会产生 CRITICAL 级别的 `SCAN-*` 发现，退出码为 2。
+- 配置的信任模型：`--config` 和 `~/.ask/askcheck.yaml` 完全受信任；项目根目录或工作目录下的 `.askcheck.yaml` 只能抑制 INFO/WARNING，并在 `--strict` 和远程目标下被忽略；技能目录内的 `.askcheck.yaml` 最多添加 20 条简单规则，且只能屏蔽 INFO。`CONFIG-*`/`SCAN-*` 发现只能由完全受信任的配置抑制，自定义规则 ID 一律带 `CUSTOM-` 前缀，行内注释只在本地、非 CI 的扫描中生效（除非设置了 `allow_inline_ignore`）。被抑制的发现始终会报告。信任评分忽略一切抑制。
 - 信任评分 = 安全（45%）、透明度（20%）、质量（20%）和发布者（15%，未知时跳过）的加权平均。任何 CRITICAL 发现或扫描失败都会强制评级为 F，总分封顶 59。除非使用 `--allow-untrusted`，评级 F 始终阻止安装。
 - 密钥在扫描时即被脱敏，每个报告渲染器还会再次脱敏。
 
@@ -274,8 +276,8 @@ my-agent-project/
 - **工具链：** `go.mod` 声明 `go 1.26.0` 并固定 `toolchain go1.27.4`；CI 从 `go.mod` 读取 Go 版本。
 - **Make 目标：** `build`（`-trimpath -ldflags "-s -w"`）、`test` 与 `coverage`（带 `-race`）、`lint`（固定版本的 golangci-lint）、`vuln`（govulncheck）、`sec`（gosec，排除项均经过审计）、`check-js`（对 Web UI 执行 `node --check`）、`tidy-check`，以及汇总 CI 全部检查的 `ci`。
 - **CI（`ci.yml`）：** 在 Ubuntu、macOS 和 Windows 上带 `-race` 运行测试；lint（`go mod tidy -diff`、golangci-lint）；Web UI JavaScript 检查。`security.yml` 在推送、拉取请求和每周定时运行 `make vuln` 和 `make sec`。所有第三方 Action 都按提交 SHA 固定。
-- **发布（`release.yml`）：** 先由 verify 任务检查标签与 `ask version` 一致并运行测试，再由固定版本的 GoReleaser 发布二进制文件、`.deb`/`.rpm` 软件包、校验和以及 Homebrew cask。桌面应用分别为 Linux、Windows 和 macOS（通用二进制）构建。工作流默认无任何权限，每个任务只申请所需权限。
-- **GitHub Action：** `.github/actions/ask-check` 为当前 runner（Linux/macOS，x64/ARM64）下载发布包，用 `checksums.txt` 校验，运行 `ask check --ci`，从 SARIF 报告中得出输出，并可上传到 Code Scanning。
+- **发布（`release.yml`）：** 先由 verify 任务检查标签与 `ask version` 一致并运行测试，再由固定版本的 GoReleaser 发布二进制文件、`.deb`/`.rpm` 软件包、校验和以及 Homebrew cask。桌面应用分别为 Linux、Windows 和 macOS（通用二进制）构建，并在发布任何内容之前完成，随附各自的 `ask-desktop-checksums.txt`。工作流默认无任何权限，每个任务只申请所需权限。
+- **GitHub Action：** `.github/actions/ask-check` 为当前 runner（Linux/macOS，x64/ARM64）下载发布包，用 `checksums.txt` 校验，运行 `ask check --ci`，根据 SARIF 报告中未被抑制的结果得出输出，并可上传到 Code Scanning。
 
 ## 技术决策
 

@@ -120,12 +120,12 @@ skills:
 | `path` | Directory of the skill inside the repository (omitted for the repository root) |
 | `ref` | Requested tag, branch or commit (omitted = default branch) |
 | `commit` | Full commit SHA that was installed |
-| `integrity` | Content hash of the installed files (`h1:` + base64 SHA-256, the same format as Go's `dirhash`); excludes `.git`, symlinks and a root `.env` |
+| `integrity` | Content hash of the installed files (`h1:` + base64 SHA-256, the same format as Go's `dirhash`); excludes `.git`, symlinks and a root `.env`. It is platform-independent: skills are checked out with LF line endings and without repository symlinks |
 | `installed_at` | Installation timestamp (RFC 3339) |
 
 ### How it is used
 
-- **Restore:** `ask install` (no arguments) and `ask lock-install` fetch each skill at its locked commit and verify the integrity hash. A mismatch is an error.
+- **Restore:** `ask install` (no arguments) and `ask lock-install` fetch each skill at its locked commit and verify the integrity hash. A mismatch is an error, and locally modified skills are kept (exit 1) unless `--force` is given.
 - **No-op installs:** installing a skill again from the same source and version leaves the lock untouched.
 - **Updates:** `ask skill outdated` compares the locked commit with the remote; `ask skill update` re-pins the entry.
 - **Tamper detection:** `ask skill info` and `ask skill outdated` report installed files that no longer match the hash; `ask lock-install --force` restores them.
@@ -157,8 +157,11 @@ Configures `ask check` and `ask audit`: suppressions and custom rules. Where the
 
 | Location | Trust | Allowed keys |
 | :--- | :--- | :--- |
-| `--config <file>`, the project root or current directory, `~/.ask/askcheck.yaml` | Trusted | `ignore`, `ignore_paths`, `suppressions`, `allow_inline_critical`, `rules` (unknown keys are an error) |
-| Inside a skill (bundled by its author) | Untrusted | `rules`, and `ignore` for INFO rules only |
+| `--config <file>`, else `~/.ask/askcheck.yaml` | Fully trusted | `ignore`, `ignore_paths`, `suppressions`, `allow_inline_ignore`, `allow_inline_critical`, `rules`; may suppress any finding (unknown keys are an error) |
+| `.askcheck.yaml` in the project root or current directory | Project | Same keys, but suppressions apply to INFO and WARNING findings only (never CRITICAL or `CONFIG-*`/`SCAN-*`) and `allow_inline_*` is ignored; not used with `--config`, `--strict` or remote targets |
+| Inside a skill (bundled by its author) | Untrusted | Up to 20 simple `rules`, and `ignore` for INFO rules only |
+
+Custom rule IDs are reported with a `CUSTOM-` prefix and may not reuse a built-in rule ID.
 
 ```yaml
 ignore: [NET-HTTP]
@@ -167,9 +170,10 @@ suppressions:
   - rule: SECRET-GENERIC-TOKEN
     path: "examples/*.py"
     reason: documented dummy credentials
-allow_inline_critical: false
+allow_inline_ignore: false     # honour ask:ignore comments with --ci (fully trusted only)
+allow_inline_critical: false   # let ask:ignore comments silence CRITICAL (fully trusted only)
 rules:
-  - id: CUSTOM-INTERNAL-HOST
+  - id: INTERNAL-HOST           # reported as CUSTOM-INTERNAL-HOST
     pattern: 'internal\.example\.corp'
     severity: warning
     description: Reference to an internal host

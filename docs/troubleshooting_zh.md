@@ -74,7 +74,15 @@ ask uninstall pdf --all                                   # 或先卸载
 
 ### “… has local modifications”
 
-已安装的文件与 `ask.lock` 中的哈希不一致，因此 ASK 不会覆盖它们。运行 `ask skill outdated` 查看哪些技能被修改过；使用 `--force`（或 `ask lock-install --force`）可丢弃修改并重新安装锁定版本。
+已安装的文件与 `ask.lock` 中的哈希不一致，因此 ASK 不会覆盖它们：`ask install`、`ask lock-install` 和 `ask update` 会报告该技能并以 1 退出（其他技能照常处理）。运行 `ask skill outdated` 查看哪些技能被修改过；使用 `--force`（`ask lock-install --force`、`ask update --force <skill>`）可丢弃这些修改。
+
+### “… already exists and is a directory …, not a link created by ask”
+
+某个 Agent 技能目录（例如 `.claude/skills/pdf`）中已经有一个与该技能同名的真实文件或文件夹。ASK 绝不替换不是由它创建的内容：请把它移走，或传入 `--force`，用指向 ASK 副本的链接替换它。
+
+### “git 2.25+ is required”
+
+安装需要 git 2.25 或更高版本；私有仓库需要 2.31+（令牌通过 `GIT_CONFIG_COUNT` 传递，绝不出现在命令行中）。git 低于 2.35 时，ASK 会检出整个提交而不是只检出技能目录，结果正确但较慢。可以用 `git --version` 和 `ask doctor` 检查。
 
 ### “… is a symbolic link in the repository”
 
@@ -82,7 +90,7 @@ ask uninstall pdf --all                                   # 或先卸载
 
 ### “refusing to install …: trust grade F”
 
-该技能至少有一条 CRITICAL 发现（例如硬编码的密钥或反弹 Shell），因此被阻止。安装器会打印导致阻止的发现；请用 `ask check owner/repo/path`（或本地路径）查看，并参考[安全规则](security-rules_zh.md)。只有在您信任这段代码时才这样做：
+该技能至少有一条 CRITICAL 发现（例如硬编码的密钥或反弹 Shell），因此被阻止。安装器会打印导致阻止的发现；请用 `ask check --remote owner/repo/path`（或本地路径）查看，并参考[安全规则](security-rules_zh.md)。只有在您信任这段代码时才这样做：
 
 ```bash
 ask install <source> --allow-untrusted
@@ -188,16 +196,25 @@ ask repo sync            # 之后可离线搜索和解析
 
 ### `ask check` 让 CI 意外失败
 
-退出码：`0` 无问题，`1` 存在达到失败阈值的发现，`2` 用法错误、路径不存在或有技能无法扫描。不加 `--ci` 时只有 CRITICAL 会导致失败；加上 `--ci` 后，任何达到 `--severity`（默认 `warning`）的发现都会导致失败。
+退出码：`0` 无问题，`1` 存在达到失败阈值的发现，`2` 用法错误、路径不存在、`--ci` 下未找到任何技能，或扫描不完整（内容无法读取、超出扫描预算或文件数限制，或达到 `--timeout`）。不加 `--ci` 时只有 CRITICAL 会导致失败；加上 `--ci` 后，任何达到 `--severity`（默认 `warning`）的发现都会导致失败。`--ci` 下不采纳行内 `ask:ignore` 注释，除非完全受信任的配置设置了 `allow_inline_ignore: true`，因此本地已屏蔽的发现可能会重新出现。
 
 ```bash
 ask check . --ci --severity critical    # 只在严重问题时失败
 ask check . --severity info             # 显示所有发现
 ```
 
+### “no such file or directory … To scan a remote repository, use a URL or --remote”
+
+`ask check` 和 `ask skill score` 绝不会克隆本地不存在的路径。请显式扫描远程技能：
+
+```bash
+ask check https://github.com/anthropics/skills/tree/main/skills/pdf
+ask check --remote anthropics/skills/skills/pdf
+```
+
 ### 抑制误报
 
-在项目根目录（或通过 `--config`、`~/.ask/askcheck.yaml`）使用受信任配置；对于非 CRITICAL 发现，也可以使用行内注释：
+对于 WARNING 和 INFO 发现，可以使用项目根目录下的 `.askcheck.yaml` 或行内注释（本地运行，或在 `--ci` 下配合 `allow_inline_ignore`）。CRITICAL 发现只能由完全受信任的配置抑制：`--config <file>` 或 `~/.ask/askcheck.yaml`。项目配置如果试图这样做，会被报告为 `CONFIG-PROJECT-RESTRICTED`。
 
 ```yaml
 # .askcheck.yaml
@@ -211,11 +228,11 @@ suppressions:
 curl -fsSL http://mirror.acme.io/tool.tgz -o tool.tgz   # ask:ignore NET-HTTP 镜像不支持 TLS
 ```
 
-被抑制的发现仍会列出。**技能目录内**的 `.askcheck.yaml` 无法隐藏 WARNING 或 CRITICAL 发现（`CONFIG-BUNDLED-RESTRICTED`）。详见[安全规则](security-rules_zh.md#抑制发现)。
+被抑制的发现仍会列出。**技能目录内**的 `.askcheck.yaml` 无法隐藏 WARNING 或 CRITICAL 发现（`CONFIG-BUNDLED-RESTRICTED`）。自定义规则的 ID 会报告为 `CUSTOM-<id>`；与内置 ID 重名的自定义规则在您的配置中会报错（退出码 2），在技能自带的配置中则被拒绝（`CONFIG-RULE-REJECTED`）。详见[安全规则](security-rules_zh.md#抑制发现)。
 
-### `SCAN-BUDGET-EXCEEDED` 或 `SCAN-FILE-LIMIT`
+### `SCAN-*` 发现与退出码 2
 
-技能内容超过 64 MiB 或文件数超过 50,000，有一部分无法审查。请从技能中移除生成文件、内置的第三方依赖或大型数据。
+`SCAN-UNREADABLE`、`SCAN-BUDGET-EXCEEDED`（超过 64 MiB）、`SCAN-FILE-LIMIT`（超过 50,000 个文件）和 `SCAN-INCOMPLETE`（超时）表示技能有一部分无法审查，因此扫描按失败处理：产生 CRITICAL 发现并以 2 退出。请让文件可读，移除生成文件、内置的第三方依赖或大型数据，或用 `--timeout 5m` 提高时限（`0` 表示不限）。只有完全受信任的配置才能抑制 `SCAN-*` 发现。
 
 ---
 
@@ -292,7 +309,7 @@ ask init
 ```bash
 ask init                          # 1. 初始化
 ask search <keyword>              # 2. 查找技能
-ask check owner/repo/path         # 3. 安装前审查
+ask check --remote owner/repo/path # 3. 安装前审查
 ask install <source>              # 4. 安装（锁定在 ask.lock 中）
 ask list                          # 5. 确认
 ask skill outdated && ask update  # 6. 保持更新

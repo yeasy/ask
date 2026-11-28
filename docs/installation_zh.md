@@ -5,7 +5,7 @@
 ## 系统要求
 
 - **操作系统**：macOS、Linux 或 Windows（amd64 或 arm64）
-- **Git**：运行时必需；ASK 用它抓取技能和同步仓库
+- **Git 2.25+**：运行时必需，用于抓取技能和同步仓库；私有仓库需要 2.31+，2.35+ 才能使用稀疏检出（更旧的版本会抓取整个提交）
 - **Go 1.26+**：仅从源码构建时需要（仓库固定使用 go1.27.4 工具链，`go` 会自动下载）
 
 ---
@@ -104,7 +104,11 @@ make build                 # go build -trimpath -ldflags "-s -w"
 sudo mv ask /usr/local/bin/
 ```
 
-### 2. 构建桌面应用
+### 2. 桌面应用
+
+每个版本都附带预构建的桌面应用（`ask-desktop-macos-universal.zip`、`ask-desktop-linux-amd64`、`ask-desktop-windows-amd64.exe`）以及单独的 `ask-desktop-checksums.txt`（`sha256sum --ignore-missing -c ask-desktop-checksums.txt`）。不带命令启动时，桌面程序会直接打开图形界面。
+
+从源码构建：
 
 桌面应用基于 [Wails](https://wails.io) 构建。
 

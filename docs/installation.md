@@ -5,7 +5,7 @@ This guide covers all methods of installing ASK on your system.
 ## Requirements
 
 - **Operating system**: macOS, Linux or Windows (amd64 or arm64)
-- **Git**: required at runtime; ASK uses it to fetch skills and sync repositories
+- **Git 2.25+**: required at runtime to fetch skills and sync repositories; private repositories need 2.31+, and 2.35+ enables sparse checkouts (older versions fetch the whole commit)
 - **Go 1.26+**: only if you build from source (the repository pins the go1.27.4 toolchain, which `go` downloads automatically)
 
 ---
@@ -104,7 +104,11 @@ make build                 # go build -trimpath -ldflags "-s -w"
 sudo mv ask /usr/local/bin/
 ```
 
-### 2. Build the Desktop Application
+### 2. Desktop Application
+
+Pre-built desktop apps are attached to every release (`ask-desktop-macos-universal.zip`, `ask-desktop-linux-amd64`, `ask-desktop-windows-amd64.exe`) with their own `ask-desktop-checksums.txt` (`sha256sum --ignore-missing -c ask-desktop-checksums.txt`). Launched without a command, the desktop binary opens the GUI.
+
+To build it from source:
 
 The desktop application is built with [Wails](https://wails.io).
 

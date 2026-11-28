@@ -50,18 +50,18 @@ Please include the following in your report:
 
 When using ASK:
 
-1. **Review before installing**: run `ask check owner/repo/path` (add `--strict` for third-party code) and read `SKILL.md` and `scripts/`.
+1. **Review before installing**: run `ask check --remote owner/repo/path` (remote targets ignore inline suppressions and repository configs; add `--strict` for local copies of third-party code) and read `SKILL.md` and `scripts/`.
 2. **Keep the trust gate on**: installs of grade F skills (any CRITICAL finding) are blocked; use `--allow-untrusted` only for code you have reviewed.
 3. **Commit `ask.lock`** and restore with `ask lock-install` in CI, so every machine gets the same commits, verified by content hash.
-4. **Gate pull requests**: `ask check . --ci` (or the `ask-check` GitHub Action) fails on warnings and criticals.
+4. **Gate pull requests**: `ask check . --ci` (or the `ask-check` GitHub Action) fails on warnings and criticals and exits 2 if anything could not be scanned.
 5. **Keep tokens out of files**: use `GITHUB_TOKEN`/`GH_TOKEN` or `gh auth login`; ASK never writes tokens to `ask.yaml`. If an older `ask.yaml` contained a `token:`, revoke it.
 6. **Audit regularly**: `ask audit` scans everything installed for a project; `ask skill outdated` flags locally modified skills and moved tags.
 
 ## Security Features
 
-- **Scanner** with [54 documented rules](docs/security-rules.md): secrets (cloud, AI and package-registry tokens, private keys), reverse shells, `curl | sh`, decode-and-execute payloads, persistence, agent permission bypass, credential access and exfiltration, prompt injection and concealment, hidden Unicode (tag, bidi, zero-width), disguised executables and symlinks to credentials.
-- **Bypass resistance**: only `.git` is skipped, files are classified by content, long lines and UTF-16 files are scanned, and content beyond the 64 MiB / 50,000-file budget is a CRITICAL finding rather than a silent pass.
-- **Trusted suppressions only**: a `.askcheck.yaml` shipped inside a skill can add rules and silence INFO rules, nothing more; suppressed findings are always reported; inline comments cannot hide CRITICAL findings by default.
+- **Scanner** with [61 documented rules](docs/security-rules.md): secrets (cloud, AI and package-registry tokens, private keys), reverse shells, `curl | sh`, decode-and-execute payloads, persistence, agent permission bypass, credential access and exfiltration, prompt injection and concealment, hidden Unicode (tag, bidi, zero-width), disguised executables and symlinks to credentials.
+- **Bypass resistance**: only the skill root's `.git` is skipped, files are classified by content, text is normalized (Unicode look-alikes, line continuations, padding), NUL bytes, appended payloads and nested `.git` directories are caught, and unreadable content or anything beyond the 64 MiB / 50,000-file / time budget is a CRITICAL finding (exit 2) rather than a silent pass.
+- **Trusted suppressions only**: only `--config` and `~/.ask/askcheck.yaml` can suppress CRITICAL findings; a repository's `.askcheck.yaml` can silence INFO/WARNING at most; a `.askcheck.yaml` shipped inside a skill can add rules and silence INFO rules, nothing more; custom rules can never shadow built-in ones; inline comments are ignored in `--ci` by default; suppressed findings are always reported.
 - **Fail-closed trust score**: any CRITICAL finding or failed scan forces grade F, which blocks installation.
 - **Reproducible, atomic installs**: exact-commit fetches, `h1:` content hashes in `ask.lock`, staged installs renamed into place, no `.git` directories copied.
 - **Hardened git and credentials**: git never prompts, repository hooks are disabled, tokens are resolved at runtime and redacted from output.

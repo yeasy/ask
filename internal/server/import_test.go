@@ -307,7 +307,7 @@ func TestWriteImportFailure(t *testing.T) {
 		},
 		{
 			name:       "token is redacted",
-			outcome:    cliInstallOutcome{Code: "network", Message: "fetch https://user:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/x failed"},
+			outcome:    cliInstallOutcome{Code: "network", Message: "fetch https://user:ghp_" + "abcdefghijklmnopqrstuvwxyz0123@github.com/x failed"},
 			wantStatus: http.StatusInternalServerError,
 		},
 	}

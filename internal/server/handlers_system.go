@@ -18,9 +18,41 @@ type ConfigInfo struct {
 	SkillsDir   string              `json:"skills_dir"`
 	Agents      []string            `json:"agents"`
 	ToolTargets []config.ToolTarget `json:"tool_targets"`
-	GlobalDir   string              `json:"global_dir"`
-	ProjectRoot string              `json:"project_root"`
-	Initialized bool                `json:"initialized"`
+	// AgentTargets lists every agent the UI can toggle: the configured tool
+	// targets (in config order) followed by the remaining supported agents.
+	AgentTargets []AgentTarget `json:"agent_targets"`
+	GlobalDir    string        `json:"global_dir"`
+	ProjectRoot  string        `json:"project_root"`
+	Initialized  bool          `json:"initialized"`
+}
+
+// AgentTarget describes an agent integration and whether it is enabled.
+type AgentTarget struct {
+	Name       string `json:"name"`
+	SkillsDir  string `json:"skills_dir"`
+	Enabled    bool   `json:"enabled"`
+	Configured bool   `json:"configured"`
+}
+
+// agentTargets merges the configured tool targets with every supported agent.
+func agentTargets(cfg *config.Config) []AgentTarget {
+	var out []AgentTarget
+	seen := make(map[string]bool)
+	for _, t := range cfg.GetToolTargets() {
+		if seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
+		out = append(out, AgentTarget{Name: t.Name, SkillsDir: t.SkillsDir, Enabled: t.Enabled, Configured: true})
+	}
+	for _, name := range config.GetSupportedAgentNames() {
+		if seen[name] {
+			continue
+		}
+		ac := config.SupportedAgents[config.AgentType(name)]
+		out = append(out, AgentTarget{Name: name, SkillsDir: ac.ProjectDir})
+	}
+	return out
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
@@ -29,41 +61,31 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
-
-	cfg, err := config.LoadConfig()
-	initialized := true
+	root := s.ProjectRoot()
+	cfg, exists, err := loadProjectConfig(root)
 	if err != nil {
-		if os.IsNotExist(err) {
-			initialized = false
-			def := config.DefaultConfig()
-			cfg = &def
-		} else {
-			jsonError(w, "Failed to load configuration", http.StatusInternalServerError)
-			return
-		}
+		log.Printf("failed to load configuration in %s: %v", root, err)
+		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
+		return
 	}
 
 	globalSkillsDir, _ := config.GetGlobalSkillsDir()
-	info := ConfigInfo{
-		Version:     s.version,
-		SkillsDir:   cfg.GetSkillsDir(),
-		Agents:      config.GetSupportedAgentNames(),
-		ToolTargets: cfg.GetToolTargets(),
-
-		GlobalDir:   globalSkillsDir,
-		Initialized: initialized,
-	}
-
-	// Get current working directory for ProjectRoot
-	if cwd, err := os.Getwd(); err == nil {
-		info.ProjectRoot = cwd
-	}
-
-	jsonResponse(w, info)
+	jsonResponse(w, ConfigInfo{
+		Version:      s.version,
+		SkillsDir:    cfg.GetSkillsDir(),
+		Agents:       config.GetSupportedAgentNames(),
+		ToolTargets:  cfg.GetToolTargets(),
+		AgentTargets: agentTargets(cfg),
+		GlobalDir:    globalSkillsDir,
+		ProjectRoot:  root,
+		Initialized:  exists,
+	})
 }
 
+// handleCacheClear clears ASK's cached data: GitHub API/search responses
+// (~/.ask/cache) and the repository index (~/.ask/repos/*.json), plus the
+// server's in-memory caches. Cloned repositories are kept; use Sync to
+// refresh them.
 func (s *Server) handleCacheClear(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -74,30 +96,48 @@ func (s *Server) handleCacheClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
+	defer s.invalidateCaches()
 
-	// Clear Repos Cache
-	reposCache, err := cache.New(cache.GetReposCacheDir(), 0)
+	apiCache, err := cache.New("", cache.DefaultTTL)
+	if err == nil {
+		err = apiCache.Clear()
+	}
 	if err != nil {
-		log.Printf("failed to access repos cache: %v", err)
-		jsonError(w, "Failed to access repos cache", http.StatusInternalServerError)
-		return
-	}
-	if err := reposCache.Clear(); err != nil {
-		log.Printf("failed to clear repos cache: %v", err)
-		jsonError(w, "Failed to clear repos cache", http.StatusInternalServerError)
+		log.Printf("failed to clear API cache: %v", err)
+		jsonError(w, "Failed to clear the search cache", http.StatusInternalServerError)
 		return
 	}
 
-	// Assume skills cache might be similar if needed, but for now repos cache is the main one
-	// or we can clear the whole cache directory if preferred.
-	// The cache package allows creating a cache instance on a dir.
-	// Let's assume verifying cache clearing via repos cache is sufficient or we create a general one.
+	reposCache, err := cache.New(cache.GetReposCacheDir(), 0)
+	if err == nil {
+		err = reposCache.Clear()
+	}
+	if err != nil {
+		log.Printf("failed to clear repository index: %v", err)
+		jsonError(w, "Failed to clear the repository index", http.StatusInternalServerError)
+		return
+	}
 
-	jsonResponse(w, map[string]string{"status": "success", "message": "Cache cleared"})
+	jsonResponse(w, map[string]string{
+		"status":  "success",
+		"message": "Cleared cached search results and the repository index",
+	})
 }
 
+// configUpdateRequest is the body of POST /api/config/update.
+type configUpdateRequest struct {
+	Agent       string `json:"agent"`
+	Enabled     bool   `json:"enabled"`
+	SkillsDir   string `json:"skills_dir"`
+	ProjectRoot string `json:"project_root"`
+}
+
+// handleConfigUpdate switches the project root and/or edits ask.yaml.
+//
+// Every input is validated before anything changes. Config edits are written
+// to the (new) project root first; the root switch is applied only after that
+// succeeds. Switching to a directory without ask.yaml does not create one —
+// the file is written only when a setting is actually changed.
 func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -108,175 +148,133 @@ func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Agent       string `json:"agent"`
-		Enabled     bool   `json:"enabled"`
-		SkillsDir   string `json:"skills_dir"`
-		ProjectRoot string `json:"project_root"`
-	}
+	var req configUpdateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	// If ProjectRoot is being changed, acquire the write lock upfront to
-	// avoid a TOCTOU gap between reading the config and calling os.Chdir.
+	currentRoot := s.ProjectRoot()
+	targetRoot := currentRoot
+	rootChanged := false
+
+	// 1. Validate the project root.
 	if req.ProjectRoot != "" {
-		s.cwdMu.Lock()
-		defer s.cwdMu.Unlock()
-	} else {
-		s.cwdMu.RLock()
-		defer s.cwdMu.RUnlock()
+		cleanRoot, err := sanitizeAndRestrictPath(req.ProjectRoot, currentRoot)
+		if err != nil {
+			log.Printf("project root validation failed: %v", err)
+			jsonError(w, "Invalid project root: it must be inside your home or current project directory", http.StatusBadRequest)
+			return
+		}
+		info, err := os.Stat(cleanRoot)
+		if err != nil || !info.IsDir() {
+			jsonError(w, "Invalid project root: not an existing directory", http.StatusBadRequest)
+			return
+		}
+		targetRoot = cleanRoot
+		rootChanged = cleanRoot != realPath(currentRoot)
 	}
 
-	// Validate all inputs before making any state changes
-	if req.ProjectRoot != "" {
-		cleanRoot, pathErr := sanitizeAndRestrictPath(req.ProjectRoot)
-		if pathErr != nil {
-			log.Printf("path validation failed: %v", pathErr)
-			jsonError(w, "Invalid project root path", http.StatusBadRequest)
-			return
-		}
-		req.ProjectRoot = cleanRoot
-		if info, err := os.Stat(req.ProjectRoot); err != nil || !info.IsDir() {
-			jsonError(w, "Invalid project root: not a valid directory", http.StatusBadRequest)
-			return
-		}
-	}
+	// 2. Validate the skills directory against the target root.
 	if req.SkillsDir != "" {
-		cleanSkillsDir, pathErr := sanitizeAndRestrictPath(req.SkillsDir)
-		if pathErr != nil {
-			log.Printf("path validation failed: %v", pathErr)
-			jsonError(w, "Invalid skills directory path", http.StatusBadRequest)
+		cleanSkillsDir, err := sanitizeAndRestrictPath(req.SkillsDir, targetRoot)
+		if err != nil {
+			log.Printf("skills dir validation failed: %v", err)
+			jsonError(w, "Invalid skills directory: it must be inside your home or project directory", http.StatusBadRequest)
 			return
 		}
 		req.SkillsDir = cleanSkillsDir
 	}
 
-	cfg, err := config.LoadConfig()
+	// 3. Load the target config and validate the agent against it.
+	cfg, _, err := loadProjectConfig(targetRoot)
 	if err != nil {
-		if os.IsNotExist(err) {
-			// Initialize default if missing
-			def := config.DefaultConfig()
-			cfg = &def
-		} else {
-			log.Printf("Failed to load config: %v", err)
-			jsonError(w, "Failed to load configuration", http.StatusInternalServerError)
+		log.Printf("failed to load configuration in %s: %v", targetRoot, err)
+		jsonError(w, "Failed to load configuration (ask.yaml) in the project root", http.StatusInternalServerError)
+		return
+	}
+	agent := strings.ToLower(strings.TrimSpace(req.Agent))
+	if req.Agent != "" {
+		if !isKnownAgent(cfg, agent) {
+			jsonError(w, fmt.Sprintf("Unknown agent: %s", req.Agent), http.StatusBadRequest)
 			return
 		}
 	}
 
-	updated := false
-
-	// Handle project_root update first, as it changes the context for everything else
-	if req.ProjectRoot != "" {
-		oldCwd, err := os.Getwd()
-		if err != nil {
-			log.Printf("Failed to get current directory: %v", err)
-			jsonError(w, "Failed to get current directory", http.StatusInternalServerError)
-			return
-		}
-		if err := os.Chdir(req.ProjectRoot); err != nil {
-			log.Printf("Failed to change directory to %s: %v", req.ProjectRoot, err)
-			jsonError(w, "Failed to change project root", http.StatusBadRequest)
-			return
-		}
-		// RELOAD config from the new directory to ensure we are editing the correct file
-		// and not overwriting the new directory's config with the old one.
-		newCfg, err := config.LoadConfig()
-		if err != nil {
-			if os.IsNotExist(err) {
-				// Initialize default if missing in new location
-				def := config.DefaultConfig()
-				cfg = &def
-			} else {
-				// Rollback working directory on failure
-				if rollbackErr := os.Chdir(oldCwd); rollbackErr != nil {
-					log.Printf("CRITICAL: failed to rollback working directory to %s: %v", oldCwd, rollbackErr)
-				}
-				jsonError(w, "Failed to load config in new root", http.StatusInternalServerError)
-				return
-			}
-		} else {
-			cfg = newCfg
-		}
-		// We successfully switched context. Verification of initialized state will happen on next config fetch.
-		updated = true
-
-		// Update persistent global config
-		if globalCfg, err := config.LoadGlobalConfig(); err == nil {
-			globalCfg.LastProjectRoot = req.ProjectRoot
-			if err := globalCfg.SaveGlobal(); err != nil {
-				log.Printf("Failed to save global config: %v", err)
-			}
-		}
-	}
-
-	// Handle skills_dir update (already validated above)
+	// 4. Apply config edits (in memory), then persist once.
+	changedConfig := false
 	if req.SkillsDir != "" {
 		cfg.SkillsDir = req.SkillsDir
-		updated = true
+		changedConfig = true
 	}
-
-	// Handle agent toggle
-	if req.Agent != "" {
-		// Normalize agent name
-		req.Agent = strings.ToLower(req.Agent)
-
-		if !config.IsValidAgent(req.Agent) {
-			jsonError(w, fmt.Sprintf("unknown agent: %s", req.Agent), http.StatusBadRequest)
-			return
-		}
-
-		// Update or add tool target
-		found := false
-		for i, t := range cfg.ToolTargets {
-			if t.Name == req.Agent {
-				cfg.ToolTargets[i].Enabled = req.Enabled
-				found = true
-				break
-			}
-		}
-		if !found {
-			// If not in explicit config, check defaults
-			defaultTargets := config.DefaultToolTargets()
-			for _, t := range defaultTargets {
-				if t.Name == req.Agent {
-					t.Enabled = req.Enabled
-					cfg.ToolTargets = append(cfg.ToolTargets, t)
-					found = true
-					break
-				}
-			}
-		}
-
-		// If still not found (shouldn't happen for supported agents), create entry
-		if !found {
-			// Just try to find default settings for this agent type
-			agentType, ok := config.ResolveAgentType(req.Agent)
-			if ok {
-				ac, ok := config.SupportedAgents[agentType]
-				if ok {
-					cfg.ToolTargets = append(cfg.ToolTargets, config.ToolTarget{
-						Name:      req.Agent,
-						SkillsDir: ac.ProjectDir,
-						Enabled:   req.Enabled,
-					})
-				}
-			}
-		}
-		updated = true
+	if agent != "" {
+		setAgentEnabled(cfg, agent, req.Enabled)
+		changedConfig = true
 	}
-
-	if updated {
-		if err := cfg.Save(); err != nil {
-			log.Printf("Error saving configuration: %v", err)
-			jsonError(w, "Failed to save configuration", http.StatusInternalServerError)
+	if changedConfig {
+		if err := saveProjectConfig(targetRoot, cfg); err != nil {
+			log.Printf("failed to save configuration in %s: %v", targetRoot, err)
+			jsonError(w, "Failed to save configuration (ask.yaml)", http.StatusInternalServerError)
 			return
 		}
 	}
 
-	jsonResponse(w, map[string]string{"status": "success", "message": "Configuration updated"})
+	// 5. Switch the project root last.
+	if rootChanged {
+		if err := s.SetProjectRoot(targetRoot); err != nil {
+			jsonError(w, "Failed to change project root", http.StatusInternalServerError)
+			return
+		}
+		if globalCfg, err := config.LoadGlobalConfig(); err == nil {
+			globalCfg.LastProjectRoot = targetRoot
+			if err := globalCfg.SaveGlobal(); err != nil {
+				log.Printf("failed to remember project root: %v", err)
+			}
+		}
+	}
+
+	jsonResponse(w, map[string]string{
+		"status":       "success",
+		"message":      "Configuration updated",
+		"project_root": s.ProjectRoot(),
+	})
+}
+
+// isKnownAgent reports whether name is an existing tool target or a supported
+// agent (including aliases).
+func isKnownAgent(cfg *config.Config, name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, t := range cfg.GetToolTargets() {
+		if t.Name == name {
+			return true
+		}
+	}
+	return config.IsValidAgent(name)
+}
+
+// setAgentEnabled enables or disables a tool target. It starts from the
+// effective target list (which falls back to the defaults when none are
+// configured) so enabling an agent never silently drops the default
+// .agent/skills target.
+func setAgentEnabled(cfg *config.Config, name string, enabled bool) {
+	targets := append([]config.ToolTarget(nil), cfg.GetToolTargets()...)
+	for i := range targets {
+		if targets[i].Name == name {
+			targets[i].Enabled = enabled
+			cfg.ToolTargets = targets
+			return
+		}
+	}
+	dir := ""
+	if agentType, ok := config.ResolveAgentType(name); ok {
+		dir = config.SupportedAgents[agentType].ProjectDir
+	}
+	if dir == "" {
+		return
+	}
+	cfg.ToolTargets = append(targets, config.ToolTarget{Name: name, SkillsDir: dir, Enabled: enabled})
 }
 
 // StatsInfo represents dashboard statistics
@@ -292,36 +290,16 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.cwdMu.RLock()
-	defer s.cwdMu.RUnlock()
-
-	cfg, err := config.LoadConfig()
+	root := s.ProjectRoot()
+	cfg, _, err := loadProjectConfig(root)
 	if err != nil {
-		if os.IsNotExist(err) {
-			def := config.DefaultConfig()
-			cfg = &def
-		} else {
-			jsonError(w, "Failed to load configuration", http.StatusInternalServerError)
-			return
-		}
+		log.Printf("failed to load configuration in %s: %v", root, err)
+		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
+		return
 	}
 
-	// Count installed skills
-	skillCount := len(cfg.SkillsInfo)
-	shown := make(map[string]bool)
-	for _, si := range cfg.SkillsInfo {
-		shown[si.Name] = true
-	}
-	for _, name := range cfg.Skills {
-		if !shown[name] {
-			skillCount++
-		}
-	}
-
-	// Count synced repos
 	syncedCount := 0
-	reposDir := cache.GetReposCacheDir()
-	if entries, err := os.ReadDir(reposDir); err == nil {
+	if entries, err := os.ReadDir(cache.GetReposCacheDir()); err == nil {
 		for _, entry := range entries {
 			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
 				syncedCount++
@@ -329,11 +307,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stats := StatsInfo{
-		InstalledSkills: skillCount,
+	jsonResponse(w, StatsInfo{
+		InstalledSkills: len(collectSkills(root, cfg)),
 		ConfiguredRepos: len(cfg.Repos),
 		SyncedRepos:     syncedCount,
-	}
-
-	jsonResponse(w, stats)
+	})
 }

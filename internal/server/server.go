@@ -2,11 +2,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
-	"embed"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,43 +24,133 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yeasy/ask/internal/ui"
+	"github.com/yeasy/ask/internal/server/web"
 )
 
-//go:embed web/*
-var webFS embed.FS
+const (
+	// tokenHeader carries the per-launch API token on every /api/ request.
+	tokenHeader = "X-Ask-Token"
+
+	// tokenPlaceholder is replaced with the API token when index.html is
+	// served. Only same-origin pages can read that response, so the token is
+	// unavailable to other local web pages.
+	tokenPlaceholder = "__ASK_API_TOKEN__"
+
+	// maxRequestBodySize limits the maximum size of request bodies (1MB)
+	maxRequestBodySize = 1 << 20
+
+	serverReadHeaderTimeout = 10 * time.Second
+	serverReadTimeout       = 30 * time.Second
+	// serverWriteTimeout applies to ordinary requests. Handlers that run
+	// subprocesses extend their own deadline (see extendWriteDeadline).
+	serverWriteTimeout = 60 * time.Second
+	serverIdleTimeout  = 120 * time.Second
+)
+
+// contentSecurityPolicy restricts the UI to its own scripts and styles. Images
+// may additionally come from GitHub avatars (owner icons) and data: URIs
+// (emoji icons).
+const contentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self'; " +
+	"img-src 'self' data: https://github.com https://avatars.githubusercontent.com; " +
+	"connect-src 'self'; " +
+	"font-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'none'; " +
+	"form-action 'self'; " +
+	"frame-ancestors 'none'"
+
+// wailsOrigins are the origins used by the Wails desktop webview on the
+// supported platforms.
+var wailsOrigins = []string{
+	"wails://wails",
+	"wails://wails.localhost",
+	"http://wails.localhost",
+	"https://wails.localhost",
+}
 
 // Server represents the HTTP server
 type Server struct {
 	port    int
-	server  *http.Server
-	mu      sync.Mutex
-	cwdMu   sync.RWMutex // protects os.Chdir; write-lock for Chdir, read-lock for Getwd
 	version string
+	token   string
+
+	mu       sync.Mutex
+	server   *http.Server
+	listener net.Listener
+	closed   bool
+
+	rootMu sync.RWMutex
+	root   string
+
+	index localIndex
 }
 
-// New creates a new Server instance
+// New creates a new Server instance. The project root defaults to the current
+// working directory; use SetProjectRoot to change it.
 func New(port int, version string) *Server {
+	root, err := os.Getwd()
+	if err != nil {
+		root = "."
+	}
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
 	return &Server{
 		port:    port,
 		version: version,
+		token:   newToken(),
+		root:    root,
 	}
 }
 
-// Start starts the HTTP server
-func (s *Server) Start() error {
-	mux := s.setupRoutes()
-
-	// Static file serving
-	webContent, err := fs.Sub(webFS, "web")
-	if err != nil {
-		return fmt.Errorf("failed to create sub filesystem: %w", err)
+// newToken returns 32 random bytes, hex encoded.
+func newToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
 	}
-	mux.Handle("/", http.FileServer(http.FS(webContent)))
+	return hex.EncodeToString(b)
+}
 
-	server := &http.Server{
-		Addr:              fmt.Sprintf("127.0.0.1:%d", s.port),
-		Handler:           securityHeadersMiddleware(s.hostCheckMiddleware(corsMiddleware(mux))),
+// Listen binds the server's TCP listener on 127.0.0.1. When the configured
+// port is 0 an ephemeral port is chosen and reported by Port and URL.
+func (s *Server) Listen() (net.Listener, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.port)))
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.listener = ln
+	if addr, ok := ln.Addr().(*net.TCPAddr); ok {
+		s.port = addr.Port
+	}
+	s.mu.Unlock()
+	return ln, nil
+}
+
+// Port returns the port the server listens on.
+func (s *Server) Port() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.port
+}
+
+// URL returns the address of the web UI.
+func (s *Server) URL() string {
+	return fmt.Sprintf("http://127.0.0.1:%d/", s.Port())
+}
+
+// Serve serves HTTP on ln until Stop is called. It returns
+// http.ErrServerClosed after a graceful shutdown.
+func (s *Server) Serve(ln net.Listener) error {
+	handler, err := s.standaloneHandler()
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler:           handler,
 		ReadHeaderTimeout: serverReadHeaderTimeout,
 		ReadTimeout:       serverReadTimeout,
 		WriteTimeout:      serverWriteTimeout,
@@ -63,28 +158,62 @@ func (s *Server) Start() error {
 	}
 
 	s.mu.Lock()
-	s.server = server
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return http.ErrServerClosed
+	}
+	s.server = srv
 	s.mu.Unlock()
 
-	ui.Info(fmt.Sprintf("Starting server on http://127.0.0.1:%d", s.port))
-	return server.ListenAndServe()
+	return srv.Serve(ln)
 }
 
-// setupRoutes returns the API mux
-func (s *Server) setupRoutes() *http.ServeMux {
-	mux := http.NewServeMux()
+// Start listens on the configured port and serves until Stop is called.
+func (s *Server) Start() error {
+	ln, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	return s.Serve(ln)
+}
 
-	// API routes
+// Stop gracefully stops the server. It is safe to call before Serve has
+// started; a later Serve then returns http.ErrServerClosed immediately.
+func (s *Server) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	s.closed = true
+	srv := s.server
+	ln := s.listener
+	s.mu.Unlock()
+
+	if srv != nil {
+		return srv.Shutdown(ctx)
+	}
+	if ln != nil {
+		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+	}
+	return nil
+}
+
+// routes returns the mux with API routes and static assets.
+func (s *Server) routes() (*http.ServeMux, error) {
+	static, err := s.staticHandler()
+	if err != nil {
+		return nil, err
+	}
+
+	mux := http.NewServeMux()
 	mux.HandleFunc("/api/skills", s.handleSkills)
 	mux.HandleFunc("/api/skills/search", s.handleSkillSearch)
 	mux.HandleFunc("/api/skills/install", s.handleSkillInstall)
 	mux.HandleFunc("/api/skills/uninstall", s.handleSkillUninstall)
-
-	// New SkillsLM API routes
 	mux.HandleFunc("/api/skills/scan", s.handleSkillScan)
 	mux.HandleFunc("/api/skills/import", s.handleSkillImport)
-	mux.HandleFunc("/api/skills/files", s.handleSkillFiles) // ?path=...
-
+	mux.HandleFunc("/api/skills/files", s.handleSkillFiles)
+	mux.HandleFunc("/api/skills/readme", s.handleSkillReadme)
 	mux.HandleFunc("/api/repos", s.handleRepos)
 	mux.HandleFunc("/api/repos/add", s.handleRepoAdd)
 	mux.HandleFunc("/api/repos/remove", s.handleRepoRemove)
@@ -93,26 +222,89 @@ func (s *Server) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/config/update", s.handleConfigUpdate)
 	mux.HandleFunc("/api/cache/clear", s.handleCacheClear)
 	mux.HandleFunc("/api/stats", s.handleStats)
-	mux.HandleFunc("/api/skills/readme", s.handleSkillReadme)
-
-	return mux
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		jsonError(w, "Not found", http.StatusNotFound)
+	})
+	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.Handle("/", static)
+	return mux, nil
 }
 
-// Handler returns the HTTP handler for the server (exported for Wails integration)
-func (s *Server) Handler() http.Handler {
-	return securityHeadersMiddleware(corsMiddleware(s.setupRoutes()))
-}
-
-// Stop gracefully stops the server
-func (s *Server) Stop(ctx context.Context) error {
-	s.mu.Lock()
-	server := s.server
-	s.mu.Unlock()
-
-	if server != nil {
-		return server.Shutdown(ctx)
+// standaloneHandler is the handler used by `ask serve` on a real TCP socket.
+func (s *Server) standaloneHandler() (http.Handler, error) {
+	mux, err := s.routes()
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	port := s.Port()
+	origins := []string{
+		fmt.Sprintf("http://127.0.0.1:%d", port),
+		fmt.Sprintf("http://localhost:%d", port),
+		fmt.Sprintf("http://[::1]:%d", port),
+	}
+	return securityHeadersMiddleware(
+		s.hostCheckMiddleware(
+			originMiddleware(origins,
+				s.tokenMiddleware(mux)))), nil
+}
+
+// Handler returns the HTTP handler for the Wails desktop app. It serves both
+// the UI assets (with the API token injected into index.html) and the API,
+// so the desktop app must not configure separate static Assets.
+func (s *Server) Handler() http.Handler {
+	mux, err := s.routes()
+	if err != nil {
+		// The embedded assets are part of the binary; failing here is a
+		// build defect, not a runtime condition.
+		panic(err)
+	}
+	return securityHeadersMiddleware(originMiddleware(wailsOrigins, s.tokenMiddleware(mux)))
+}
+
+// staticHandler serves the embedded web UI. index.html is rendered once with
+// the API token substituted.
+func (s *Server) staticHandler() (http.Handler, error) {
+	raw, err := fs.ReadFile(web.Assets, "index.html")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded index.html: %w", err)
+	}
+	if !bytes.Contains(raw, []byte(tokenPlaceholder)) {
+		return nil, errors.New("embedded index.html is missing the API token placeholder")
+	}
+	index := bytes.ReplaceAll(raw, []byte(tokenPlaceholder), []byte(s.token))
+	files := http.FileServer(http.FS(web.Assets))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Length", strconv.Itoa(len(index)))
+			if r.Method == http.MethodHead {
+				return
+			}
+			_, _ = w.Write(index)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r) // no directory listings
+			return
+		}
+		files.ServeHTTP(w, r)
+	}), nil
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// pid lets `ask service start` confirm that the process answering on the
+	// port is the one it just launched (and not another ASK server).
+	jsonResponse(w, map[string]any{"status": "ok", "service": "ask", "version": s.version, "pid": os.Getpid()})
 }
 
 // OpenBrowser opens the default browser to the server URL
@@ -156,7 +348,7 @@ func OpenBrowser(rawURL string) error {
 // maxSkillNameLength is the maximum allowed length for a skill name.
 const maxSkillNameLength = 255
 
-// validateSkillName checks if a skill name is safe (alphanumeric, -, _, .)
+// validateSkillName checks if a skill name is safe (alphanumeric, -, _, ., /, @)
 func validateSkillName(name string) error {
 	if name == "" {
 		return fmt.Errorf("skill name is required")
@@ -164,71 +356,97 @@ func validateSkillName(name string) error {
 	if len(name) > maxSkillNameLength {
 		return fmt.Errorf("skill name too long (max %d characters)", maxSkillNameLength)
 	}
-	// Allow alphanumeric, dash, underscore, dot, slash (for repo/path)
-	// But disallow characters that could be used for shell injection like ; & | $ ` > <
-	// Actually, strictly allow only a safe set.
+	// Strictly allow only a safe set; this also rules out shell metacharacters.
 	for _, r := range name {
 		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' && r != '.' && r != '/' && r != '@' {
 			return fmt.Errorf("invalid character in skill name: %c", r)
 		}
 	}
-	// Check for directory traversal
 	if strings.Contains(name, "..") {
 		return fmt.Errorf("directory traversal not allowed")
+	}
+	if strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") {
+		return fmt.Errorf("invalid skill name")
 	}
 	return nil
 }
 
-// sanitizeAndRestrictPath resolves a raw path to an absolute path and restricts it
-// to be within the user's home directory or current working directory.
-// Symlinks are resolved when possible to prevent bypasses via symlinked path components.
-func sanitizeAndRestrictPath(rawPath string) (string, error) {
-	cleanPath, err := filepath.Abs(filepath.Clean(rawPath))
-	if err != nil {
+// resolveExistingPrefix resolves symlinks in the longest existing prefix of p
+// and re-appends the remaining (not yet existing) components. This ensures a
+// containment check on a path that does not exist yet still sees through
+// symlinked parent directories.
+func resolveExistingPrefix(p string) string {
+	cur := p
+	var rest []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(rest) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, rest[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		rest = append(rest, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// sanitizeAndRestrictPath resolves rawPath (relative paths are relative to
+// base, the project root) to an absolute, symlink-resolved path and restricts
+// it to the user's home directory or base.
+func sanitizeAndRestrictPath(rawPath, base string) (string, error) {
+	if strings.ContainsRune(rawPath, 0) {
 		return "", fmt.Errorf("invalid path")
 	}
-	// Resolve symlinks to compare real paths (best-effort; path may not exist yet)
-	if resolved, err := filepath.EvalSymlinks(cleanPath); err == nil {
-		cleanPath = resolved
+	p := rawPath
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot resolve home directory")
+		}
+		p = filepath.Join(home, p[1:])
 	}
+	if !filepath.IsAbs(p) {
+		if base == "" {
+			return "", fmt.Errorf("invalid path")
+		}
+		p = filepath.Join(base, p)
+	}
+	cleanPath := resolveExistingPrefix(filepath.Clean(p))
 
-	homeDir, homeErr := os.UserHomeDir()
-	if homeErr == nil {
-		if resolved, err := filepath.EvalSymlinks(homeDir); err == nil {
-			homeDir = resolved
-		}
+	var bases []string
+	if home, err := os.UserHomeDir(); err == nil {
+		bases = append(bases, realPath(home))
 	}
-	cwd, cwdErr := os.Getwd()
-	if cwdErr == nil {
-		if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
-			cwd = resolved
-		}
+	if base != "" {
+		bases = append(bases, realPath(base))
 	}
-	if homeErr != nil && cwdErr != nil {
+	if len(bases) == 0 {
 		return "", fmt.Errorf("cannot determine safe base directory")
 	}
-
-	inHome := homeErr == nil && (cleanPath == homeDir || strings.HasPrefix(cleanPath, homeDir+string(filepath.Separator)))
-	inCwd := cwdErr == nil && (cleanPath == cwd || strings.HasPrefix(cleanPath, cwd+string(filepath.Separator)))
-	if !inHome && !inCwd {
-		return "", fmt.Errorf("path must be within home directory or project directory")
+	for _, b := range bases {
+		if isWithin(cleanPath, b) {
+			return cleanPath, nil
+		}
 	}
-
-	return cleanPath, nil
+	return "", fmt.Errorf("path must be within home directory or project directory")
 }
 
 // hostCheckMiddleware rejects requests whose Host header is not a loopback
 // address. The server binds to 127.0.0.1, but that alone does not stop a
 // DNS-rebinding attack: a remote page can rebind its own hostname to 127.0.0.1
-// and reach this server as a same-origin request, bypassing the CORS and
-// content-type CSRF defenses. Validating the Host header closes that gap.
+// and reach this server as a same-origin request. Validating the Host header
+// closes that gap.
 //
 // This is applied only to the standalone `ask serve` server (a real TCP socket
 // reachable by a browser), not the Wails desktop Handler(), whose webview uses
 // a non-loopback Host such as "wails.localhost".
 func (s *Server) hostCheckMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopbackHost(r.Host, s.port) {
+		if !isLoopbackHost(r.Host, s.Port()) {
 			jsonError(w, "Invalid Host header", http.StatusForbidden)
 			return
 		}
@@ -260,67 +478,69 @@ func isLoopbackHost(host string, port int) bool {
 	return true
 }
 
-// securityHeadersMiddleware adds security headers to prevent clickjacking and other attacks.
+// securityHeadersMiddleware adds security headers to prevent clickjacking,
+// script injection and other attacks.
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h := w.Header()
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		next.ServeHTTP(w, r)
 	})
 }
 
-// corsMiddleware adds CORS headers for development, restricted to localhost
-func corsMiddleware(next http.Handler) http.Handler {
+// originMiddleware enforces an exact-match Origin allowlist. Requests that
+// carry an Origin header not in the list are rejected outright (browsers
+// always send Origin on cross-origin fetches and on POSTs). Requests without
+// an Origin header are same-origin navigations or non-browser clients; those
+// are still subject to the API token check.
+func originMiddleware(allowed []string, next http.Handler) http.Handler {
+	allow := make(map[string]bool, len(allowed))
+	for _, o := range allowed {
+		allow[o] = true
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
 		origin := r.Header.Get("Origin")
-		allowed := false
 		if origin != "" {
-			// Allow localhost/127.0.0.1 (strict prefix to prevent localhost.evil.com)
-			if strings.HasPrefix(origin, "http://localhost:") ||
-				strings.HasPrefix(origin, "http://localhost/") ||
-				origin == "http://localhost" ||
-				strings.HasPrefix(origin, "http://127.0.0.1:") ||
-				strings.HasPrefix(origin, "http://127.0.0.1/") ||
-				origin == "http://127.0.0.1" ||
-				origin == "app://wails.localhost" || origin == "app://ask" { // Allow only known app origins
-				allowed = true
+			if !allow[origin] {
+				jsonError(w, "Cross-origin request rejected", http.StatusForbidden)
+				return
 			}
-		} else {
-			// No origin usually means same origin or direct request
-			allowed = true
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, "+tokenHeader)
+			h.Set("Access-Control-Max-Age", "600")
 		}
-
-		// Always set Vary: Origin since response varies by origin header
-		w.Header().Set("Vary", "Origin")
-
-		if allowed && origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		}
-
 		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-
 		next.ServeHTTP(w, r)
 	})
 }
 
-const (
-	// maxRequestBodySize limits the maximum size of request bodies (1MB)
-	maxRequestBodySize = 1 << 20 // 1MB
-
-	serverReadHeaderTimeout = 10 * time.Second
-	serverReadTimeout       = 30 * time.Second
-	serverWriteTimeout      = 60 * time.Second
-	serverIdleTimeout       = 120 * time.Second
-)
+// tokenMiddleware requires the per-launch API token on every /api/ request.
+func (s *Server) tokenMiddleware(next http.Handler) http.Handler {
+	want := []byte(s.token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			got := []byte(r.Header.Get(tokenHeader))
+			if len(got) == 0 || subtle.ConstantTimeCompare(got, want) != 1 {
+				jsonError(w, "Missing or invalid API token. Reload the page to continue.", http.StatusUnauthorized)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // limitRequestBody is a helper to limit request body size for POST handlers
 func limitRequestBody(w http.ResponseWriter, r *http.Request) {
@@ -330,8 +550,8 @@ func limitRequestBody(w http.ResponseWriter, r *http.Request) {
 }
 
 // requireJSONContentType checks that POST requests have Content-Type: application/json.
-// This prevents blind CSRF attacks because cross-origin requests with non-simple
-// content types trigger a CORS preflight that our CORS policy will reject.
+// Cross-origin requests with non-simple content types trigger a CORS preflight,
+// which adds a layer of defense on top of the Origin and token checks.
 // Returns true if the request is valid; writes an error response and returns false otherwise.
 func requireJSONContentType(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodPost {
@@ -346,22 +566,12 @@ func requireJSONContentType(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// getExecutable returns the path to the current executable, writing an error
-// response and returning false if the lookup fails.
-func getExecutable(w http.ResponseWriter) (string, bool) {
-	exe, err := os.Executable()
-	if err != nil {
-		jsonError(w, "Failed to get executable path", http.StatusInternalServerError)
-		return "", false
-	}
-	return exe, true
-}
-
 // JSON response helpers.
 // Marshals to buffer first to avoid partial writes on encoding errors.
 func jsonResponse(w http.ResponseWriter, data any) {
 	buf, err := json.Marshal(data)
 	if err != nil {
+		log.Printf("failed to encode response: %v", err)
 		jsonError(w, "Failed to encode response", http.StatusInternalServerError)
 		return
 	}
@@ -372,14 +582,23 @@ func jsonResponse(w http.ResponseWriter, data any) {
 }
 
 func jsonError(w http.ResponseWriter, message string, code int) {
+	jsonErrorDetail(w, message, "", code)
+}
+
+// jsonErrorDetail writes {"error": message, "detail": detail}. detail is an
+// optional, already-sanitized explanation (e.g. the tail of CLI output).
+func jsonErrorDetail(w http.ResponseWriter, message, detail string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
-	buf, err := json.Marshal(map[string]string{"error": message})
+	body := map[string]string{"error": message}
+	if detail != "" {
+		body["detail"] = detail
+	}
+	buf, err := json.Marshal(body)
 	if err != nil {
 		_, _ = w.Write([]byte(`{"error":"internal error"}` + "\n"))
 		return
 	}
-	_, _ = w.Write(buf)
-	_, _ = w.Write([]byte("\n"))
+	_, _ = w.Write(append(buf, '\n'))
 }

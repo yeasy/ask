@@ -11,32 +11,28 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/yeasy/ask/internal/app"
 	"github.com/yeasy/ask/internal/server"
-	"github.com/yeasy/ask/internal/server/web"
 )
 
 // startGUI launches the native desktop window. Compiled only into desktop
 // builds (`wails build` / `make build-desktop`), which set the `desktop` tag.
 func startGUI() {
-	// Create an instance of the app structure
-	app := app.NewApp()
-
-	// Create and configure server for API handling (port 0 as we only use the handler)
+	// The server is used only as an http.Handler inside the webview; it
+	// never opens a TCP port (port 0 is unused).
 	srv := server.New(0, Version)
+	desktop := app.NewApp(srv)
 
-	// Create application with options
 	err := wails.Run(&options.App{
 		Title:  "Ask",
 		Width:  1024,
 		Height: 768,
 		AssetServer: &assetserver.Options{
-			Assets:  web.Assets,
+			// No static Assets: the server handler serves the UI too, so
+			// index.html carries the per-launch API token exactly as in
+			// `ask serve`.
 			Handler: srv.Handler(),
 		},
 		BackgroundColour: &options.RGBA{R: 27, G: 38, B: 54, A: 1},
-		OnStartup:        app.Startup,
-		Bind: []any{
-			app,
-		},
+		OnStartup:        desktop.Startup,
 	})
 
 	if err != nil {

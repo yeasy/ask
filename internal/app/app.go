@@ -9,14 +9,22 @@ import (
 	"github.com/yeasy/ask/internal/config"
 )
 
-// App struct
-type App struct {
-	ctx context.Context
+// ProjectRootSetter receives the project directory chosen at startup. The web
+// server implements it; the desktop app never changes the process working
+// directory.
+type ProjectRootSetter interface {
+	SetProjectRoot(dir string) error
 }
 
-// NewApp creates a new App application struct
-func NewApp() *App {
-	return &App{}
+// App struct
+type App struct {
+	ctx  context.Context
+	root ProjectRootSetter
+}
+
+// NewApp creates a new App application struct. root may be nil.
+func NewApp(root ProjectRootSetter) *App {
+	return &App{root: root}
 }
 
 // Startup is called when the app starts. The context is saved
@@ -24,43 +32,51 @@ func NewApp() *App {
 func (a *App) Startup(ctx context.Context) {
 	a.ctx = ctx
 
-	// 0. Ensure global config exists
+	ensureGlobalConfig()
+
+	dir := startupProjectRoot()
+	if a.root == nil || dir == "" {
+		return
+	}
+	if err := a.root.SetProjectRoot(dir); err != nil {
+		log.Printf("Failed to use project root %s: %v", dir, err)
+		return
+	}
+	log.Printf("Project root: %s", dir)
+}
+
+// ensureGlobalConfig creates ~/.ask/config.yaml with defaults if missing.
+func ensureGlobalConfig() {
 	globalPath, err := config.GetGlobalConfigPath()
 	if err != nil {
 		log.Printf("Could not determine global config path: %v", err)
-	} else if _, err := os.Stat(globalPath); os.IsNotExist(err) {
-		log.Println("Global config not found, initializing default...")
-		defaultCfg := config.DefaultConfig()
-		if err := defaultCfg.SaveGlobal(); err != nil {
-			log.Printf("Failed to initialize global config: %v", err)
-		} else {
-			log.Printf("Initialized global config at %s", globalPath)
-		}
+		return
 	}
-
-	// 1. Load global config
-	globalCfg, err := config.LoadGlobalConfig()
-	if err == nil && globalCfg.LastProjectRoot != "" {
-		// 2. Try to switch to LastProjectRoot
-		if err := os.Chdir(globalCfg.LastProjectRoot); err != nil {
-			log.Printf("Failed to switch to last project root: %v", err)
-			// If failed, fall back to home
-			fallbackToHome()
-		} else {
-			log.Printf("Restored project root: %s", globalCfg.LastProjectRoot)
-		}
-	} else {
-		// 3. Default to user home if no last root or config load failed
-		fallbackToHome()
+	if _, err := os.Stat(globalPath); !os.IsNotExist(err) {
+		return
 	}
+	log.Println("Global config not found, initializing default...")
+	defaultCfg := config.DefaultConfig()
+	if err := defaultCfg.SaveGlobal(); err != nil {
+		log.Printf("Failed to initialize global config: %v", err)
+		return
+	}
+	log.Printf("Initialized global config at %s", globalPath)
 }
 
-func fallbackToHome() {
-	if home, err := os.UserHomeDir(); err == nil {
-		if err := os.Chdir(home); err != nil {
-			log.Printf("Failed to switch to home dir: %v", err)
-		} else {
-			log.Printf("Switched to home dir: %s", home)
+// startupProjectRoot returns the last project root the user selected if it
+// still exists, otherwise the user's home directory.
+func startupProjectRoot() string {
+	if globalCfg, err := config.LoadGlobalConfig(); err == nil && globalCfg.LastProjectRoot != "" {
+		if info, err := os.Stat(globalCfg.LastProjectRoot); err == nil && info.IsDir() {
+			return globalCfg.LastProjectRoot
 		}
+		log.Printf("Last project root %s is unavailable; using home directory", globalCfg.LastProjectRoot)
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("Failed to determine home directory: %v", err)
+		return ""
+	}
+	return home
 }

@@ -1,0 +1,629 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/yeasy/ask/internal/cache"
+	"github.com/yeasy/ask/internal/config"
+	"gopkg.in/yaml.v3"
+)
+
+// isolatedHome points HOME at a fresh directory so tests never touch the real
+// ~/.ask, and returns its resolved path.
+func isolatedHome(t *testing.T) string {
+	t.Helper()
+	home := realPath(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
+}
+
+func mkdirAll(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFile(t *testing.T, p, content string) {
+	t.Helper()
+	mkdirAll(t, filepath.Dir(p))
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require privileges on Windows")
+	}
+	mkdirAll(t, filepath.Dir(link))
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeConfig(t *testing.T, root string, cfg config.Config) {
+	t.Helper()
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "ask.yaml"), string(data))
+}
+
+func postJSON(t *testing.T, h http.HandlerFunc, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h(rr, req)
+	return rr
+}
+
+func getJSON(t *testing.T, h http.HandlerFunc, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	h(rr, httptest.NewRequest(http.MethodGet, path, nil))
+	return rr
+}
+
+func newProjectServer(t *testing.T, root string) *Server {
+	t.Helper()
+	s := New(0, "test")
+	if err := s.SetProjectRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// --- config update -------------------------------------------------------
+
+func TestConfigUpdate_ValidatesBeforeMutating(t *testing.T) {
+	home := isolatedHome(t)
+	rootA := filepath.Join(home, "a")
+	rootB := filepath.Join(home, "b")
+	mkdirAll(t, rootA)
+	mkdirAll(t, rootB)
+	s := newProjectServer(t, rootA)
+
+	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"project_root":"`+rootB+`","agent":"bogus","enabled":true}`)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (%s)", rr.Code, rr.Body.String())
+	}
+	if s.ProjectRoot() != rootA {
+		t.Errorf("project root changed to %s despite invalid agent", s.ProjectRoot())
+	}
+	if _, err := os.Stat(filepath.Join(rootB, "ask.yaml")); !os.IsNotExist(err) {
+		t.Error("ask.yaml must not be created in the new root on a failed update")
+	}
+	if g, err := config.LoadGlobalConfig(); err != nil || g.LastProjectRoot != "" {
+		t.Errorf("LastProjectRoot persisted on a failed update: %+v %v", g, err)
+	}
+}
+
+func TestConfigUpdate_SwitchRootDoesNotCreateConfig(t *testing.T) {
+	home := isolatedHome(t)
+	rootA := filepath.Join(home, "a")
+	rootB := filepath.Join(home, "b")
+	mkdirAll(t, rootA)
+	mkdirAll(t, rootB)
+	s := newProjectServer(t, rootA)
+
+	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"project_root":"`+rootB+`"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
+	}
+	if s.ProjectRoot() != rootB {
+		t.Errorf("project root = %s, want %s", s.ProjectRoot(), rootB)
+	}
+	if _, err := os.Stat(filepath.Join(rootB, "ask.yaml")); !os.IsNotExist(err) {
+		t.Error("switching the project root must not create ask.yaml")
+	}
+	g, err := config.LoadGlobalConfig()
+	if err != nil || g.LastProjectRoot != rootB {
+		t.Errorf("LastProjectRoot = %q, want %q (err %v)", g.LastProjectRoot, rootB, err)
+	}
+	cwd, _ := os.Getwd()
+	if cwd == rootB {
+		t.Error("the server must not chdir")
+	}
+}
+
+func TestConfigUpdate_RejectsOutsidePaths(t *testing.T) {
+	home := isolatedHome(t)
+	s := newProjectServer(t, home)
+	for _, body := range []string{
+		`{"project_root":"/etc"}`,
+		`{"project_root":"` + filepath.Join(home, "missing") + `"}`,
+		`{"skills_dir":"/etc/skills"}`,
+	} {
+		rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", body)
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", body, rr.Code)
+		}
+	}
+	if s.ProjectRoot() != home {
+		t.Errorf("project root changed to %s", s.ProjectRoot())
+	}
+}
+
+func TestConfigUpdate_EnableAgentKeepsDefaultTarget(t *testing.T) {
+	home := isolatedHome(t)
+	root := filepath.Join(home, "proj")
+	mkdirAll(t, root)
+	s := newProjectServer(t, root)
+
+	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"agent":"claude","enabled":true}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
+	}
+	cfg, exists, err := loadProjectConfig(root)
+	if err != nil || !exists {
+		t.Fatalf("ask.yaml not written: exists=%v err=%v", exists, err)
+	}
+	targets := map[string]config.ToolTarget{}
+	for _, tt := range cfg.ToolTargets {
+		targets[tt.Name] = tt
+	}
+	if a, ok := targets["agent"]; !ok || !a.Enabled || a.SkillsDir != config.DefaultSkillsDir {
+		t.Errorf("default .agent/skills target lost: %+v", cfg.ToolTargets)
+	}
+	if c, ok := targets["claude"]; !ok || !c.Enabled || c.SkillsDir != ".claude/skills" {
+		t.Errorf("claude target not enabled: %+v", cfg.ToolTargets)
+	}
+
+	// The default target itself can be toggled by name.
+	rr = postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"agent":"agent","enabled":false}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("toggling default target: status = %d (%s)", rr.Code, rr.Body.String())
+	}
+	cfg, _, _ = loadProjectConfig(root)
+	if tgt := cfg.GetToolTargetByName("agent"); tgt == nil || tgt.Enabled {
+		t.Errorf("agent target should be disabled: %+v", cfg.ToolTargets)
+	}
+}
+
+func TestConfigReportsAllAgents(t *testing.T) {
+	home := isolatedHome(t)
+	s := newProjectServer(t, home)
+	rr := getJSON(t, s.handleConfig, "/api/config")
+	var info ConfigInfo
+	if err := json.NewDecoder(rr.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Initialized {
+		t.Error("initialized should be false without ask.yaml")
+	}
+	if info.ProjectRoot != home {
+		t.Errorf("project_root = %s, want %s", info.ProjectRoot, home)
+	}
+	if len(info.AgentTargets) != len(config.GetSupportedAgentNames())+1 { // + default "agent"
+		t.Errorf("agent_targets has %d entries, want every supported agent plus the default", len(info.AgentTargets))
+	}
+}
+
+// --- symlinked skills ------------------------------------------------------
+
+// setupLinkedProject creates a project where the installer has put "foo" in
+// the central store and linked it into .claude/skills.
+func setupLinkedProject(t *testing.T, enableCentral bool) (home, root string) {
+	home = isolatedHome(t)
+	root = filepath.Join(home, "proj")
+	writeFile(t, filepath.Join(root, ".agent/skills/foo/SKILL.md"), "---\nname: foo\ndescription: Foo skill\nversion: 1.2.0\n---\n# Foo\n")
+	writeFile(t, filepath.Join(root, ".agent/skills/foo/docs/guide.md"), "guide")
+	symlink(t, "../../.agent/skills/foo", filepath.Join(root, ".claude/skills/foo"))
+
+	// A symlink escaping every skills root must be ignored.
+	outside := filepath.Join(home, "elsewhere/evil")
+	writeFile(t, filepath.Join(outside, "SKILL.md"), "# evil")
+	symlink(t, outside, filepath.Join(root, ".claude/skills/evil"))
+
+	writeConfig(t, root, config.Config{
+		Version: "1.2",
+		ToolTargets: []config.ToolTarget{
+			{Name: "agent", SkillsDir: ".agent/skills", Enabled: enableCentral},
+			{Name: "claude", SkillsDir: ".claude/skills", Enabled: true},
+		},
+	})
+	return home, root
+}
+
+func TestSkills_SymlinkedAgentDirs(t *testing.T) {
+	_, root := setupLinkedProject(t, true)
+	s := newProjectServer(t, root)
+
+	rr := getJSON(t, s.handleSkills, "/api/skills")
+	var skills []SkillInfo
+	if err := json.NewDecoder(rr.Body).Decode(&skills); err != nil {
+		t.Fatal(err)
+	}
+	var foo *SkillInfo
+	for i := range skills {
+		switch skills[i].Name {
+		case "foo":
+			foo = &skills[i]
+		case "evil":
+			t.Error("symlink escaping the skills roots must not be listed")
+		}
+	}
+	if foo == nil {
+		t.Fatalf("foo not listed: %+v", skills)
+	}
+	if strings.Join(foo.Agents, ",") != "agent,claude" {
+		t.Errorf("foo agents = %v, want [agent claude] (symlinked agent dirs count)", foo.Agents)
+	}
+	if foo.Version != "1.2.0" || foo.Description != "Foo skill" {
+		t.Errorf("metadata not read through the symlink: %+v", foo)
+	}
+}
+
+func TestSkillReadmeAndFiles_ThroughSymlink(t *testing.T) {
+	// Only the symlinked agent dir is enabled; this used to return 403.
+	_, root := setupLinkedProject(t, false)
+	s := newProjectServer(t, root)
+
+	rr := getJSON(t, s.handleSkillReadme, "/api/skills/readme?name=foo")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "# Foo") {
+		t.Fatalf("readme: status %d body %s", rr.Code, rr.Body.String())
+	}
+	rr = getJSON(t, s.handleSkillFiles, "/api/skills/files?skill=foo")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "guide.md") {
+		t.Fatalf("tree: status %d body %s", rr.Code, rr.Body.String())
+	}
+	rr = getJSON(t, s.handleSkillFiles, "/api/skills/files?skill=foo&mode=content&path=docs/guide.md")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "guide") {
+		t.Fatalf("content: status %d body %s", rr.Code, rr.Body.String())
+	}
+	rr = getJSON(t, s.handleSkillReadme, "/api/skills/readme?name=evil")
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("escaping symlink skill: status %d, want 404", rr.Code)
+	}
+}
+
+func TestSkillFiles_IntermediateSymlinkEscape(t *testing.T) {
+	home, root := setupLinkedProject(t, true)
+	secretDir := filepath.Join(home, "secrets")
+	writeFile(t, filepath.Join(secretDir, "token.txt"), "s3cr3t")
+	symlink(t, secretDir, filepath.Join(root, ".agent/skills/foo/sub"))
+	// A link that stays inside the skill is fine.
+	symlink(t, "docs", filepath.Join(root, ".agent/skills/foo/alias"))
+	s := newProjectServer(t, root)
+
+	for _, p := range []string{"sub/token.txt", "../../../secrets/token.txt", "/etc/passwd", "sub"} {
+		rr := getJSON(t, s.handleSkillFiles, "/api/skills/files?skill=foo&mode=content&path="+p)
+		if rr.Code == http.StatusOK || strings.Contains(rr.Body.String(), "s3cr3t") {
+			t.Errorf("path %q escaped the skill: %d %s", p, rr.Code, rr.Body.String())
+		}
+	}
+	rr := getJSON(t, s.handleSkillFiles, "/api/skills/files?skill=foo&mode=content&path=alias/guide.md")
+	if rr.Code != http.StatusOK {
+		t.Errorf("in-skill symlink: status %d (%s)", rr.Code, rr.Body.String())
+	}
+}
+
+// --- path containment ------------------------------------------------------
+
+func TestSanitizeAndRestrictPath_NonexistentBehindSymlink(t *testing.T) {
+	home := isolatedHome(t)
+	base := filepath.Join(home, "proj")
+	mkdirAll(t, base)
+	outside := realPath(t.TempDir()) // not under HOME or base
+	symlink(t, outside, filepath.Join(base, "link"))
+
+	if _, err := sanitizeAndRestrictPath(filepath.Join(base, "link", "new", "file"), base); err == nil {
+		t.Error("a not-yet-existing path behind an escaping symlink must be rejected")
+	}
+	if _, err := sanitizeAndRestrictPath("link/new", base); err == nil {
+		t.Error("relative path behind an escaping symlink must be rejected")
+	}
+	got, err := sanitizeAndRestrictPath("sub/new", base)
+	if err != nil || got != filepath.Join(base, "sub", "new") {
+		t.Errorf("relative path inside base = %q, %v", got, err)
+	}
+	if got, err := sanitizeAndRestrictPath("~/x", base); err != nil || got != filepath.Join(home, "x") {
+		t.Errorf("~ expansion = %q, %v", got, err)
+	}
+}
+
+// --- ordering ------------------------------------------------------------
+
+func TestSkills_DeterministicOrder(t *testing.T) {
+	home := isolatedHome(t)
+	root := filepath.Join(home, "proj")
+	names := []string{"zeta", "Alpha", "mike", "bravo", "echo", "delta"}
+	for _, n := range names {
+		writeFile(t, filepath.Join(root, ".agent/skills", n, "SKILL.md"), "# "+n)
+	}
+	s := newProjectServer(t, root)
+
+	var first []string
+	for i := 0; i < 5; i++ {
+		var skills []SkillInfo
+		if err := json.NewDecoder(getJSON(t, s.handleSkills, "/api/skills").Body).Decode(&skills); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, sk := range skills {
+			got = append(got, sk.Name)
+		}
+		if i == 0 {
+			first = got
+			want := "Alpha,bravo,delta,echo,mike,zeta"
+			if strings.Join(got, ",") != want {
+				t.Errorf("order = %v, want %s", got, want)
+			}
+		} else if strings.Join(got, ",") != strings.Join(first, ",") {
+			t.Fatalf("order changed between calls: %v vs %v", first, got)
+		}
+	}
+}
+
+// --- search --------------------------------------------------------------
+
+type remoteCall struct {
+	repos   []string
+	keyword string
+}
+
+func stubRemote(t *testing.T, results []SearchResult, warnings []string) *[]remoteCall {
+	t.Helper()
+	calls := &[]remoteCall{}
+	orig := remoteSearch
+	remoteSearch = func(_ context.Context, repos []config.Repo, keyword string) ([]SearchResult, []string) {
+		var names []string
+		for _, r := range repos {
+			names = append(names, r.Name)
+		}
+		*calls = append(*calls, remoteCall{repos: names, keyword: keyword})
+		return results, warnings
+	}
+	t.Cleanup(func() { remoteSearch = orig })
+	return calls
+}
+
+func searchServer(t *testing.T) *Server {
+	home := isolatedHome(t)
+	s := newProjectServer(t, home)
+	reposDir := filepath.Join(home, ".ask", "repos")
+	s.index.load = func() ([]cache.SkillEntry, map[string]cache.RepoInfo, error) {
+		return []cache.SkillEntry{
+			{Name: "pdf", Description: "PDF tools", Path: filepath.Join(reposDir, "anthropics", "skills", "pdf"), RepoName: "anthropics"},
+			{Name: "docx", Description: "Word documents", Path: filepath.Join(reposDir, "anthropics", "skills", "docx"), RepoName: "anthropics"},
+			{Name: "pdf-extra", Description: "More PDF", Path: filepath.Join(reposDir, "vercel", "pdf-extra"), RepoName: "vercel"},
+		}, map[string]cache.RepoInfo{
+			"anthropics": {Name: "anthropics", URL: "https://github.com/anthropics/skills", Stars: 42},
+		}, nil
+	}
+	return s
+}
+
+func decodeSearch(t *testing.T, rr *httptest.ResponseRecorder) SearchResponse {
+	t.Helper()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
+	}
+	var resp SearchResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestSearch_RepoFilterAppliesToLocalResults(t *testing.T) {
+	s := searchServer(t)
+	calls := stubRemote(t, []SearchResult{{Name: "remote"}}, nil)
+
+	resp := decodeSearch(t, getJSON(t, s.handleSkillSearch, "/api/skills/search?q=pdf&repo=anthropics"))
+	if resp.Source != "local" || len(resp.Results) != 1 || resp.Results[0].Name != "pdf" {
+		t.Fatalf("results = %+v", resp)
+	}
+	r := resp.Results[0]
+	if r.Install != "anthropics/skills/skills/pdf" || r.URL != "https://github.com/anthropics/skills/tree/HEAD/skills/pdf" || r.Stars != 42 {
+		t.Errorf("unexpected local result metadata: %+v", r)
+	}
+	if len(*calls) != 0 {
+		t.Error("remote search must not run when the local cache has matches")
+	}
+}
+
+func TestSearch_FallsBackToRemoteWithFilter(t *testing.T) {
+	s := searchServer(t)
+	calls := stubRemote(t, []SearchResult{{Name: "remote-hit", RepoName: "openai", Source: "remote"}}, nil)
+
+	resp := decodeSearch(t, getJSON(t, s.handleSkillSearch, "/api/skills/search?q=zzz&repo=openai"))
+	if resp.Source != "remote" || len(resp.Results) != 1 {
+		t.Fatalf("results = %+v", resp)
+	}
+	if len(*calls) != 1 || strings.Join((*calls)[0].repos, ",") != "openai" || (*calls)[0].keyword != "zzz" {
+		t.Errorf("remote calls = %+v; want only the filtered repo from cfg.Repos", *calls)
+	}
+}
+
+func TestSearch_RemoteFailureIsAWarningNotAnError(t *testing.T) {
+	s := searchServer(t)
+	stubRemote(t, nil, []string{"featured: network unreachable"})
+
+	resp := decodeSearch(t, getJSON(t, s.handleSkillSearch, "/api/skills/search?q=zzz"))
+	if len(resp.Results) != 0 || len(resp.Warnings) != 1 {
+		t.Errorf("resp = %+v; want empty results with a warning", resp)
+	}
+	if resp.Results == nil {
+		t.Error("results must be an empty array, not null")
+	}
+}
+
+func TestSearch_OfflineSkipsRemote(t *testing.T) {
+	s := searchServer(t)
+	calls := stubRemote(t, []SearchResult{{Name: "remote"}}, nil)
+	config.SetOffline(true)
+	t.Cleanup(func() { config.SetOffline(false) })
+
+	resp := decodeSearch(t, getJSON(t, s.handleSkillSearch, "/api/skills/search?q=zzz"))
+	if len(*calls) != 0 || len(resp.Results) != 0 || len(resp.Warnings) == 0 {
+		t.Errorf("offline: calls=%v resp=%+v", *calls, resp)
+	}
+}
+
+func TestLocalIndexCachesAndInvalidates(t *testing.T) {
+	loads := 0
+	li := &localIndex{load: func() ([]cache.SkillEntry, map[string]cache.RepoInfo, error) {
+		loads++
+		return []cache.SkillEntry{{Name: "x"}}, nil, nil
+	}}
+	for i := 0; i < 3; i++ {
+		if _, _, err := li.snapshot(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if loads != 1 {
+		t.Errorf("loads = %d, want 1 (cached)", loads)
+	}
+	li.invalidate()
+	_, _, _ = li.snapshot()
+	if loads != 2 {
+		t.Errorf("loads = %d after invalidate, want 2", loads)
+	}
+}
+
+// --- misc handlers ---------------------------------------------------------
+
+func TestSkillImport_RejectsRename(t *testing.T) {
+	home := isolatedHome(t)
+	s := newProjectServer(t, home)
+	rr := postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+home+`","name":"renamed"}`)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "not supported") {
+		t.Errorf("status = %d body = %s; want 400 explaining rename is unsupported", rr.Code, rr.Body.String())
+	}
+}
+
+func TestCacheClear_ClearsAllCaches(t *testing.T) {
+	home := isolatedHome(t)
+	s := newProjectServer(t, home)
+	apiEntry := filepath.Join(home, ".ask", "cache", "abc.json")
+	index := filepath.Join(home, ".ask", "repos", "index.json")
+	clone := filepath.Join(home, ".ask", "repos", "anthropics", "SKILL.md")
+	writeFile(t, apiEntry, "{}")
+	writeFile(t, index, "[]")
+	writeFile(t, clone, "# keep")
+	loads := 0
+	s.index.load = func() ([]cache.SkillEntry, map[string]cache.RepoInfo, error) { loads++; return nil, nil, nil }
+	_, _, _ = s.index.snapshot()
+
+	rr := postJSON(t, s.handleCacheClear, "/api/cache/clear", `{}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
+	}
+	for _, p := range []string{apiEntry, index} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s was not cleared", p)
+		}
+	}
+	if _, err := os.Stat(clone); err != nil {
+		t.Error("synced repository clones must be kept")
+	}
+	_, _, _ = s.index.snapshot()
+	if loads != 2 {
+		t.Error("in-memory index was not invalidated")
+	}
+}
+
+func TestRunCLI_SurvivesClientDisconnect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh")
+	}
+	orig := askExecutable
+	askExecutable = func() (string, error) { return "/bin/sh", nil }
+	t.Cleanup(func() { askExecutable = orig })
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the browser went away before the operation finished
+	req := httptest.NewRequest(http.MethodPost, "/api/skills/install", nil).WithContext(ctx)
+
+	out, err := runCLI(req, dir, "-c", "sleep 0.2; pwd; echo finished")
+	if err != nil {
+		t.Fatalf("subprocess was canceled with the request: %v", err)
+	}
+	if !strings.Contains(out, "finished") || !strings.Contains(out, filepath.Base(dir)) {
+		t.Errorf("output = %q; want it to finish in the project root", out)
+	}
+
+	_, err = runCLI(req, dir, "-c", "echo 'fatal: token ghp_"+"abcdefghijklmnopqrstuvwxyz0123 rejected' >&2; exit 3")
+	var ce *cliError
+	if err == nil || !errors.As(err, &ce) {
+		t.Fatalf("expected cliError, got %v", err)
+	}
+	if strings.Contains(ce.Detail, "ghp_") || !strings.Contains(ce.Detail, "rejected") {
+		t.Errorf("detail = %q; want a redacted summary", ce.Detail)
+	}
+}
+
+func TestWriteCLIErrorIncludesDetail(t *testing.T) {
+	rr := httptest.NewRecorder()
+	writeCLIError(rr, "Failed to install x", &cliError{Err: os.ErrInvalid, Detail: "repository not found"})
+	var body map[string]string
+	if err := json.NewDecoder(bytes.NewReader(rr.Body.Bytes())).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != http.StatusInternalServerError || body["error"] != "Failed to install x" || body["detail"] != "repository not found" {
+		t.Errorf("got %d %v", rr.Code, body)
+	}
+}
+
+func TestSkillImport_LocalFolder(t *testing.T) {
+	home := isolatedHome(t)
+	root := filepath.Join(home, "proj")
+	writeConfig(t, root, config.Config{
+		Version: "1.2",
+		ToolTargets: []config.ToolTarget{
+			{Name: "agent", SkillsDir: ".agent/skills", Enabled: true},
+			{Name: "claude", SkillsDir: ".claude/skills", Enabled: true},
+		},
+	})
+	src := filepath.Join(home, "drafts", "my-folder")
+	writeFile(t, filepath.Join(src, "SKILL.md"), "---\nname: my-skill\ndescription: Mine\n---\n# mine\n")
+	writeFile(t, filepath.Join(src, "scripts", "run.sh"), "echo hi")
+	s := newProjectServer(t, root)
+
+	rr := postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+src+`"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agent/skills/my-skill/scripts/run.sh")); err != nil {
+		t.Errorf("skill not copied into the central store: %v", err)
+	}
+	if runtime.GOOS != "windows" && !isSymlink(filepath.Join(root, ".claude/skills/my-skill")) {
+		t.Error("skill not linked into the claude directory")
+	}
+	cfg, _, _ := loadProjectConfig(root)
+	if cfg.GetSkillInfo("my-skill") == nil {
+		t.Error("ask.yaml not updated")
+	}
+	entries, _ := os.ReadDir(filepath.Join(root, ".agent/skills"))
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".import-") {
+			t.Errorf("staging directory left behind: %s", e.Name())
+		}
+	}
+
+	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+src+`"}`)
+	if rr.Code != http.StatusConflict {
+		t.Errorf("re-import: status = %d, want 409", rr.Code)
+	}
+	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+filepath.Join(home, "drafts")+`"}`)
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("folder without SKILL.md: status = %d, want 422", rr.Code)
+	}
+}

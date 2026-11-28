@@ -67,7 +67,7 @@ Installing the same source and version again is a no-op. A different source or v
 ```bash
 ask install anthropics/skills/skills/pdf@v2.0.0 --force   # replace it
 ask update pdf                                            # or move to the latest version
-ask uninstall pdf --all                                   # or remove it first
+ask uninstall pdf                                         # or remove it completely first
 ```
 
 The same applies to a directory in `.agent/skills/` that ASK did not install (or whose `ask.lock` entry was lost).
@@ -83,6 +83,10 @@ An agent skills directory (for example `.claude/skills/pdf`) already contains a 
 ### "git 2.25+ is required"
 
 Installing needs git 2.25 or newer; private repositories need 2.31+ (tokens are passed through `GIT_CONFIG_COUNT`, never on the command line). With git older than 2.35 ASK checks out the whole commit instead of only the skill directory, which is correct but slower. Check with `git --version` and `ask doctor`.
+
+### "refusing to uninstall …; nothing was changed"
+
+`ask uninstall` only deletes what ASK created. A folder or link with the skill's name that ASK did not create, a copy whose contents differ from ASK's, or a store copy not recorded in `ask.lock` stops the uninstall before anything is removed. Move those away, or run `ask uninstall <name> --force` to delete them too. To remove only one agent's link, use `ask uninstall <name> --agent <agent>`; Antigravity has no link of its own (it reads `.agent/skills`), so remove the skill completely instead.
 
 ### "… is a symbolic link in the repository"
 

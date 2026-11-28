@@ -138,23 +138,34 @@ A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Skills
 
 ### ask skill uninstall
 
-Remove a skill from your project.
+Remove a skill from your project (or, with `--global`, from `~/.ask/skills`).
 
 ```bash
-ask skill uninstall <skill>
-ask skill uninstall <skill> --agent claude --agent cursor
-ask skill uninstall <skill> --all
+ask skill uninstall pdf                  # Remove pdf completely
+ask skill uninstall pdf --agent cursor   # Unlink pdf from Cursor only
+ask skill uninstall --global pdf
+ask skill uninstall pdf --force          # Also delete unmanaged folders named pdf
+```
+
+```
+$ ask uninstall pdf
+Removed pdf (source + 1 link: Claude Code)
+$ ask uninstall pdf --agent cursor
+Unlinked pdf from Cursor (kept the source; other agents still use it)
 ```
 
 **Flags:**
-- `--agent, -a`: Target agent(s) for uninstallation
-- `--global, -g`: Uninstall globally
-- `--all`: Remove the source in `.agent/skills/`, all links, and the entries in `ask.yaml` and `ask.lock`
+- `--agent, -a`: Remove only these agents' links (e.g. `claude`, `cursor`)
+- `--force`: Also delete folders or links with the skill's name that ASK did not create
+- `--global, -g`: Uninstall from the global scope
 
 **What it does:**
-- Without `--all`, removes the skill's links or copies from the agent directories and keeps the source
-- Removes dangling symlinks whose target is already gone
+- By default removes the skill **completely**: ASK's copy in the skills store (`.agent/skills/<name>`), its links in every agent directory, and its entries in `ask.yaml` and `ask.lock`
+- With `--agent`, removes only those agents' links; when no other agent links to the skill afterwards, the store copy and the manifest entries are removed too. `--agent antigravity` is an error: Antigravity reads the store (`.agent/skills`) directly and has no link of its own
+- Only deletes what ASK created: links to its own copy and copies whose contents match it. A different folder or link with the same name, a copy that differs from the locked hash, or a store copy not recorded in `ask.lock` stops the uninstall with nothing changed; `--force` deletes them too
+- Removes dangling symlinks whose target is already gone; a skill that is not installed is reported as "nothing to remove" (exit 0)
 - Rejects names that could escape a skills directory
+- `--all` is still accepted for compatibility (hidden); complete removal is now the default
 
 ---
 
@@ -169,13 +180,21 @@ ask skill list --all             # Both project and global
 ask skill list --agent claude    # Skills visible to a specific agent
 ```
 
+```
+$ ask list
+Project skills:
+
+  NAME  VERSION  SOURCE                        AGENTS
+  pdf   e4bb5d9  anthropics/skills/skills/pdf  Claude Code, Cursor
+```
+
 **Flags:**
 - `--agent, -a`: List skills for specific agent(s) (checks the agent directories)
 - `--all`: Show both project and global skills
 - `--global, -g`: Show global skills only
 - `--json`: Output results in JSON format
 
-Symlinked skills are followed, so skills linked into agent directories are listed; broken links are reported as warnings.
+`VERSION` is the requested ref (tag or branch) or else the 7-character locked commit; `SOURCE` is `owner/repo/path` (or the local directory); `AGENTS` lists agent display names. `--json` adds `ref`, `commit` and `source` to each entry (`agents` there uses agent keys such as `claude`, and includes `antigravity`, which reads the store directly). Symlinked skills are followed, so skills linked into agent directories are listed; broken links are reported as warnings.
 
 ---
 
@@ -246,7 +265,7 @@ ask skill outdated --json
 | :--- | :--- |
 | `CURRENT` | Installed ref and commit |
 | `WANTED` | What the recorded ref points to now (branch head or tag) |
-| `LATEST` | Newest semver tag, or the default branch head |
+| `LATEST` | Newest release on the skill's track: for a tag install the newest semver tag (never older than the installed one); for a branch or default-branch install the branch head (with its tag when the newest tag points at it) |
 | `STATUS` | `up to date`, `update available`, `newer release (--latest)`, `tag moved!`, `local`, `missing`, or an error; `, modified locally` is appended when the installed files differ from the locked hash |
 
 ---
@@ -306,7 +325,9 @@ ask check ./my-skill --watch                       # Re-check on every change
 
 Suppressed findings are always listed separately.
 
-**Reports.** Secrets are redacted in every format. JSON reports carry `"version": "1"`, tool metadata, `status`, `fail_on`, `min_severity`, a `summary`, `modules`, `findings`, `suppressed`, `errors` and, when content could not be scanned, `"incomplete": true`; each finding has `rule_id`, `severity`, `category`, `description`, `remediation`, `module`, `file`, `line`, `match`, `fingerprint` and `help_uri`. SARIF output is 2.1.0 with rule help links, `security-severity`, fingerprints and suppressions; file URIs are relative to the enclosing git repository root (else the current directory) with `uriBaseId` `%SRCROOT%`, so GitHub Code Scanning annotates the right files. HTML reports are self-contained (no scripts or external requests).
+**Evidence.** Each finding shows the whole source line (trimmed to 200 characters, secrets redacted) with the match highlighted. SKILL.md format findings point at the real line in `SKILL.md`, and an invalid `name` produces one finding with a suggested fixed name.
+
+**Reports.** Secrets are redacted in every format. JSON reports carry `"version": "1"`, tool metadata, `status`, `fail_on`, `min_severity`, a `summary`, `modules`, `findings`, `suppressed`, `errors`, `source` (`{"repository": "owner/repo", "commit": "…"}` when the target is inside a git checkout) and, when content could not be scanned, `"incomplete": true`; each finding has `rule_id`, `severity`, `category`, `description`, `remediation`, `module`, `file`, `line`, `match`, `snippet` (the source line, omitted when equal to `match`), `fingerprint` and `help_uri`. New fields are added within schema version 1; consumers should ignore unknown fields. SARIF output is 2.1.0 with rule help links, `security-severity`, fingerprints and suppressions; file URIs are relative to the enclosing git repository root (else the current directory) with `uriBaseId` `%SRCROOT%`, so GitHub Code Scanning annotates the right files. HTML reports are self-contained (no scripts or external requests) and show a status pill (for example "Passed · No critical findings"), a summary card (a single "No issues found" state when the scan is clean) and the scanned `repo@commit`.
 
 See [Security Rules](security-rules.md) for every rule ID and the full suppression model.
 
@@ -348,7 +369,7 @@ ask skill score --batch --remote anthropics/skills/skills --json
 | Security | 45% | `secret`, `execution`, `network`, `file`, `scan` and custom-rule findings |
 | Transparency | 20% | `obfuscation`, `exfiltration` and `prompt-injection` findings |
 | Quality | 20% | SKILL.md format findings and completeness (description length, body, version) |
-| Publisher | 15% | GitHub signals (organization, stars, account age, license); for local skills shown as "n/a (unknown, not counted)" and excluded from the total |
+| Publisher | 15% | GitHub signals (organization, stars, account age, license); when they are unavailable (local skills, other hosts, offline, API errors or rate limits) shown as "n/a (unknown, not counted)" and excluded from the total, so the grade never depends on API availability |
 
 - Security and Transparency start at 100: each distinct WARNING rule costs 15 points (plus 2 per additional occurrence, at most 10 extra per rule); INFO findings cost 1 point each (at most 10).
 - **Any CRITICAL finding, or a scan that fails, forces grade F**, caps the score at 59 and is listed under "Blocking issues".
@@ -548,8 +569,21 @@ ask serve --no-open    # Don't open the browser
 
 **What it does:**
 - Binds to `127.0.0.1:<port>` before announcing anything; a port conflict is reported with a non-zero exit
-- Prints a private login link (`http://127.0.0.1:<port>/?token=…`) and opens it unless `--no-open`; only a browser that opened the link can use the UI, and only the page served by this process can call the API (see [Web UI security](web-ui.md#security-model))
+- Prints a banner with the project, the private sign-in link (`http://127.0.0.1:<port>/?token=…`) and how to stop, and opens the link unless `--no-open`. The browser is opened through a short-lived private redirect file (mode 0600, deleted after 30 seconds), so the token never appears on a process command line
+- Only a browser that opened the link can use the UI, and only the page served by this process can call the API (see [Web UI security](web-ui.md#security-model))
 - Shuts down gracefully on Ctrl+C
+
+```
+  ASK Web UI v1.12.2
+  ──────────────────
+
+  Project   /home/me/my-project
+  Sign in   http://127.0.0.1:8125/?token=…
+
+  The sign-in link is private and works until the server stops; don't share it.
+
+  Press Ctrl+C to stop.
+```
 
 ---
 
@@ -578,8 +612,17 @@ ask service restart [--port 8125]
 
 **What it does:**
 - `start` launches `ask serve --no-open` in the background and waits until its `/healthz` endpoint answers from that exact process; on failure it prints the tail of the log and exits non-zero
-- `start` and `status` print the service's private login link (kept in `~/.ask/ask.url`, mode 0600)
+- `start` and `status` print the PID, the private sign-in link and the log path. The link is kept only in `~/.ask/ask.url` (mode 0600); it is never written to the log
 - The PID file (`~/.ask/ask.pid`) is written only once the service is healthy; output goes to `~/.ask/ask.log`
+
+```
+$ ask service status
+The ASK service is running.
+
+  PID       49125
+  Sign in   http://127.0.0.1:8125/?token=…
+  Logs      /home/me/.ask/ask.log
+```
 - `stop` and `status` trust the PID file only if the process is still an ASK service, so a reused PID is never signaled
 - `stop` asks the server to shut down gracefully (SIGTERM; on Windows the process is terminated) and force-kills it after a timeout
 
@@ -709,6 +752,10 @@ ask skill search <keyword> --offline
 - Search uses the local cache only
 - Commands that need the network (`install`, `update`, `outdated`, remote `check`) fail with a clear error instead of hanging
 - Useful for air-gapped environments or low connectivity
+
+### Progress output
+
+Progress bars and spinners are shown only on an interactive terminal. They are turned off when output is redirected or when `CI`, `NO_COLOR`, `ASK_NO_PROGRESS` or `TERM=dumb` is set. Log lines are plain `Warning: …` / `Error: …` text on stderr.
 
 ### --log-level
 

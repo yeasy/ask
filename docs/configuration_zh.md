@@ -84,6 +84,34 @@ enterprise:
 
 **令牌永远不会保存在 `ask.yaml` 中。** 旧版本会为私有仓库写入 `token:` 字段。这类令牌在本次运行中仍会使用（并给出警告），在 ASK 下次保存该文件时被删除；如果该文件曾被分享，请吊销这些令牌，并改为通过[环境变量](#环境变量)提供凭据。
 
+## 支持的 Agent
+
+技能只会安装一次到项目存储目录（显示为 **Project (.agent/skills)**），再链接到每个已启用 Agent 的目录。命令接受键名（或 `claude-code`、`github-copilot`、`gemini-cli` 等别名）；输出中使用显示名称。
+
+| 键名（`--agent`） | 显示名称 | 项目目录 | 全局目录 |
+| :--- | :--- | :--- | :--- |
+| `claude` | Claude Code | `.claude/skills` | `~/.claude/skills` |
+| `cursor` | Cursor | `.cursor/skills` | `~/.cursor/skills` |
+| `codex` | Codex | `.codex/skills` | `~/.codex/skills` |
+| `opencode` | OpenCode | `.opencode/skills` | `~/.config/opencode/skills` |
+| `antigravity` | Antigravity | `.agent/skills`（即存储目录本身） | `~/.gemini/antigravity/skills` |
+| `gemini` | Gemini CLI | `.gemini/skills` | `~/.gemini/skills` |
+| `copilot` | GitHub Copilot | `.github/skills` | `~/.copilot/skills` |
+| `windsurf` | Windsurf | `.windsurf/skills` | `~/.codeium/windsurf/skills` |
+| `amp` | Amp | `.agents/skills` | `~/.config/agents/skills` |
+| `goose` | Goose | `.goose/skills` | `~/.config/goose/skills` |
+| `kilo` | Kilo Code | `.kilocode/skills` | `~/.kilocode/skills` |
+| `kiro` | Kiro | `.kiro/skills` | `~/.kiro/skills` |
+| `roo` | Roo Code | `.roo/skills` | `~/.roo/skills` |
+| `trae` | Trae | `.trae/skills` | `~/.trae/skills` |
+| `droid` | Factory Droid | `.factory/skills` | `~/.factory/skills` |
+| `clawdbot` | Clawdbot | `skills` | `~/.clawdbot/skills` |
+| `neovate` | Neovate | `.neovate/skills` | `~/.neovate/skills` |
+| `codebuddy` | CodeBuddy | `.codebuddy/skills` | `~/.codebuddy/skills` |
+| `openclaw` | OpenClaw | `.openclaw/skills` | `~/.openclaw/workspace/skills` |
+
+Antigravity 直接读取存储目录，没有自己的链接：`ask uninstall <skill> --agent antigravity` 会报错。
+
 ---
 
 ## ask.lock

@@ -212,8 +212,8 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 | :--- | :--- |
 | `ask skill search <keyword>` | Search across all sources |
 | `ask skill install <source>` | Install skill(s) (aliases: `add`, `i`); no arguments restores `ask.lock` |
-| `ask skill list` | List installed skills |
-| `ask skill uninstall <name>` | Remove a skill |
+| `ask skill list` | List installed skills with version, source and agents |
+| `ask skill uninstall <name>` | Remove a skill completely (`--agent` to unlink from one agent only) |
 | `ask skill update` | Update skills (`--latest` for newer tags, `--dry-run`) |
 | `ask skill outdated` | Show CURRENT / WANTED / LATEST and locally modified skills |
 | `ask skill info <name>` | Show skill metadata, provenance and integrity status |
@@ -320,13 +320,13 @@ ask completion fish > ~/.config/fish/completions/ask.fish
 <img src="reports/vercel.png" width="300">
 <img src="reports/superpowers.png" width="300">
 
-See detailed security audit reports generated for top skill repositories:
+Sample reports from scanning popular skill repositories with ASK 1.12 (`ask check <repo> --severity info --format html -o report.html`). Each report is a single self-contained HTML file with no external resources:
 
-- [🛡️ Anthropic Security Audit Report](reports/anthropics.html)
-- [🛡️ OpenAI Security Audit Report](reports/openai.html)
-- [🛡️ Composio Security Audit Report](reports/composio.html)
-- [🛡️ Vercel Security Audit Report](reports/vercel.html)
-- [🛡️ Superpowers Security Audit Report](reports/superpowers.html)
+- [🛡️ Anthropic Skills](reports/anthropics.html) (`anthropics/skills`)
+- [🛡️ OpenAI Skills](reports/openai.html) (`openai/skills`)
+- [🛡️ Composio Awesome Claude Skills](reports/composio.html) (`ComposioHQ/awesome-claude-skills`)
+- [🛡️ Vercel Agent Skills](reports/vercel.html) (`vercel-labs/agent-skills`)
+- [🛡️ Superpowers](reports/superpowers.html) (`obra/superpowers`)
 
 ## 🆚 Comparison
 

@@ -15,15 +15,21 @@ ask serve --port 3000     # Custom port (default 8125)
 ask service start         # Run it in the background (see `ask service`)
 ```
 
-The server binds to `127.0.0.1:8125` before it announces anything, and reports a port conflict with a non-zero exit. It then prints a **private login link** and opens it in your browser (unless `--no-open`):
+The server binds to `127.0.0.1:8125` before it announces anything, and reports a port conflict with a non-zero exit. It then prints a banner with the project and a **private sign-in link**, and opens the link in your browser (unless `--no-open`) through a short-lived private redirect file (mode 0600, deleted after 30 seconds), so the token never appears on a process command line:
 
 ```
-🌐 ASK Web UI is ready. Open this private link to sign in:
+  ASK Web UI v1.12.2
+  ──────────────────
 
-   http://127.0.0.1:8125/?token=…
+  Project   /home/me/my-project
+  Sign in   http://127.0.0.1:8125/?token=…
+
+  The sign-in link is private and works until the server stops; don't share it.
+
+  Press Ctrl+C to stop.
 ```
 
-Opening the link signs the browser in with a session cookie and removes the token from the address bar. Without it, the page only explains how to get the link, so other users of the machine cannot use the UI. The link is valid until the server stops; treat it like a password. For the background service, `ask service start` and `ask service status` print the link. Press Ctrl+C to shut the server down gracefully.
+Opening the link signs the browser in with a session cookie and removes the token from the address bar. Without it, the page only explains how to get the link, so other users of the machine cannot use the UI. The link is valid until the server stops; treat it like a password. For the background service, `ask service start` and `ask service status` print the link (it is kept only in `~/.ask/ask.url`, never in the service log). Press Ctrl+C to shut the server down gracefully.
 
 ### Desktop App
 
@@ -41,31 +47,36 @@ The desktop app opens the GUI when launched without a command (double-click, Doc
 ### 1. Dashboard
 - **Installed skills**, **configured repositories** and **synced repositories** at a glance.
 - **Quick actions:** scan local skills and import them, browse skills, sync all repositories, manage agents.
+- **Scan → Import** installs a local skill folder through the real installer, exactly like `ask install ./folder`: the trust check runs (grade F is blocked and the blocking findings are shown), the skill is recorded in `ask.lock` with `source: local`, and it is linked only into agent directories that already exist. An already installed skill or a name clash is reported instead of overwriting anything.
+
+![Dashboard](images/dashboard.png)
 
 ### 2. Skills
 - **Search** across the synced repository cache first and then the configured sources; sources that fail or time out are shown as warnings instead of failing the search.
 - **Install** with one click, or by pasting an `https://` GitHub URL or `owner/repo[/path][@ref]`. Skills that are found only through SkillHub ask for your confirmation before they are installed.
-- **Uninstall** with a confirmation dialog.
+- **Uninstall** with a confirmation dialog; like `ask uninstall`, it removes the skill completely (store copy, agent links and manifest entries).
 - **Details:** rendered `SKILL.md`, the skill's files, and which agents it is linked into; add an installed skill to another enabled agent without downloading it again. Symlinked skills (agent directories linked to the central store) are listed and readable.
 - **Filter** installed skills by agent.
 
-![Skills Grid](images/skills.png)
+![Skill details](images/skill-detail.png)
 
 ### 3. Repositories
-- View configured repositories and their sync status.
-- Add a repository by `owner/repo[/path]` or full GitHub URL, sync one or all, and remove repositories.
+- View configured repositories with their **Source** (`owner/repo` and path), a readable **type** (Folder, Registry, Search, SkillHub) and when they were **last synced** (registries and searches are queried live, so they show "—").
+- Add a repository by `owner/repo[/path]` or full GitHub URL, sync one or all, and remove repositories with the icon actions on each row.
 
 ![Repositories](images/repos.png)
 
 ### 4. Agents
-- Lists **every supported agent** (19) and lets you enable or disable each one for the project. Enabling an agent keeps the default `.agent/skills` target.
+- Lists **every supported agent** (19) by its product name (Claude Code, GitHub Copilot, Gemini CLI, …) and lets you enable or disable each one for the project. There is one entry per folder: the shared store is shown as **Project (.agent/skills)**, marked "Also used by Antigravity", since Antigravity reads it directly, and is listed first; the agents follow in alphabetical order. Enabling an agent keeps the store target.
+
+![Agents](images/agents.png)
 
 ### 5. Settings
 
 ![Settings](images/settings.png)
 
 - **Theme** (system, light, dark), **language** (English, 中文) and **auto-refresh interval**.
-- **Project root:** the directory whose `ask.yaml` and agent folders the UI manages. Switching the root does not create an `ask.yaml` there; one is written only when you change something, and a `skills_dir` inside the project is stored as a relative path.
+- **Project root:** the directory whose `ask.yaml` and agent folders the UI manages; paths under your home directory are shown as `~/…`, and `~` is accepted when you edit it. Switching the root does not create an `ask.yaml` there; one is written only when you change something, and a `skills_dir` inside the project is stored as a relative path.
 - **Clear cache:** clears cached GitHub API and search results and the repository index. Cloned repositories are kept; use **Sync** to refresh them.
 
 Keyboard support: `/` focuses search, `Escape` closes dialogs, and dialogs trap focus.
@@ -95,3 +106,5 @@ The server only listens on the loopback interface. Only the browser that opened 
 - `POST /api/skills/install` accepts a skill name, `owner/repo[/path][@ref]` or an `https://` URL; flags and local paths are rejected.
 - `POST /api/skills/link` with `{"name": "…", "agent": "…"}` links an installed skill into another enabled agent without downloading it again. It answers `409` if something not created by ASK is already there and `404` with `"code": "not_installed"` if the skill is not installed.
 - Uninstalling a skill that is not installed returns `404`.
+- `POST /api/skills/import` installs a scanned local folder through the installer. Failures carry a `code`: `already_installed` or `conflict` (`409`), `trust_blocked` (`422`, with `grade`, `score` and up to three `blockers`), `not_a_skill` or `invalid_name` (`422`), `policy_blocked` (`403`).
+- `GET /api/config` includes `display_names` (agent key → product name), `store_target`, `project_root` with its `~`-abbreviated `project_root_display` and, per tool target, `display_name` and `shared_with` (for example the store target is shared with `antigravity`). Repositories from `GET /api/repos` include `last_synced`.

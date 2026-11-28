@@ -138,23 +138,34 @@ ask skill install some-name --yes                                  # 确认经 S
 
 ### ask skill uninstall
 
-从项目中移除技能。
+从项目中移除技能（使用 `--global` 时从 `~/.ask/skills` 中移除）。
 
 ```bash
-ask skill uninstall <skill>
-ask skill uninstall <skill> --agent claude --agent cursor
-ask skill uninstall <skill> --all
+ask skill uninstall pdf                  # 完全移除 pdf
+ask skill uninstall pdf --agent cursor   # 只取消 pdf 在 Cursor 中的链接
+ask skill uninstall --global pdf
+ask skill uninstall pdf --force          # 同时删除名为 pdf、但并非 ASK 创建的文件夹
+```
+
+```
+$ ask uninstall pdf
+Removed pdf (source + 1 link: Claude Code)
+$ ask uninstall pdf --agent cursor
+Unlinked pdf from Cursor (kept the source; other agents still use it)
 ```
 
 **参数：**
-- `--agent, -a`：要卸载的目标 Agent
-- `--global, -g`：从全局安装中卸载
-- `--all`：同时删除 `.agent/skills/` 中的源文件、所有链接，以及 `ask.yaml` 和 `ask.lock` 中的记录
+- `--agent, -a`：只移除这些 Agent 的链接（如 `claude`、`cursor`）
+- `--force`：同时删除与技能同名、但并非 ASK 创建的文件夹或链接
+- `--global, -g`：从全局范围卸载
 
 **功能说明：**
-- 不带 `--all` 时，只移除 Agent 目录中的链接或副本，保留源文件
-- 目标已不存在的悬空符号链接也会被清除
+- 默认**完全**移除技能：技能存储中 ASK 的副本（`.agent/skills/<name>`）、所有 Agent 目录中的链接，以及 `ask.yaml` 和 `ask.lock` 中的记录
+- 使用 `--agent` 时只移除这些 Agent 的链接；之后若再没有其他 Agent 链接该技能，存储中的副本和清单记录也会一并删除。`--agent antigravity` 会报错：Antigravity 直接读取存储目录（`.agent/skills`），没有自己的链接
+- 只删除 ASK 创建的内容：指向其副本的链接，以及内容与副本一致的拷贝。同名的其他文件夹或链接、与锁定哈希不一致的副本，或未记录在 `ask.lock` 中的存储副本，都会让卸载停止且不做任何改动；`--force` 会把它们一并删除
+- 目标已不存在的悬空符号链接也会被清除；未安装的技能会提示“nothing to remove”（退出码 0）
 - 拒绝可能逃逸出技能目录的名称
+- 为兼容起见仍接受 `--all`（已隐藏）；完全移除现在就是默认行为
 
 ---
 
@@ -169,13 +180,21 @@ ask skill list --all             # 项目与全局技能
 ask skill list --agent claude    # 某个 Agent 可见的技能
 ```
 
+```
+$ ask list
+Project skills:
+
+  NAME  VERSION  SOURCE                        AGENTS
+  pdf   e4bb5d9  anthropics/skills/skills/pdf  Claude Code, Cursor
+```
+
 **参数：**
 - `--agent, -a`：列出指定 Agent 的技能（检查 Agent 目录）
 - `--all`：同时显示项目和全局技能
 - `--global, -g`：仅显示全局技能
 - `--json`：以 JSON 格式输出
 
-会跟随符号链接，因此链接到 Agent 目录的技能也会列出；损坏的链接会以警告形式报告。
+`VERSION` 为请求的 ref（标签或分支），否则为锁定提交的前 7 位；`SOURCE` 为 `owner/repo/path`（或本地目录）；`AGENTS` 列出 Agent 的显示名称。`--json` 为每一项增加 `ref`、`commit` 和 `source`（其中的 `agents` 使用 `claude` 这样的 Agent 键名，并包含直接读取存储目录的 `antigravity`）。会跟随符号链接，因此链接到 Agent 目录的技能也会列出；损坏的链接会以警告形式报告。
 
 ---
 
@@ -246,7 +265,7 @@ ask skill outdated --json
 | :--- | :--- |
 | `CURRENT` | 已安装的 ref 和提交 |
 | `WANTED` | 所记录的 ref 当前指向的提交（分支头或标签） |
-| `LATEST` | 最新的 semver 标签，或默认分支头 |
+| `LATEST` | 该技能所跟踪线路上的最新版本：标签安装为最新的 semver 标签（绝不低于已安装的标签）；分支或默认分支安装为分支头（若最新标签正好指向分支头，则一并显示该标签） |
 | `STATUS` | `up to date`、`update available`、`newer release (--latest)`、`tag moved!`、`local`、`missing` 或错误信息；已安装文件与锁定哈希不一致时追加 `, modified locally` |
 
 ---
@@ -306,7 +325,9 @@ ask check ./my-skill --watch                       # 文件变更时重新检查
 
 被抑制的发现始终会单独列出。
 
-**报告。** 所有格式中的密钥都会脱敏。JSON 报告包含 `"version": "1"`、工具信息、`status`、`fail_on`、`min_severity`、`summary`、`modules`、`findings`、`suppressed`、`errors`，内容无法扫描时还有 `"incomplete": true`；每条发现包含 `rule_id`、`severity`、`category`、`description`、`remediation`、`module`、`file`、`line`、`match`、`fingerprint` 和 `help_uri`。SARIF 输出为 2.1.0 版本，带规则帮助链接、`security-severity`、指纹和抑制信息；文件 URI 相对于所在 git 仓库的根目录（不在仓库中时相对于当前目录），`uriBaseId` 为 `%SRCROOT%`，因此 GitHub Code Scanning 能标注到正确的文件。HTML 报告完全自包含（无脚本，无外部请求）。
+**证据。** 每条发现都会显示完整的源代码行（截断到 200 个字符，密钥已脱敏），并高亮匹配部分。SKILL.md 格式问题会指向 `SKILL.md` 中的实际行；无效的 `name` 只产生一条发现，并给出建议的修正名称。
+
+**报告。** 所有格式中的密钥都会脱敏。JSON 报告包含 `"version": "1"`、工具信息、`status`、`fail_on`、`min_severity`、`summary`、`modules`、`findings`、`suppressed`、`errors`、`source`（目标位于 git 检出目录中时为 `{"repository": "owner/repo", "commit": "…"}`），内容无法扫描时还有 `"incomplete": true`；每条发现包含 `rule_id`、`severity`、`category`、`description`、`remediation`、`module`、`file`、`line`、`match`、`snippet`（源代码行，与 `match` 相同时省略）、`fingerprint` 和 `help_uri`。新字段会在 schema 版本 1 内追加，使用方应忽略未知字段。SARIF 输出为 2.1.0 版本，带规则帮助链接、`security-severity`、指纹和抑制信息；文件 URI 相对于所在 git 仓库的根目录（不在仓库中时相对于当前目录），`uriBaseId` 为 `%SRCROOT%`，因此 GitHub Code Scanning 能标注到正确的文件。HTML 报告完全自包含（无脚本，无外部请求），并显示状态标签（例如“Passed · No critical findings”）、摘要卡片（扫描无发现时显示单一的“No issues found”状态）以及所扫描的 `repo@commit`。
 
 全部规则 ID 及完整的抑制模型见[安全规则](security-rules_zh.md)。
 
@@ -348,7 +369,7 @@ ask skill score --batch --remote anthropics/skills/skills --json
 | 安全（Security） | 45% | `secret`、`execution`、`network`、`file`、`scan` 以及自定义规则的发现 |
 | 透明度（Transparency） | 20% | `obfuscation`、`exfiltration` 和 `prompt-injection` 的发现 |
 | 质量（Quality） | 20% | SKILL.md 格式问题与完整度（描述长度、正文、版本号） |
-| 发布者（Publisher） | 15% | GitHub 信号（组织账号、星标、账号年龄、许可证）；本地技能显示为“n/a (unknown, not counted)”，不计入总分 |
+| 发布者（Publisher） | 15% | GitHub 信号（组织账号、星标、账号年龄、许可证）；无法获取时（本地技能、其他主机、离线、API 错误或限流）显示为“n/a (unknown, not counted)”，不计入总分，因此评级永远不取决于 API 是否可用 |
 
 - 安全和透明度以 100 分起算：每条不同的 WARNING 规则扣 15 分（同一规则每多出现一次再扣 2 分，每条规则最多额外扣 10 分）；每条 INFO 发现扣 1 分（合计最多 10 分）。
 - **任何 CRITICAL 发现或扫描失败都会强制评级为 F**，总分封顶 59，并列在“Blocking issues”中。
@@ -548,8 +569,21 @@ ask serve --no-open    # 不自动打开浏览器
 
 **功能说明：**
 - 先绑定 `127.0.0.1:<port>`，成功后才对外公布；端口被占用时报错并以非零状态退出
-- 打印私有登录链接（`http://127.0.0.1:<port>/?token=…`），未指定 `--no-open` 时自动打开；只有打开过该链接的浏览器才能使用 UI，也只有本进程提供的页面才能调用 API（见 [Web UI 安全模型](web-ui_zh.md#安全模型)）
+- 打印包含项目、私有登录链接（`http://127.0.0.1:<port>/?token=…`）和停止方式的横幅，未指定 `--no-open` 时自动打开该链接。浏览器是通过一个短期存在的私有跳转文件打开的（权限 0600，30 秒后删除），因此令牌绝不会出现在进程命令行中
+- 只有打开过该链接的浏览器才能使用 UI，也只有本进程提供的页面才能调用 API（见 [Web UI 安全模型](web-ui_zh.md#安全模型)）
 - 按 Ctrl+C 时优雅关闭
+
+```
+  ASK Web UI v1.12.2
+  ──────────────────
+
+  Project   /home/me/my-project
+  Sign in   http://127.0.0.1:8125/?token=…
+
+  The sign-in link is private and works until the server stops; don't share it.
+
+  Press Ctrl+C to stop.
+```
 
 ---
 
@@ -578,8 +612,17 @@ ask service restart [--port 8125]
 
 **功能说明：**
 - `start` 在后台启动 `ask serve --no-open`，并等待其 `/healthz` 端点由该进程本身作出响应；失败时打印日志末尾并以非零状态退出
-- `start` 和 `status` 会打印服务的私有登录链接（保存在 `~/.ask/ask.url`，权限 0600）
+- `start` 和 `status` 会打印 PID、私有登录链接和日志路径。链接只保存在 `~/.ask/ask.url`（权限 0600），绝不会写入日志
 - 只有服务健康后才写入 PID 文件（`~/.ask/ask.pid`）；输出记录在 `~/.ask/ask.log`
+
+```
+$ ask service status
+The ASK service is running.
+
+  PID       49125
+  Sign in   http://127.0.0.1:8125/?token=…
+  Logs      /home/me/.ask/ask.log
+```
 - `stop` 和 `status` 只有在该进程仍是 ASK 服务时才信任 PID 文件，因此绝不会向被复用的 PID 发送信号
 - `stop` 先请求服务器优雅退出（发送 SIGTERM；Windows 上直接结束进程），超时后强制终止
 
@@ -709,6 +752,10 @@ ask skill search <keyword> --offline
 - 搜索只使用本地缓存
 - 需要网络的命令（`install`、`update`、`outdated`、远程 `check`）会给出明确错误，而不是卡住
 - 适用于隔离网络环境或网络不佳的场景
+
+### 进度输出
+
+进度条和旋转指示只在交互式终端中显示。输出被重定向，或设置了 `CI`、`NO_COLOR`、`ASK_NO_PROGRESS`、`TERM=dumb` 时都会关闭。日志行是写到 stderr 的纯文本 `Warning: …` / `Error: …`。
 
 ### --log-level
 

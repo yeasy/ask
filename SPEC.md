@@ -22,7 +22,7 @@ ASK 是一个用于管理 AI Agent 技能的命令行工具，类似于 Homebrew
 | `ask skill search <keyword>` | 搜索技能（显示来源、标记已安装） | ✅ |
 | `ask skill install <skill>` | 安装技能（记录到 ask.lock） | ✅ |
 | `ask skill install skill@v1.0` | 版本锁定安装 | ✅ |
-| `ask skill uninstall <skill>` | 卸载技能 | ✅ |
+| `ask skill uninstall <skill>` | 完全卸载技能（`--agent` 只取消某个 Agent 的链接，`--force` 删除非 ASK 创建的同名内容） | ✅ |
 | `ask skill list` | 列出已安装技能 | ✅ |
 | `ask skill info <skill>` | 显示技能详情 | ✅ |
 | `ask skill update [skill]` | 更新技能到最新版本 | ✅ |

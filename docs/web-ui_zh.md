@@ -15,15 +15,21 @@ ask serve --port 3000     # 自定义端口（默认 8125）
 ask service start         # 在后台运行（见 `ask service`）
 ```
 
-服务器会先绑定 `127.0.0.1:8125`，成功后才对外公布；端口被占用时报错并以非零状态退出。随后它会打印一个**私有登录链接**，并在浏览器中打开（除非指定 `--no-open`）：
+服务器会先绑定 `127.0.0.1:8125`，成功后才对外公布；端口被占用时报错并以非零状态退出。随后它会打印包含项目和**私有登录链接**的横幅，并通过一个短期存在的私有跳转文件（权限 0600，30 秒后删除）在浏览器中打开该链接（除非指定 `--no-open`），因此令牌绝不会出现在进程命令行中：
 
 ```
-🌐 ASK Web UI is ready. Open this private link to sign in:
+  ASK Web UI v1.12.2
+  ──────────────────
 
-   http://127.0.0.1:8125/?token=…
+  Project   /home/me/my-project
+  Sign in   http://127.0.0.1:8125/?token=…
+
+  The sign-in link is private and works until the server stops; don't share it.
+
+  Press Ctrl+C to stop.
 ```
 
-打开该链接后，浏览器会通过会话 Cookie 完成登录，令牌也会从地址栏中移除。没有该链接时，页面只会说明如何获取链接，因此同一台机器上的其他用户无法使用这个 UI。链接在服务器停止前一直有效，请像对待密码一样保管它。以后台服务方式运行时，`ask service start` 和 `ask service status` 会打印该链接。按 Ctrl+C 可优雅关闭服务器。
+打开该链接后，浏览器会通过会话 Cookie 完成登录，令牌也会从地址栏中移除。没有该链接时，页面只会说明如何获取链接，因此同一台机器上的其他用户无法使用这个 UI。链接在服务器停止前一直有效，请像对待密码一样保管它。以后台服务方式运行时，`ask service start` 和 `ask service status` 会打印该链接（它只保存在 `~/.ask/ask.url` 中，不会写入服务日志）。按 Ctrl+C 可优雅关闭服务器。
 
 ### 桌面应用
 
@@ -41,31 +47,36 @@ make build-desktop   # 产物位于 build/bin/
 ### 1. 仪表盘
 - 一览**已安装技能**、**已配置仓库**和**已同步仓库**的数量。
 - **快捷操作：**扫描并导入本地技能、浏览技能、同步全部仓库、管理 Agent。
+- **扫描 → 导入** 通过真正的安装器安装本地技能文件夹，效果与 `ask install ./folder` 完全相同：会运行信任检查（F 级会被阻止，并显示导致阻止的发现），技能以 `source: local` 记录到 `ask.lock`，并且只链接到已经存在的 Agent 目录。已安装的技能或名称冲突会被报告，而不会覆盖任何内容。
+
+![仪表盘](images/dashboard.png)
 
 ### 2. 技能
 - **搜索**：先查已同步的仓库缓存，再查已配置的来源；失败或超时的来源以警告形式显示，不会导致整个搜索失败。
 - **安装**：一键安装，也可以粘贴 `https://` GitHub URL 或 `owner/repo[/path][@ref]`。仅能通过 SkillHub 找到的技能，安装前会请您确认。
-- **卸载**：带确认对话框。
+- **卸载**：带确认对话框；与 `ask uninstall` 一样完全移除技能（存储副本、Agent 链接和清单记录）。
 - **详情**：渲染后的 `SKILL.md`、技能文件列表，以及该技能已链接到哪些 Agent；还可以把已安装的技能链接到另一个已启用的 Agent，无需重新下载。符号链接形式的技能（Agent 目录链接到中心存储）同样可以列出和查看。
 - **筛选**：按 Agent 筛选已安装技能。
 
-![技能网格](images/skills.png)
+![技能详情](images/skill-detail.png)
 
 ### 3. 仓库
-- 查看已配置的仓库及其同步状态。
-- 通过 `owner/repo[/path]` 或完整的 GitHub URL 添加仓库，可同步单个或全部仓库，也可移除仓库。
+- 查看已配置的仓库，包括 **来源**（`owner/repo` 及路径）、易读的 **类型**（Folder、Registry、Search、SkillHub）以及 **上次同步时间**（注册表和搜索为实时查询，显示为“—”）。
+- 通过 `owner/repo[/path]` 或完整的 GitHub URL 添加仓库，可同步单个或全部仓库，也可通过每行的图标操作移除仓库。
 
 ![仓库管理](images/repos.png)
 
 ### 4. Agent
-- 列出**所有受支持的 Agent**（19 个），可为当前项目逐个启用或停用。启用 Agent 时会保留默认的 `.agent/skills` 目标。
+- 以产品名称（Claude Code、GitHub Copilot、Gemini CLI 等）列出**所有受支持的 Agent**（19 个），可为当前项目逐个启用或停用。每个文件夹只对应一项：共享存储显示为 **Project (.agent/skills)**，并标注“Also used by Antigravity”，因为 Antigravity 直接读取它，该项排在最前，其余 Agent 按名称字母顺序排列。启用 Agent 时会保留存储目标。
+
+![Agent 集成](images/agents.png)
 
 ### 5. 设置
 
 ![设置](images/settings.png)
 
 - **主题**（跟随系统、浅色、深色）、**语言**（English、中文）和**自动刷新间隔**。
-- **项目根目录**：UI 所管理的 `ask.yaml` 与 Agent 目录所在的目录。切换根目录不会在那里创建 `ask.yaml`；只有当您实际修改设置时才会写入，位于项目内的 `skills_dir` 会以相对路径保存。
+- **项目根目录**：UI 所管理的 `ask.yaml` 与 Agent 目录所在的目录；位于主目录下的路径显示为 `~/…`，编辑时也可以使用 `~`。切换根目录不会在那里创建 `ask.yaml`；只有当您实际修改设置时才会写入，位于项目内的 `skills_dir` 会以相对路径保存。
 - **清除缓存**：清除 GitHub API 与搜索结果缓存以及仓库索引。已克隆的仓库会保留；如需刷新请使用 **同步**。
 
 键盘支持：`/` 聚焦搜索框，`Escape` 关闭对话框，对话框打开时焦点不会移出。
@@ -95,3 +106,5 @@ make build-desktop   # 产物位于 build/bin/
 - `POST /api/skills/install` 接受技能名称、`owner/repo[/path][@ref]` 或 `https://` URL；参数形式的输入和本地路径会被拒绝。
 - `POST /api/skills/link` 携带 `{"name": "…", "agent": "…"}`，把已安装的技能链接到另一个已启用的 Agent，无需重新下载。若目标位置已有并非 ASK 创建的内容，返回 `409`；若技能未安装，返回 `404` 及 `"code": "not_installed"`。
 - 卸载未安装的技能返回 `404`。
+- `POST /api/skills/import` 通过安装器安装扫描到的本地文件夹。失败时带有 `code`：`already_installed` 或 `conflict`（`409`），`trust_blocked`（`422`，附带 `grade`、`score` 和至多三条 `blockers`），`not_a_skill` 或 `invalid_name`（`422`），`policy_blocked`（`403`）。
+- `GET /api/config` 包含 `display_names`（Agent 键名 → 产品名称）、`store_target`、`project_root` 及其以 `~` 缩写的 `project_root_display`，以及每个工具目标的 `display_name` 和 `shared_with`（例如存储目标与 `antigravity` 共享）。`GET /api/repos` 返回的仓库带有 `last_synced`。

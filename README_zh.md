@@ -212,8 +212,8 @@ jobs:
 | :--- | :--- |
 | `ask skill search <keyword>` | 在所有源中搜索 |
 | `ask skill install <source>` | 安装 Skill（别名：`add`、`i`）；不带参数时按 `ask.lock` 恢复 |
-| `ask skill list` | 列出已安装的 Skill |
-| `ask skill uninstall <name>` | 卸载 Skill |
+| `ask skill list` | 列出已安装的 Skill 及其版本、来源和 Agent |
+| `ask skill uninstall <name>` | 完全卸载 Skill（`--agent` 只取消某个 Agent 的链接） |
 | `ask skill update` | 更新 Skill（`--latest` 升级到更新的标签，`--dry-run` 预览） |
 | `ask skill outdated` | 显示 CURRENT / WANTED / LATEST 以及被本地修改的 Skill |
 | `ask skill info <name>` | 显示 Skill 元数据、来源与完整性状态 |
@@ -320,13 +320,13 @@ ask completion fish > ~/.config/fish/completions/ask.fish
 <img src="reports/vercel.png" width="300">
 <img src="reports/superpowers.png" width="300">
 
-完整安全审计报告：
+以下是用 ASK 1.12 扫描热门技能仓库生成的示例报告（`ask check <repo> --severity info --format html -o report.html`）。每份报告都是单个自包含的 HTML 文件，不加载任何外部资源：
 
-- [🛡️ Anthropic 安全审计报告](reports/anthropics.html)
-- [🛡️ OpenAI 安全审计报告](reports/openai.html)
-- [🛡️ Composio 安全审计报告](reports/composio.html)
-- [🛡️ Vercel 安全审计报告](reports/vercel.html)
-- [🛡️ Superpowers 安全审计报告](reports/superpowers.html)
+- [🛡️ Anthropic Skills](reports/anthropics.html)（`anthropics/skills`）
+- [🛡️ OpenAI Skills](reports/openai.html)（`openai/skills`）
+- [🛡️ Composio Awesome Claude Skills](reports/composio.html)（`ComposioHQ/awesome-claude-skills`）
+- [🛡️ Vercel Agent Skills](reports/vercel.html)（`vercel-labs/agent-skills`）
+- [🛡️ Superpowers](reports/superpowers.html)（`obra/superpowers`）
 
 ## 🆚 对比
 

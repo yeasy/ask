@@ -11,6 +11,7 @@ Thank you for your interest in contributing to ASK! This document provides guide
 - [Testing](#testing)
 - [Submitting Changes](#submitting-changes)
 - [Style Guide](#style-guide)
+- [Releasing](#releasing)
 
 ## Code of Conduct
 
@@ -282,6 +283,28 @@ ask/
 - Update docs/ for detailed guides, keeping each `*.md` and its `*_zh.md` translation in sync
 - Add godoc comments for exported functions
 - Include examples in documentation
+
+## Releasing
+
+Maintainers release by tagging `main`:
+
+1. Update `Version` in `cmd/root.go` and add the `CHANGELOG.md` entry.
+2. Run `make ci` locally, commit, and push to `main`.
+3. `git tag -a vX.Y.Z -m "ASK vX.Y.Z" && git push origin vX.Y.Z`.
+
+The release workflow verifies that the tag matches `Version` and runs the tests before anything is published. GoReleaser then publishes the CLI archives, Linux packages, `checksums.txt` and the `ask` Homebrew cask. The desktop apps are built for macOS, Linux and Windows, attached with `ask-desktop-checksums.txt`, and the `ask-desktop` cask is updated.
+
+### Repository secrets
+
+| Secret | Purpose |
+|--------|---------|
+| `GH_PAT` | Push access to `yeasy/homebrew-tap` (Homebrew casks) |
+| `CODECOV_TOKEN` | Optional, coverage upload |
+| `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY` | Optional, sign the macOS app with a Developer ID Application certificate (base64 `.p12`; identity like `Developer ID Application: Name (TEAMID)`) |
+| `NOTARY_KEY`, `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | Optional, notarize the signed macOS app (base64 App Store Connect API key `.p8`) |
+| `WINDOWS_CERT_PFX`, `WINDOWS_CERT_PASSWORD` | Optional, sign the Windows app (base64 code-signing `.pfx`) |
+
+Without the signing secrets the desktop apps ship unsigned, and the release run shows a notice saying so.
 
 ## Getting Help
 

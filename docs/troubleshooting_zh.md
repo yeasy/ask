@@ -67,7 +67,7 @@ ask install anthropics/skills/skills/<name>
 ```bash
 ask install anthropics/skills/skills/pdf@v2.0.0 --force   # 替换
 ask update pdf                                            # 或升级到最新版本
-ask uninstall pdf --all                                   # 或先卸载
+ask uninstall pdf                                         # 或先完全卸载
 ```
 
 如果 `.agent/skills/` 中的某个目录不是 ASK 安装的（或其 `ask.lock` 记录已丢失），处理方式相同。
@@ -83,6 +83,10 @@ ask uninstall pdf --all                                   # 或先卸载
 ### “git 2.25+ is required”
 
 安装需要 git 2.25 或更高版本；私有仓库需要 2.31+（令牌通过 `GIT_CONFIG_COUNT` 传递，绝不出现在命令行中）。git 低于 2.35 时，ASK 会检出整个提交而不是只检出技能目录，结果正确但较慢。可以用 `git --version` 和 `ask doctor` 检查。
+
+### “refusing to uninstall …; nothing was changed”
+
+`ask uninstall` 只删除 ASK 创建的内容。与技能同名、但并非 ASK 创建的文件夹或链接，内容与 ASK 副本不一致的拷贝，或未记录在 `ask.lock` 中的存储副本，都会让卸载在删除任何内容之前停止。请把它们移走，或运行 `ask uninstall <name> --force` 一并删除。如果只想移除某个 Agent 的链接，请使用 `ask uninstall <name> --agent <agent>`；Antigravity 没有自己的链接（它直接读取 `.agent/skills`），因此请直接完全卸载该技能。
 
 ### “… is a symbolic link in the repository”
 

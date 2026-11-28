@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.2] - 2026-11-28
+
+### Upgrade notes
+
+- **`ask uninstall` removes skills completely by default.** `ask uninstall <name>` now deletes ASK's copy in `.agent/skills`, every agent link and the `ask.yaml`/`ask.lock` entries (what `--all` used to do). To keep the skill for other agents, use `--agent <agent>`, which removes only that agent's link (and the skill itself once no agent links to it). `--all` is still accepted but hidden and has no extra effect. Anything ASK did not create (an unmanaged folder, a copy that differs from the locked hash, an unrecorded store copy) stops the uninstall with nothing changed unless `--force` is given.
+- **`ask list` columns changed**: `VERSION` now shows the requested ref or the 7-character commit, a new `SOURCE` column shows `owner/repo/path`, and `AGENTS` uses display names. Scripts should use `ask list --json`.
+- **Plain log output**: progress bars and spinners appear only on an interactive terminal (off with `CI`, `NO_COLOR`, `TERM=dumb` or `ASK_NO_PROGRESS`), and log lines are plain `Warning: …` / `Error: …`.
+
+### Added
+
+- `ask uninstall --force` to delete same-named folders and links that ASK did not create; `ask uninstall --agent X` prints `Unlinked <skill> from <Agent> (kept the source; …)`, and complete removal prints e.g. `Removed pdf (source + 1 link: Claude Code)`.
+- `ask list`: `SOURCE` column; `--json` entries gain `ref`, `commit` and `source`.
+- `ask check`: every finding carries the whole source line as evidence (`snippet`, at most 200 characters, secrets redacted) with the match highlighted; the JSON report (schema still `"1"`) gains `snippet` per finding and a top-level `source` (`{"repository", "commit"}`) when the target is inside a git checkout.
+- Web UI API: `/api/config` returns `display_names`, `store_target` and per-target `display_name`/`shared_with`; repositories include `last_synced`; `POST /api/skills/import` returns `already_installed`, `conflict`, `trust_blocked` (with `grade`, `score` and `blockers`), `not_a_skill`, `invalid_name` or `policy_blocked` codes.
+- Release: the desktop apps are signed and notarized when the signing secrets are configured, and the `ask-desktop` Homebrew cask is updated automatically.
+
+### Changed
+
+- Agents are shown by their product names everywhere (Claude Code, GitHub Copilot, Gemini CLI, OpenClaw, OpenCode, CodeBuddy, Kilo Code, Roo Code, Factory Droid, …), and the shared store as `Project (.agent/skills)`. Antigravity reads the store directly, so `--agent antigravity` cannot be unlinked on its own.
+- `ask check`: SKILL.md format findings point at the real line, and an invalid `name` yields one finding per root cause with a suggested fixed name. The console report shows the source line under each finding. The HTML report is redesigned: a status pill (e.g. "Passed · No critical findings"), a summary card, `repo@commit` in the header, and paths that wrap only at `/`.
+- `ask skill score`: the publisher category is excluded ("n/a (unknown, not counted)") whenever GitHub information is unavailable (offline, API errors, rate limits, non-GitHub hosts), so grades no longer depend on API availability.
+- `ask outdated`: `LATEST` shows the branch head for branch installs and never a tag older than the installed one.
+- `ask serve`: a new banner (version, project, sign-in link, how to stop); the browser is opened through a short-lived private redirect file (mode 0600, deleted after 30 seconds), so the sign-in token never appears on a process command line.
+- `ask service`: the sign-in link is no longer written to `~/.ask/ask.log` (it is kept only in `~/.ask/ask.url`, mode 0600); `start` and `status` print the PID, sign-in link and log path.
+- Web UI: Scan → Import runs the real installer (trust check with blockers shown, `source: local` in `ask.lock`, `409` on conflicts or already installed skills, links only into agent directories that exist); the Repositories page shows Source (with path) and Last synced columns, readable type labels (Folder, Registry, Search, SkillHub) and quiet icon actions; the Agents page shows one entry per folder (the project store is marked "Also used by Antigravity"); display names throughout.
+
+### Fixed
+
+- `ask uninstall` no longer leaves the store copy and manifest entries behind, and never deletes content it did not create without `--force`.
+- Trust grades of remote skills no longer drop when the GitHub API is rate limited.
+- `ask outdated` no longer suggests an older tag as the latest version of a branch install.
+- Skill descriptions no longer go missing in search and the Available tab for large `SKILL.md` files or YAML block scalars (`description: >`).
+- Reports: a clean scan shows a single "No issues found" state instead of empty bars and zero tables; large counts use thousands separators; block-scalar descriptions show their first line as evidence.
+- Web UI polish: agents sorted by name with the project store first; registries show "—" (queried live) instead of "Never synced"; paths under your home directory display as `~/…`; skill cards clamp long descriptions; consistent monospace fonts; uninstall buttons stay neutral until hovered.
+
 ## [1.12.1] - 2026-11-28
 
 ### Fixed
@@ -788,7 +823,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.1...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.2...HEAD
+[1.12.2]: https://github.com/yeasy/ask/compare/v1.12.1...v1.12.2
 [1.12.1]: https://github.com/yeasy/ask/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/yeasy/ask/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/yeasy/ask/compare/v1.10.0...v1.11.0

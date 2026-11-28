@@ -84,6 +84,34 @@ The built-in default repositories are merged in on every load unless listed in `
 
 **Tokens are never stored in `ask.yaml`.** Older releases wrote a `token:` field for private repositories. Such tokens are still used for the current run with a warning and are dropped the next time ASK saves the file; revoke them if the file was ever shared. Provide credentials through the [environment](#environment-variables) instead.
 
+## Supported Agents
+
+Skills are installed once into the project store, shown as **Project (.agent/skills)**, and linked into each enabled agent's directory. Commands accept the key (or an alias such as `claude-code`, `github-copilot`, `gemini-cli`); output uses the display name.
+
+| Key (`--agent`) | Display name | Project directory | Global directory |
+| :--- | :--- | :--- | :--- |
+| `claude` | Claude Code | `.claude/skills` | `~/.claude/skills` |
+| `cursor` | Cursor | `.cursor/skills` | `~/.cursor/skills` |
+| `codex` | Codex | `.codex/skills` | `~/.codex/skills` |
+| `opencode` | OpenCode | `.opencode/skills` | `~/.config/opencode/skills` |
+| `antigravity` | Antigravity | `.agent/skills` (the store itself) | `~/.gemini/antigravity/skills` |
+| `gemini` | Gemini CLI | `.gemini/skills` | `~/.gemini/skills` |
+| `copilot` | GitHub Copilot | `.github/skills` | `~/.copilot/skills` |
+| `windsurf` | Windsurf | `.windsurf/skills` | `~/.codeium/windsurf/skills` |
+| `amp` | Amp | `.agents/skills` | `~/.config/agents/skills` |
+| `goose` | Goose | `.goose/skills` | `~/.config/goose/skills` |
+| `kilo` | Kilo Code | `.kilocode/skills` | `~/.kilocode/skills` |
+| `kiro` | Kiro | `.kiro/skills` | `~/.kiro/skills` |
+| `roo` | Roo Code | `.roo/skills` | `~/.roo/skills` |
+| `trae` | Trae | `.trae/skills` | `~/.trae/skills` |
+| `droid` | Factory Droid | `.factory/skills` | `~/.factory/skills` |
+| `clawdbot` | Clawdbot | `skills` | `~/.clawdbot/skills` |
+| `neovate` | Neovate | `.neovate/skills` | `~/.neovate/skills` |
+| `codebuddy` | CodeBuddy | `.codebuddy/skills` | `~/.codebuddy/skills` |
+| `openclaw` | OpenClaw | `.openclaw/skills` | `~/.openclaw/workspace/skills` |
+
+Antigravity reads the store directly, so it has no link of its own: `ask uninstall <skill> --agent antigravity` is an error.
+
 ---
 
 ## ask.lock

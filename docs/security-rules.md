@@ -16,7 +16,8 @@
 - **Coverage.** Only the skill root's own `.git` is skipped; nested `.git` directories are scanned and flagged. Files are classified by content, not extension: NUL bytes do not turn text into an unscanned binary, UTF-16 (with or without a byte-order mark) is decoded, binaries and media have their printable strings scanned, and data appended to images and archives is scanned in full. Text is normalized before matching (line continuations, `$IFS`, quoting tricks, Unicode NFKC and look-alike letters), and long lines are matched on a compacted copy so padding cannot hide a pattern. Some rules also follow state across lines of a file (download-then-execute, multi-line reverse shells, environment dumps).
 - **Fail closed.** Per-file problems become findings instead of aborting the scan. A skill is scanned up to 64 MiB of content, 50,000 files and a time limit (`--timeout`, default 60s; 30s in the install gate); unreadable content or exceeding any limit is a CRITICAL `SCAN-*` finding and `ask check` exits 2.
 - **Documentation context.** A few rules are lowered to INFO in documentation files (`.md`, `.markdown`, `.mdx`, `.rst`, `.adoc`), where install guides legitimately show `sudo apt-get install …` or `systemctl enable`; the same text in a script keeps its full severity.
-- **Redaction.** Secret matches are redacted (at most the first and last four characters are kept) in every output format.
+- **Evidence.** Each finding records the whole source line (`snippet`, trimmed to 200 characters) with the match highlighted; SKILL.md format findings point at the real line in `SKILL.md`.
+- **Redaction.** Secret matches are redacted (at most the first and last four characters are kept) in every output format, including the evidence line.
 
 ## Suppressing findings
 
@@ -749,7 +750,7 @@ SKILL.md not found (or is not a regular file).
 
 SKILL.md name is missing or invalid.
 
-- **Detects:** `name` is missing, longer than 64 characters, not lowercase, contains characters other than `a-z`, `0-9` and `-`, or has leading, trailing or consecutive hyphens (WARNING). A name that differs from the directory name is reported as INFO.
+- **Detects:** `name` is missing, longer than 64 characters, not lowercase, contains characters other than `a-z`, `0-9` and `-`, or has leading, trailing or consecutive hyphens (WARNING). Each invalid name produces one finding for its root cause, pointing at the `name:` line, and the remediation suggests a fixed name (for example `name: bad-skill`). A name that differs from the directory name is reported as INFO.
 - **Remediation:** Fix SKILL.md per the Agent Skills specification (https://agentskills.io/specification).
 - **Suppress:** A fully trusted config or a project `.askcheck.yaml`.
 

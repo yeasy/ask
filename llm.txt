@@ -41,7 +41,7 @@ ask lock-install
 ask install pdf --agent claude
 ask install pdf --agent claude,cursor
 
-# List installed skills
+# List installed skills (NAME, VERSION = ref or 7-char commit, SOURCE, AGENTS)
 ask skill list
 ask skill list --global
 ask skill list --json
@@ -49,9 +49,10 @@ ask skill list --json
 # Get skill info
 ask skill info <name>
 
-# Uninstall skills
-ask skill uninstall <name>
-ask skill uninstall pdf --all
+# Uninstall skills (default: remove completely - store copy, all agent links, ask.yaml + ask.lock entries)
+ask uninstall <name>
+ask uninstall pdf --agent cursor   # unlink from one agent only; last link removes the skill
+ask uninstall pdf --force          # also delete same-named folders ask did not create
 
 # Update skills (branch-tracking skills move; tag-pinned stay unless --latest)
 ask skill update

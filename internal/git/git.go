@@ -4,7 +4,9 @@
 //   - never prompts (GIT_TERMINAL_PROMPT=0, GCM_INTERACTIVE=never, no askpass,
 //     ssh in batch mode), so a missing credential fails fast instead of hanging;
 //   - neutralizes repository-controlled execution (core.hooksPath, core.fsmonitor);
-//   - disables line-ending conversion so content hashes are platform independent;
+//   - checks files out byte-for-byte as committed on every platform (no
+//     line-ending conversion, no user attributes, symlinks never materialized)
+//     so content hashes recorded in ask.lock are platform independent;
 //   - passes credentials only through the environment, scoped to one host,
 //     never on the command line or inside a URL;
 //   - captures stderr into the returned error so failures are actionable.
@@ -21,7 +23,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -262,22 +266,148 @@ func authEnv(creds *Credentials) []string {
 }
 
 // hardeningArgs are prepended to every git command.
+//
+// Checkout settings make the working tree identical on every platform, so
+// the content hash recorded in ask.lock verifies on any machine:
+//   - core.autocrlf=false and core.eol=lf: no CRLF conversion, even for
+//     repositories with "* text=auto" on Windows or with a user core.eol=crlf
+//     (explicit eol= attributes in the repository still apply, identically
+//     everywhere);
+//   - core.attributesFile=<null>: the user's global attributes cannot add
+//     conversions;
+//   - core.symlinks=false: symlinks are checked out as small placeholder
+//     files instead of links. With core.symlinks=true, Windows without the
+//     symlink privilege fails the checkout, while other platforms create real
+//     links. ASK never installs symlinks either way (CopyDir and HashDir skip
+//     them), and Fetch deletes the placeholders (see removeSymlinkEntries), so
+//     the installed files and their hash are the same as with real links
+//     skipped — and no placeholder holding a link target ever reaches the
+//     scanner or an agent directory. A skill path that is itself a symlink in
+//     the repository is reported by SymlinkEntries / the installer.
 func hardeningArgs() []string {
 	return []string{
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
 		"-c", "core.autocrlf=false",
-		"-c", "core.symlinks=true",
+		"-c", "core.eol=lf",
+		"-c", "core.attributesFile=" + os.DevNull,
+		"-c", "core.symlinks=false",
 		"-c", "core.askPass=",
 		"-c", "advice.detachedHead=false",
 		"-c", "init.defaultBranch=main",
 	}
 }
 
+// Version is an installed git version.
+type Version struct {
+	Major, Minor, Patch int
+	Raw                 string
+}
+
+// AtLeast reports whether v >= major.minor.
+func (v Version) AtLeast(major, minor int) bool {
+	return v.Major > major || (v.Major == major && v.Minor >= minor)
+}
+
+func (v Version) String() string {
+	return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
+}
+
+// Minimum git versions for the features ASK uses.
+const (
+	// minFetchMajor/minFetchMinor: shallow partial fetch of an exact commit
+	// (fetch --depth 1 --filter=blob:none <sha>) and a detached checkout.
+	minFetchMajor, minFetchMinor = 2, 25
+	// minAuthMajor/minAuthMinor: GIT_CONFIG_COUNT, which keeps tokens out of
+	// the command line.
+	minAuthMajor, minAuthMinor = 2, 31
+	// minSparseMajor/minSparseMinor: `sparse-checkout set --cone`. Older
+	// versions check out the whole tree of the commit instead (correct, only
+	// slower).
+	minSparseMajor, minSparseMinor = 2, 35
+)
+
+var (
+	versionMu     sync.Mutex
+	versionCached *Version
+)
+
+var gitVersionRe = regexp.MustCompile(`git version (\d+)\.(\d+)(?:\.(\d+))?`)
+
+// parseVersion parses `git version` output such as "git version 2.39.3
+// (Apple Git-145)" or "git version 2.45.1.windows.1".
+func parseVersion(out string) (Version, error) {
+	m := gitVersionRe.FindStringSubmatch(out)
+	if m == nil {
+		return Version{}, fmt.Errorf("cannot parse git version from %q", strings.TrimSpace(out))
+	}
+	v := Version{Raw: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "git version "))}
+	v.Major, _ = strconv.Atoi(m[1])
+	v.Minor, _ = strconv.Atoi(m[2])
+	if m[3] != "" {
+		v.Patch, _ = strconv.Atoi(m[3])
+	}
+	return v, nil
+}
+
+// InstalledVersion returns the version of the git on PATH, detected once per
+// process.
+func InstalledVersion(ctx context.Context) (Version, error) {
+	versionMu.Lock()
+	defer versionMu.Unlock()
+	if versionCached != nil {
+		return *versionCached, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	out, err := run(ctx, "", nil, "version")
+	if err != nil {
+		return Version{}, err
+	}
+	v, err := parseVersion(out)
+	if err != nil {
+		return Version{}, err
+	}
+	versionCached = &v
+	return v, nil
+}
+
+// SetVersionForTesting overrides the detected git version (nil re-detects).
+// It returns a function restoring the previous value.
+func SetVersionForTesting(v *Version) (restore func()) {
+	versionMu.Lock()
+	prev := versionCached
+	versionCached = v
+	versionMu.Unlock()
+	return func() {
+		versionMu.Lock()
+		versionCached = prev
+		versionMu.Unlock()
+	}
+}
+
+// requireVersion fails with an actionable message when git is older than
+// major.minor.
+func requireVersion(ctx context.Context, major, minor int, purpose string) error {
+	v, err := InstalledVersion(ctx)
+	if err != nil {
+		return err
+	}
+	if !v.AtLeast(major, minor) {
+		return fmt.Errorf("git %d.%d+ is required for %s (found %s); upgrade git (https://git-scm.com/downloads) and retry", major, minor, purpose, v.Raw)
+	}
+	return nil
+}
+
 // run executes git with the hardened environment. dir may be empty.
 func run(ctx context.Context, dir string, creds *Credentials, args ...string) (string, error) {
 	if len(args) == 0 {
 		return "", fmt.Errorf("git: no arguments")
+	}
+	if creds != nil && creds.Token != "" {
+		if err := requireVersion(ctx, minAuthMajor, minAuthMinor, "private repositories"); err != nil {
+			return "", err
+		}
 	}
 	full := append(hardeningArgs(), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
@@ -342,6 +472,13 @@ func Fetch(ctx context.Context, opts FetchOptions) (string, error) {
 			return "", err
 		}
 	}
+	gv, err := InstalledVersion(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !gv.AtLeast(minFetchMajor, minFetchMinor) {
+		return "", fmt.Errorf("git %d.%d+ is required to install skills (found %s); upgrade git (https://git-scm.com/downloads) and retry", minFetchMajor, minFetchMinor, gv.Raw)
+	}
 	if err := os.MkdirAll(opts.Dest, 0o755); err != nil {
 		return "", fmt.Errorf("create %s: %w", opts.Dest, err)
 	}
@@ -368,7 +505,7 @@ func Fetch(ctx context.Context, opts FetchOptions) (string, error) {
 		return "", err
 	}
 
-	if len(opts.Paths) > 0 {
+	if len(opts.Paths) > 0 && gv.AtLeast(minSparseMajor, minSparseMinor) {
 		args := append([]string{"sparse-checkout", "set", "--cone", "--"}, opts.Paths...)
 		if _, err := run(ctx, opts.Dest, nil, args...); err != nil {
 			return "", err
@@ -376,6 +513,10 @@ func Fetch(ctx context.Context, opts FetchOptions) (string, error) {
 	}
 	// Checkout may lazily fetch blobs from the promisor remote, so it needs auth too.
 	if _, err := run(ctx, opts.Dest, opts.Auth, "checkout", "-q", "--detach", "FETCH_HEAD"); err != nil {
+		return "", err
+	}
+
+	if err := removeSymlinkEntries(ctx, opts.Dest); err != nil {
 		return "", err
 	}
 
@@ -387,6 +528,49 @@ func Fetch(ctx context.Context, opts FetchOptions) (string, error) {
 		return "", fmt.Errorf("checked out commit %s but %s was requested", commit, ref)
 	}
 	return commit, nil
+}
+
+// SymlinkEntries lists the repository-relative paths (slash-separated) that
+// are symbolic links in the commit checked out in repoDir.
+func SymlinkEntries(ctx context.Context, repoDir string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, localTimeout)
+	defer cancel()
+	out, err := run(ctx, repoDir, nil, "ls-files", "-s", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var links []string
+	for _, rec := range strings.Split(out, "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t")
+		if ok && strings.HasPrefix(meta, "120000 ") {
+			links = append(links, name)
+		}
+	}
+	return links, nil
+}
+
+// removeSymlinkEntries deletes the placeholder files that core.symlinks=false
+// writes for symbolic links, so a checkout contains exactly what ASK installs
+// on every platform. Only regular files are removed.
+func removeSymlinkEntries(ctx context.Context, repoDir string) error {
+	links, err := SymlinkEntries(ctx, repoDir)
+	if err != nil {
+		return err
+	}
+	for _, rel := range links {
+		if ValidateSubdir(rel) != nil {
+			continue
+		}
+		p := filepath.Join(repoDir, filepath.FromSlash(rel))
+		fi, err := os.Lstat(p)
+		if err != nil || fi.IsDir() {
+			continue // outside the sparse checkout, or not a placeholder
+		}
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove symlink placeholder %s: %w", rel, err)
+		}
+	}
+	return nil
 }
 
 // Clone shallow-clones the default branch of url into dest (kept for callers

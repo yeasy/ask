@@ -88,7 +88,10 @@ func FetchSkillsViaGit(repo config.Repo) ([]github.Repository, error) {
 		}
 		if err != nil {
 			if !rc.HasRepo(name) {
-				return nil, fmt.Errorf("clone %s: %w", spec.Slug(), err)
+				if git.IsAuthError(err) {
+					return nil, fmt.Errorf("clone %s: %w (%s)", spec.CloneURL(), err, github.CredentialHint(spec.Host))
+				}
+				return nil, fmt.Errorf("clone %s: %w", spec.CloneURL(), err)
 			}
 			ui.Debug(fmt.Sprintf("refresh of %q failed, using cached copy: %v", name, err))
 		} else if err := rc.MarkSynced(name, url); err != nil {
@@ -151,6 +154,7 @@ func ScanSkills(baseDir, subPath, owner, repoName string) ([]github.Repository, 
 			Name:        name,
 			Description: desc,
 			HTMLURL:     installArg,
+			Path:        relPathFromRoot,
 		}, true
 	}
 

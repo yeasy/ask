@@ -89,7 +89,7 @@ func testResolver(t *testing.T) *Resolver {
 }
 
 func TestResolve(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	r := testResolver(t)
 	localSkill := filepath.Join(t.TempDir(), "my-local-skill")
 	writeSkill(t, localSkill)
@@ -163,7 +163,7 @@ func TestResolve(t *testing.T) {
 }
 
 func TestResolve_RemoteDisabled(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	r := testResolver(t)
 	r.AllowRemote = false
 	if _, err := r.Resolve(context.Background(), "remote-only"); err == nil || !strings.Contains(err.Error(), "ask repo sync") {
@@ -220,4 +220,12 @@ func TestScanSkills_SymlinkEscape(t *testing.T) {
 	if _, err := ScanSkills(base, "../x", "o", "r"); err == nil {
 		t.Fatal("expected traversal to be rejected")
 	}
+}
+
+// setHome points the home directory at dir on every platform (os.UserHomeDir
+// reads USERPROFILE on Windows).
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 }

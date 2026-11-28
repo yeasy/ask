@@ -152,6 +152,18 @@ func SourceFromRecord(kind, rawURL, subdir, ref string) (Source, error) {
 	return fromSpec(spec), nil
 }
 
+// SourceInRepo builds the source for the skill at rel (slash-separated,
+// relative to the repository root; "" = root) inside the repository spec,
+// on spec's host. Ref and Subdir of spec are ignored.
+func SourceInRepo(spec github.Spec, rel string) (Source, error) {
+	rel = strings.Trim(rel, "/")
+	if err := git.ValidateSubdir(rel); err != nil {
+		return Source{}, err
+	}
+	spec.Subdir, spec.Ref = rel, ""
+	return fromSpec(spec), nil
+}
+
 // RepoSpec parses a configured "dir" repository (url "owner/repo[/base]" or an
 // https URL) into a spec whose Subdir is the base path skills live under. For
 // repositories with a GitHub Enterprise base_url the host is taken from it.

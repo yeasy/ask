@@ -178,6 +178,8 @@ func runSync(cmd *cobra.Command, args []string) {
 			if err != nil {
 				if repoCtx.Err() == context.DeadlineExceeded {
 					syncErrors = append(syncErrors, fmt.Sprintf("✗ Failed to sync %s: timed out after %s", repo.Name, repoSyncTimeout))
+				} else if git.IsAuthError(err) {
+					syncErrors = append(syncErrors, fmt.Sprintf("✗ Failed to sync %s: %v (%s)", repo.Name, err, github.CredentialHint(spec.Host)))
 				} else {
 					syncErrors = append(syncErrors, fmt.Sprintf("✗ Failed to sync %s: %v", repo.Name, err))
 				}

@@ -82,8 +82,9 @@ func runInstall(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	// Ensure project is initialized for non-global, non-agent-specific operations
-	if !global && len(agents) == 0 {
+	// Project installs always record the skill in ask.yaml and ask.lock, with
+	// or without --agent, so initialize the project first.
+	if !global {
 		if !ensureInitialized() {
 			os.Exit(1)
 		}
@@ -242,11 +243,11 @@ func repoRequests(_ context.Context, repo config.Repo, names []string) ([]instal
 			continue
 		}
 		delete(want, s.Name)
-		sub, err := github.ParseSpec(s.HTMLURL)
-		if err != nil || sub.RepoKey() != spec.RepoKey() {
+		rel, ok := skillRelPath(spec, s)
+		if !ok {
 			continue
 		}
-		src, err := repository.SourceFromRecord(config.SourceGit, spec.CloneURL(), sub.Subdir, "")
+		src, err := repository.SourceInRepo(spec, rel)
 		if err != nil {
 			continue
 		}
@@ -262,6 +263,25 @@ func repoRequests(_ context.Context, repo config.Repo, names []string) ([]instal
 	}
 	fmt.Printf("Found %d skills in repo '%s'.\n", len(reqs), repo.Name)
 	return reqs, nil
+}
+
+// skillRelPath returns the directory of a listed skill relative to the root
+// of the repository spec. Listings record it in Path; entries from older
+// caches only carry the "owner/repo[/path]" install argument, which is
+// interpreted relative to spec (never re-parsed as a github.com URL, so
+// GitHub Enterprise and other hosts work).
+func skillRelPath(spec github.Spec, s github.Repository) (string, bool) {
+	if s.Path != "" {
+		return s.Path, true
+	}
+	prefix := spec.Owner + "/" + spec.Repo
+	switch {
+	case s.HTMLURL == prefix:
+		return "", true
+	case strings.HasPrefix(s.HTMLURL, prefix+"/"):
+		return strings.TrimPrefix(s.HTMLURL, prefix+"/"), true
+	}
+	return "", false
 }
 
 func registerInstallFlags(cmd *cobra.Command) {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yeasy/ask/internal/git/gittest"
+	"github.com/yeasy/ask/internal/skill"
 )
 
 func TestTrustGate(t *testing.T) {
@@ -43,5 +44,18 @@ func TestTrustGate(t *testing.T) {
 	remote, _ := skillRepo(t)
 	if _, err := installOne(t, strict, request(t, remote.URL(), "skills/docx", "")); err == nil || !strings.Contains(err.Error(), "invalid --min-score") {
 		t.Fatalf("expected invalid --min-score error, got %v", err)
+	}
+}
+
+func TestCategoryReport(t *testing.T) {
+	if got := categoryReport(skill.ScoreCategory{Name: "Publisher", Score: 50, Skipped: true}); got != "  - Publisher: n/a (not counted)\n" {
+		t.Errorf("skipped category: %q", got)
+	}
+	if got := categoryReport(skill.ScoreCategory{Name: "Security", Score: 90}); got != "" {
+		t.Errorf("healthy category should not be reported: %q", got)
+	}
+	got := categoryReport(skill.ScoreCategory{Name: "Security", Score: 40, Deducts: []skill.Deduction{{Points: 60, Reason: "reverse shell"}}})
+	if !strings.Contains(got, "Security: 40/100") || !strings.Contains(got, "-60 reverse shell") {
+		t.Errorf("weak category: %q", got)
 	}
 }

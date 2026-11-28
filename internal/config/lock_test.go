@@ -156,7 +156,7 @@ func TestLoadLockFromSymlink(t *testing.T) {
 	// Create a symlink pointing to the directory
 	symlinkPath := filepath.Join(dir, "symlink-lock.yaml")
 	if err := os.Symlink(targetDir, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	// loadLockFromPath should reject this because the resolved target is not a regular file
@@ -181,7 +181,7 @@ func TestLoadLockFromSymlinkToRegularFile(t *testing.T) {
 	// Create a symlink pointing to the regular file
 	symlinkPath := filepath.Join(dir, "symlink-lock.yaml")
 	if err := os.Symlink(targetFile, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	// loadLockFromPath should reject this because the Lstat detects a symlink
@@ -369,7 +369,7 @@ func TestLoadLockFileByScope_Local(t *testing.T) {
 func TestLoadLockFileByScope_Global(t *testing.T) {
 	// Override HOME so global operations use a temp directory
 	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
+	setHome(t, tmpHome)
 
 	// LoadLockFileByScope(true) should return empty lock file when no global file exists
 	loaded, err := LoadLockFileByScope(true)
@@ -427,7 +427,7 @@ func TestSaveByScope_Local(t *testing.T) {
 
 func TestSaveByScope_Global(t *testing.T) {
 	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
+	setHome(t, tmpHome)
 
 	lf := &LockFile{
 		Version: 1,
@@ -457,4 +457,12 @@ func TestSaveByScope_Global(t *testing.T) {
 	if len(loaded.Skills) != 1 || loaded.Skills[0].Name != "global-save" {
 		t.Fatalf("round-trip through SaveByScope(true) failed: %+v", loaded.Skills)
 	}
+}
+
+// setHome points the home directory at dir on every platform (os.UserHomeDir
+// reads USERPROFILE on Windows).
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 }

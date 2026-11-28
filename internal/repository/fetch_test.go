@@ -113,6 +113,11 @@ func TestScanSkills_WithSubDir(t *testing.T) {
 		if !strings.HasPrefix(s.HTMLURL, expectedPrefix) {
 			t.Errorf("Skill %s install arg %s does not start with %s", s.Name, s.HTMLURL, expectedPrefix)
 		}
+		// The repository-relative path is recorded directly (no host-less
+		// install-argument round-trip, which broke non-GitHub hosts).
+		if want := strings.TrimPrefix(s.HTMLURL, owner+"/"+repo+"/"); s.Path != want {
+			t.Errorf("Skill %s path = %q, want %q", s.Name, s.Path, want)
+		}
 	}
 
 	if !foundSkills["skill-a"] {

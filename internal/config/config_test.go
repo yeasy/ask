@@ -222,7 +222,7 @@ func TestLoadConfigFromSymlink(t *testing.T) {
 	// Create a symlink pointing to the directory
 	symlinkPath := filepath.Join(dir, "symlink-config.yaml")
 	if err := os.Symlink(targetDir, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	// loadConfigFromPath should reject this because the resolved target is not a regular file
@@ -247,7 +247,7 @@ func TestLoadConfigFromSymlinkToRegularFile(t *testing.T) {
 	// Create a symlink pointing to the regular file
 	symlinkPath := filepath.Join(dir, "symlink-config.yaml")
 	if err := os.Symlink(targetFile, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	// loadConfigFromPath should reject this because the Lstat detects a symlink

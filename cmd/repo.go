@@ -59,12 +59,6 @@ Examples:
 		baseURL, _ := cmd.Flags().GetString("base-url")
 		private, _ := cmd.Flags().GetBool("private")
 		name, _ := cmd.Flags().GetString("name")
-		if token, _ := cmd.Flags().GetString("token"); token != "" {
-			// Never persisted: use it for this process only.
-			ui.Warn("--token is used for this command only and is not saved; export GITHUB_TOKEN (or run `gh auth login`) for later commands")
-			_ = os.Setenv("ASK_GITHUB_TOKEN", token)
-		}
-
 		spec, err := github.ParseSpec(input)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\nUse: ask repo add owner/repo[/path] or a full https:// URL\n", err)
@@ -81,6 +75,25 @@ Examples:
 			}
 			if spec.IsGitHub() && !github.LooksLikeURL(input) {
 				spec.Host = github.EnterpriseHost(baseURL)
+			}
+		}
+		// The host was typed on the command line, so it may receive the
+		// user's credentials for the rest of this command (and the --sync
+		// child process). Later commands trust it only if it is configured
+		// in ~/.ask/config.yaml or listed in ASK_GIT_HOSTS.
+		github.TrustHostForProcess(spec.Host)
+		childEnv := os.Environ()
+		if !spec.IsGitHub() {
+			childEnv = append(childEnv, github.TrustedHostsEnv+"="+strings.TrimSpace(os.Getenv(github.TrustedHostsEnv)+" "+spec.Host))
+		}
+		if token, _ := cmd.Flags().GetString("token"); token != "" {
+			// Never persisted: used for this repository's host, for this command only.
+			ui.Warn("--token is used for this command only and is not saved; export GITHUB_TOKEN (or run `gh auth login`) for later commands")
+			github.SetProcessToken(spec.Host, token)
+			if spec.IsGitHub() {
+				childEnv = append(childEnv, "ASK_GITHUB_TOKEN="+token)
+			} else {
+				childEnv = append(childEnv, "GH_ENTERPRISE_TOKEN="+token)
 			}
 		}
 
@@ -163,6 +176,7 @@ Examples:
 			}
 			// #nosec G204 -- re-invokes this binary with a validated repo name.
 			syncCmd := exec.Command(exe, "repo", "sync", "--", name)
+			syncCmd.Env = childEnv
 			syncCmd.Stdout = os.Stdout
 			syncCmd.Stderr = os.Stderr
 			if err := syncCmd.Run(); err != nil {
@@ -355,7 +369,7 @@ func validateSkillsRepo(spec github.Spec, private bool) (string, error) {
 			creds = github.CredentialsFor(spec.Host)
 		}
 		if _, err := git.RemoteRefs(ctx, spec.CloneURL(), creds); err != nil {
-			return "", fmt.Errorf("cannot access %s: %w (for private repositories set GH_ENTERPRISE_TOKEN or run `gh auth login --hostname %s`)", spec.CloneURL(), err, spec.Host)
+			return "", fmt.Errorf("cannot access %s: %w (%s)", spec.CloneURL(), err, github.CredentialHint(spec.Host))
 		}
 		ui.Warn("Skill layout is not verified for non-GitHub hosts; run `ask repo sync` to index it.")
 		return spec.Subdir, nil
@@ -461,7 +475,7 @@ func init() {
 	repoCmd.AddCommand(repoAddCmd)
 	repoAddCmd.Flags().Bool("sync", false, "sync repository immediately after adding")
 	repoAddCmd.Flags().String("name", "", "name for the repository (default: owner/repo)")
-	repoAddCmd.Flags().String("token", "", "access token for this command only (never stored; prefer GITHUB_TOKEN or `gh auth login`)")
+	repoAddCmd.Flags().String("token", "", "access token for this command only (never stored; prefer GITHUB_TOKEN or 'gh auth login')")
 	repoAddCmd.Flags().String("base-url", "", "GitHub Enterprise API base URL (e.g. https://ghe.example.com/api/v3)")
 	repoAddCmd.Flags().Bool("private", false, "private repository: authenticate from the first request (token from GITHUB_TOKEN/GH_TOKEN or gh auth)")
 	repoCmd.AddCommand(repoListCmd)

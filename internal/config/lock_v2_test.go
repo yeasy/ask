@@ -185,7 +185,7 @@ func TestValidateSkillName(t *testing.T) {
 }
 
 func TestLockScope_Serializes(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	chdirTemp(t)
 	unlock, err := LockScope(t.Context(), false)
 	if err != nil {

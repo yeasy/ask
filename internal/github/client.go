@@ -128,10 +128,13 @@ type SearchResult struct {
 
 // Repository represents a GitHub repository structure
 type Repository struct {
-	Name            string    `json:"name"`
-	FullName        string    `json:"full_name"`
-	Description     string    `json:"description"`
-	HTMLURL         string    `json:"html_url"`
+	Name        string `json:"name"`
+	FullName    string `json:"full_name"`
+	Description string `json:"description"`
+	HTMLURL     string `json:"html_url"`
+	// Path is the skill's directory relative to the repository root for
+	// skills listed from a "dir" repository ("" = the repository root).
+	Path            string    `json:"path,omitempty"`
 	StargazersCount int       `json:"stargazers_count"`
 	CloneURL        string    `json:"clone_url"`
 	DefaultBranch   string    `json:"default_branch,omitempty"`
@@ -385,6 +388,7 @@ func SearchDir(owner, repo, dirPath string) ([]Repository, error) {
 				FullName:        spec,
 				Description:     desc,
 				HTMLURL:         spec, // install argument
+				Path:            d,
 				StargazersCount: stars,
 				CloneURL:        fmt.Sprintf("https://github.com/%s/%s.git", owner, repo),
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -114,4 +115,89 @@ func TestLock_ExclusiveAndTimeout(t *testing.T) {
 		t.Fatalf("lock should be free after unlock (ok=%v err=%v)", ok, err)
 	}
 	unlock2()
+}
+
+func TestSwapDir_RollbackRestoresPrevious(t *testing.T) {
+	root := t.TempDir()
+	dst := filepath.Join(root, "skill")
+	writeFile(t, filepath.Join(dst, "v"), "1")
+	src := filepath.Join(root, "s2")
+	writeFile(t, filepath.Join(src, "v"), "2")
+
+	s, err := SwapDir(src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Replaced() {
+		t.Fatal("Replaced should report the previous version")
+	}
+	if data, _ := os.ReadFile(filepath.Join(dst, "v")); string(data) != "2" {
+		t.Fatalf("new version not in place: %q", data)
+	}
+	if err := s.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dst, "v")); string(data) != "1" {
+		t.Fatalf("rollback did not restore the previous version: %q", data)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 1 {
+		t.Fatalf("leftovers after rollback: %v", entries)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal("Commit after Rollback must be a no-op")
+	}
+
+	// Without a previous version, rollback removes the new directory.
+	src3 := filepath.Join(root, "s3")
+	writeFile(t, filepath.Join(src3, "v"), "3")
+	fresh := filepath.Join(root, "fresh")
+	s, err = SwapDir(src3, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(fresh); !os.IsNotExist(err) {
+		t.Fatal("rollback of a fresh install must remove it")
+	}
+}
+
+func TestReplaceDir_CleanupFailureOnlyWarns(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	root := t.TempDir()
+	dst := filepath.Join(root, "skill")
+	locked := filepath.Join(dst, "locked")
+	writeFile(t, filepath.Join(locked, "f"), "1")
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Let t.TempDir clean up whatever was left behind.
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+	src := filepath.Join(root, "s2")
+	writeFile(t, filepath.Join(src, "v"), "2")
+
+	var warn strings.Builder
+	prev := WarningOutput
+	WarningOutput = &warn
+	defer func() { WarningOutput = prev }()
+
+	if err := ReplaceDir(src, dst); err != nil {
+		t.Fatalf("a leftover previous version must not fail the replace: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dst, "v")); string(data) != "2" {
+		t.Fatal("new version not in place")
+	}
+	if !strings.Contains(warn.String(), "could not be removed") || !strings.Contains(warn.String(), ".skill.old-") {
+		t.Fatalf("expected a warning naming the leftover copy, got %q", warn.String())
+	}
 }

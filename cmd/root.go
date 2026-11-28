@@ -127,6 +127,13 @@ var syncRootCmd = &cobra.Command{
 	Run:     syncCmd.Run,
 }
 
+var outdatedRootCmd = &cobra.Command{
+	Use:   "outdated",
+	Short: "Check for available skill updates (alias for 'skill outdated')",
+	Long:  outdatedCmd.Long + "\n\nThis is a shortcut for 'ask skill outdated'.",
+	Run:   runOutdated,
+}
+
 var updateRootCmd = &cobra.Command{
 	Use:     "update [skill-name]",
 	Short:   "Update installed skills (alias for 'skill update')",
@@ -161,6 +168,10 @@ func init() {
 	rootCmd.PersistentFlags().Bool("offline", false, "run in offline mode (no network requests)")
 	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
 	rootCmd.PersistentFlags().BoolP("global", "g", false, "use global installation (~/.ask/skills)")
+	// --config was removed: keep accepting it so existing scripts do not fail
+	// with "unknown flag" (cobra prints the deprecation notice; it is hidden).
+	rootCmd.PersistentFlags().String("config", "", "deprecated; has no effect")
+	_ = rootCmd.PersistentFlags().MarkDeprecated("config", "ASK reads ./ask.yaml and ~/.ask/config.yaml; this flag has no effect")
 
 	// Register top-level aliases
 	rootCmd.AddCommand(installRootCmd)
@@ -176,6 +187,7 @@ func init() {
 	rootCmd.AddCommand(checkRootCmd)
 	rootCmd.AddCommand(syncRootCmd)
 	rootCmd.AddCommand(updateRootCmd)
+	rootCmd.AddCommand(outdatedRootCmd)
 
 	registerUninstallFlags(uninstallRootCmd)
 	registerCheckFlags(checkRootCmd)
@@ -184,7 +196,8 @@ func init() {
 
 // initConfig applies global flags. ASK's configuration lives in ./ask.yaml
 // (project) and ~/.ask/config.yaml (global) and is loaded by internal/config;
-// there is intentionally no --config override for it.
+// there is intentionally no --config override for it (the flag is accepted
+// as a deprecated no-op for compatibility).
 func initConfig() {
 	if vid := rootCmd.PersistentFlags().Lookup("offline"); vid != nil && vid.Changed {
 		if val, _ := rootCmd.PersistentFlags().GetBool("offline"); val {

@@ -51,3 +51,33 @@ func TestRedact(t *testing.T) {
 		t.Errorf("redact left the token: %q", got)
 	}
 }
+
+func TestParseVersion(t *testing.T) {
+	tests := map[string]string{
+		"git version 2.39.3 (Apple Git-145)\n": "2.39.3",
+		"git version 2.45.1.windows.1":         "2.45.1",
+		"git version 2.31":                     "2.31.0",
+	}
+	for in, want := range tests {
+		v, err := parseVersion(in)
+		if err != nil || v.String() != want {
+			t.Errorf("parseVersion(%q) = %v, %v; want %s", in, v, err, want)
+		}
+	}
+	if _, err := parseVersion("hello"); err == nil {
+		t.Error("expected a parse error")
+	}
+	v := Version{Major: 2, Minor: 31}
+	if !v.AtLeast(2, 31) || !v.AtLeast(1, 99) || v.AtLeast(2, 32) || v.AtLeast(3, 0) {
+		t.Error("AtLeast is wrong")
+	}
+}
+
+func TestHardeningArgs_PlatformIndependentCheckout(t *testing.T) {
+	joined := strings.Join(hardeningArgs(), " ")
+	for _, want := range []string{"core.autocrlf=false", "core.eol=lf", "core.symlinks=false", "core.attributesFile="} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("hardening args should set %s", want)
+		}
+	}
+}

@@ -185,7 +185,7 @@ Use --global to check global skills.`,
 			case "ok":
 				fmt.Println("  Verified:    files match ask.lock")
 			case "modified":
-				fmt.Println("  Verified:    files DIFFER from ask.lock (modified locally; `ask lock-install` restores them)")
+				fmt.Println("  Verified:    files DIFFER from ask.lock (modified locally; `ask lock-install --force` discards the changes)")
 			}
 		}
 

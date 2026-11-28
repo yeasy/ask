@@ -3,10 +3,13 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/github"
+	"github.com/yeasy/ask/internal/repository"
 )
 
 func TestInstallAliases(t *testing.T) {
@@ -117,7 +120,9 @@ func TestUninstallAllFlagParses(t *testing.T) {
 }
 
 func TestUninstallRemovesBrokenSymlink(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Chdir(t.TempDir())
 	if err := config.CreateDefaultConfig(); err != nil {
 		t.Fatal(err)
@@ -152,5 +157,62 @@ func TestMatchRepoExactly(t *testing.T) {
 		if r := matchRepoExactly(cfg, in); r != nil {
 			t.Errorf("%q must not match repo %q (prefix/substring or non-dir match)", in, r.Name)
 		}
+	}
+}
+
+func TestSkillRelPath_EnterpriseRepo(t *testing.T) {
+	spec := github.Spec{Host: "ghe.example.com", Owner: "corp", Repo: "skills", Subdir: "skills"}
+	tests := []struct {
+		s      github.Repository
+		want   string
+		wantOK bool
+	}{
+		{github.Repository{Name: "pdf", HTMLURL: "corp/skills/skills/pdf", Path: "skills/pdf"}, "skills/pdf", true},
+		// Older cached listings carry only the host-less install argument.
+		{github.Repository{Name: "pdf", HTMLURL: "corp/skills/skills/pdf"}, "skills/pdf", true},
+		{github.Repository{Name: "skills", HTMLURL: "corp/skills"}, "", true},
+		{github.Repository{Name: "x", HTMLURL: "other/repo/x"}, "", false},
+	}
+	for _, tt := range tests {
+		got, ok := skillRelPath(spec, tt.s)
+		if got != tt.want || ok != tt.wantOK {
+			t.Errorf("skillRelPath(%+v) = %q, %v; want %q, %v", tt.s, got, ok, tt.want, tt.wantOK)
+		}
+	}
+	src, err := repository.SourceInRepo(spec, "skills/pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.URL != "https://ghe.example.com/corp/skills.git" || src.Path != "skills/pdf" || src.Name != "pdf" || src.Host != "ghe.example.com" {
+		t.Fatalf("enterprise skill source = %+v", src)
+	}
+	if _, err := repository.SourceInRepo(spec, "../x"); err == nil {
+		t.Fatal("traversal must be rejected")
+	}
+}
+
+func TestRootCompatFlagsAndAliases(t *testing.T) {
+	f := rootCmd.PersistentFlags().Lookup("config")
+	if f == nil || !f.Hidden || f.Deprecated == "" {
+		t.Fatalf("--config must exist as a hidden, deprecated no-op flag: %+v", f)
+	}
+	if err := rootCmd.ParseFlags([]string{"--config", "x.yaml"}); err != nil {
+		t.Fatalf("scripts passing --config must keep working: %v", err)
+	}
+	cmd, _, err := rootCmd.Find([]string{"outdated"})
+	if err != nil || cmd != outdatedRootCmd {
+		t.Fatalf("`ask outdated` must be a root command: %v", err)
+	}
+	if outdatedRootCmd.Flags().Lookup("json") == nil || outdatedCmd.Flags().Lookup("json") == nil {
+		t.Fatal("outdated aliases must share their flags")
+	}
+	if updateCmd.Flags().Lookup("force") == nil || updateRootCmd.Flags().Lookup("force") == nil {
+		t.Fatal("`ask update` and `ask skill update` need --force")
+	}
+	if f := repoAddCmd.Flags().Lookup("token"); f == nil || strings.Contains(f.Usage, "`") {
+		t.Fatal("--token usage must not contain backticks (pflag would show them as the value name)")
+	}
+	if lockInstallCmd.Flags().Lookup("force") == nil {
+		t.Fatal("lock-install needs --force to discard local modifications")
 	}
 }

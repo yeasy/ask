@@ -29,9 +29,13 @@ func New(t *testing.T) *Repo {
 	return r
 }
 
-// URL returns the file:// URL of the repository.
+// URL returns the file:// URL of the repository (file:///C:/... on Windows).
 func (r *Repo) URL() string {
-	return "file://" + filepath.ToSlash(r.Dir)
+	p := filepath.ToSlash(r.Dir)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file://" + p
 }
 
 // Git runs a git command in the repository and returns trimmed stdout.
@@ -49,7 +53,7 @@ func (r *Repo) Git(args ...string) string {
 			env = append(env, e)
 		}
 	}
-	cmd.Env = append(env, "GIT_CONFIG_NOSYSTEM=1", "HOME="+r.Dir)
+	cmd.Env = append(env, "GIT_CONFIG_NOSYSTEM=1", "HOME="+r.Dir, "USERPROFILE="+r.Dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v failed: %v\n%s", args, err, out)

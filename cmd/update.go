@@ -23,6 +23,10 @@ move them to the newest semver tag. Every update goes through the normal
 install pipeline: exact fetch, trust-score check, atomic replacement, and an
 updated ask.lock entry.
 
+Skills whose installed files were modified locally are not updated (the
+command reports them and exits non-zero); use --force to discard the local
+changes. --force also replaces conflicting files in agent skill directories.
+
 Use --global to update global skills.`,
 	Example: `  # Update all installed skills
   ask skill update
@@ -34,7 +38,10 @@ Use --global to update global skills.`,
   ask skill update --latest
 
   # Update global skills
-  ask skill update --global`,
+  ask skill update --global
+
+  # Update pdf even though its files were modified locally
+  ask skill update --force pdf`,
 	Run: runUpdate,
 }
 
@@ -42,6 +49,7 @@ func runUpdate(cmd *cobra.Command, args []string) {
 	global, _ := cmd.Flags().GetBool("global")
 	latest, _ := cmd.Flags().GetBool("latest")
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	force, _ := cmd.Flags().GetBool("force")
 	if config.IsOffline() {
 		fmt.Fprintln(os.Stderr, "Error: cannot update skills in offline mode.")
 		os.Exit(1)
@@ -118,7 +126,11 @@ func runUpdate(cmd *cobra.Command, args []string) {
 	}
 
 	if len(reqs) > 0 {
-		opts := installer.InstallOptions{Global: global, Config: cfg, Context: ctx, DisallowRemote: true}
+		forceCmd := "ask update --force"
+		if global {
+			forceCmd += " --global"
+		}
+		opts := installer.InstallOptions{Global: global, Config: cfg, Context: ctx, DisallowRemote: true, Force: force, ForceCommand: forceCmd}
 		trustOptions(cmd, &opts)
 		outcomes := installer.InstallMany(reqs, opts)
 		failed += printOutcomes(outcomes, nil, false)
@@ -190,6 +202,7 @@ func versionWithCommit(ref, commit string) string {
 func registerUpdateFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("latest", false, "Move tag/commit-pinned skills to the newest semver tag")
 	cmd.Flags().Bool("dry-run", false, "Show what would be updated without changing anything")
+	cmd.Flags().Bool("force", false, "Discard local modifications and replace conflicting files in agent directories")
 	registerTrustFlags(cmd)
 }
 

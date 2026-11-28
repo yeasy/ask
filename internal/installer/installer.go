@@ -6,9 +6,10 @@
 //	check    compare with ask.lock: no-op, conflict, or pin to the locked commit
 //	fetch    one shallow sparse fetch per (repository, ref); exact commit or error
 //	verify   path containment, SKILL.md, content hash vs lock, trust score gate
-//	stage    copy into a staging directory next to the skills directory
-//	commit   atomic rename into place, then link into every agent directory
-//	record   update ask.yaml and ask.lock under an inter-process lock
+//	stage    copy into a staging directory inside the skills directory
+//	commit   check agent links for conflicts, atomic rename into place, link
+//	         into every agent directory, record ask.yaml and ask.lock (under an
+//	         inter-process lock); any failure rolls back to the previous version
 package installer
 
 import (
@@ -25,13 +26,18 @@ import (
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/filesystem"
 	"github.com/yeasy/ask/internal/git"
+	"github.com/yeasy/ask/internal/github"
 	"github.com/yeasy/ask/internal/repository"
 	"github.com/yeasy/ask/internal/skill"
 	"github.com/yeasy/ask/internal/ui"
 )
 
-// stagingDirName is created next to the central skills directory (same
-// filesystem) to stage installs before they are renamed into place.
+// stagingDirName is a hidden directory inside the central skills directory
+// where installs are staged before they are renamed into place. Being inside
+// the (resolved) skills directory keeps it on the same filesystem even when
+// the skills directory is a symlink to another volume. Skill names cannot
+// start with "." (config.ValidateSkillName), and skill listings skip hidden
+// entries, so it never collides with or shows up as a skill.
 const stagingDirName = ".ask-staging"
 
 // staleStagingAge is the age after which leftover staging directories from
@@ -56,8 +62,13 @@ type InstallOptions struct {
 	AllowUntrusted bool
 
 	// Force replaces an existing installation that came from a different
-	// source or version, or a directory ask did not install.
+	// source or version, or a directory ask did not install, and discards
+	// local modifications of installed skills.
 	Force bool
+	// ForceCommand is the command suggested in errors that --force would
+	// resolve, without the skill name (e.g. "ask update --force"); empty
+	// means "use --force".
+	ForceCommand string
 	// Yes confirms installing skills resolved through a remote registry.
 	Yes bool
 	// Confirm asks the user a yes/no question; nil means non-interactive.
@@ -167,6 +178,7 @@ func InstallMany(reqs []Request, opts InstallOptions) []Outcome {
 	for i := range reqs {
 		outcomes[i].Request = reqs[i]
 	}
+	reqs = append([]Request(nil), reqs...) // preflight may refine requests
 
 	plan, err := newPlan(opts)
 	if err != nil {
@@ -184,17 +196,17 @@ func InstallMany(reqs []Request, opts InstallOptions) []Outcome {
 	}
 	groups := map[string][]pending{}
 	var order []string
-	for i, req := range reqs {
+	for i := range reqs {
 		if err := ctx.Err(); err != nil {
 			outcomes[i].Err = err
 			continue
 		}
-		res, pin, err := plan.preflight(req)
+		res, pin, err := plan.preflight(&reqs[i])
 		if err != nil || res != nil {
 			outcomes[i].Result, outcomes[i].Err = res, err
 			continue
 		}
-		key := groupKey(req.Source, pin)
+		key := groupKey(reqs[i].Source, pin)
 		if _, ok := groups[key]; !ok {
 			order = append(order, key)
 		}
@@ -293,19 +305,23 @@ func newPlan(opts InstallOptions) (*plan, error) {
 }
 
 func (p *plan) stagingRoot() string {
-	return filepath.Join(filepath.Dir(p.centralDir), stagingDirName)
+	return filepath.Join(p.centralDir, stagingDirName)
 }
 
-// cleanStaleStaging removes staging leftovers from killed processes.
+// cleanStaleStaging removes staging leftovers from killed processes, including
+// the location used by earlier versions (next to the skills directory).
 func (p *plan) cleanStaleStaging() {
-	entries, err := os.ReadDir(p.stagingRoot())
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > staleStagingAge {
-			_ = os.RemoveAll(filepath.Join(p.stagingRoot(), e.Name()))
+	for _, root := range []string{p.stagingRoot(), filepath.Join(filepath.Dir(p.centralDir), stagingDirName)} {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
 		}
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > staleStagingAge {
+				_ = os.RemoveAll(filepath.Join(root, e.Name()))
+			}
+		}
+		_ = os.Remove(root) // only succeeds when empty
 	}
 }
 
@@ -327,7 +343,7 @@ func (p *plan) enterprise() *config.EnterpriseConfig {
 // preflight applies policy and compares the request with ask.lock. It
 // returns a non-nil result when nothing needs to be fetched, or the commit
 // to pin the fetch to.
-func (p *plan) preflight(req Request) (*Result, string, error) {
+func (p *plan) preflight(req *Request) (*Result, string, error) {
 	src := req.Source
 	label := src.Display()
 
@@ -350,18 +366,18 @@ func (p *plan) preflight(req Request) (*Result, string, error) {
 		}
 	}
 
-	name := p.nameFor(req)
+	name := p.nameFor(*req)
 	if err := config.ValidateSkillName(name); err != nil {
 		return nil, "", err
 	}
-	res, pin, err := p.compareWithLock(name, req, false)
-	return res, pin, err
+	return p.compareWithLock(name, req)
 }
 
 // compareWithLock decides, for skill name, whether the request is a no-op,
-// a conflict, or should be pinned to the locked commit. quiet suppresses
-// informational output (used when re-checking right before committing).
-func (p *plan) compareWithLock(name string, req Request, quiet bool) (*Result, string, error) {
+// a conflict, or should be pinned to the locked commit. When the request does
+// not name a version and the lock does, req.Source.Ref is set to the locked
+// ref so the reinstall keeps tracking the same tag or branch.
+func (p *plan) compareWithLock(name string, req *Request) (*Result, string, error) {
 	src := req.Source
 	force := p.opts.Force || req.Force
 	centralPath := filepath.Join(p.centralDir, name)
@@ -392,6 +408,11 @@ func (p *plan) compareWithLock(name string, req Request, quiet bool) (*Result, s
 		sameVersion = strings.EqualFold(req.Commit, entry.Commit)
 	}
 
+	// Updates (req.Force) and restores (req.Integrity) replace the installed
+	// files; never discard local modifications without an explicit --force.
+	if exists && !p.opts.Force && (req.Force || req.Integrity != "") && entry.Integrity != "" && !dirMatches(centralPath, entry.Integrity) {
+		return nil, "", p.localModificationsError(name, centralPath)
+	}
 	if force {
 		return nil, req.Commit, nil
 	}
@@ -409,22 +430,37 @@ func (p *plan) compareWithLock(name string, req Request, quiet bool) (*Result, s
 		return nil, "", &ConflictError{Msg: fmt.Sprintf("%s is already installed at %s; to switch to %s run `ask install %s --force` (or `ask update %s` to move to the latest version)", name, versionLabel(entry.Ref, entry.Commit), versionLabel(src.Ref, req.Commit), installHint(src), name)}
 	}
 	if exists {
-		if req.Integrity == "" || entry.Integrity == "" || dirMatches(centralPath, entry.Integrity) {
-			if err := p.ensureLinks(name, centralPath, false, false); err != nil {
-				return nil, "", err
-			}
-			return &Result{Name: name, Source: src, Commit: entry.Commit, Integrity: entry.Integrity, Status: StatusUnchanged}, "", nil
+		// Same skill and version, and (checked above) no local modifications
+		// when restoring: nothing to fetch; just make sure the links exist.
+		links, err := p.planLinks(name, centralPath, []string{entry.Integrity}, false, false)
+		if err != nil {
+			return nil, "", err
 		}
-		// Installed files differ from the lock: reinstall the locked commit.
-		if !quiet {
-			fmt.Printf("%s differs from ask.lock (modified locally?); reinstalling %s\n", name, shortSHA(entry.Commit))
+		if _, err := p.applyLinks(links, centralPath); err != nil {
+			return nil, "", err
 		}
+		return &Result{Name: name, Source: src, Commit: entry.Commit, Integrity: entry.Integrity, Status: StatusUnchanged}, "", nil
 	}
 	pin := req.Commit
-	if pin == "" && (src.Ref == "" || src.Ref == entry.Ref) {
-		pin = entry.Commit // reproduce the locked version
+	if pin == "" && (src.Ref == "" || src.Ref == entry.Ref || strings.EqualFold(src.Ref, entry.Commit)) {
+		// Reproduce the locked version, and keep tracking the locked ref.
+		pin = entry.Commit
+		req.Source.Ref = entry.Ref
 	}
 	return nil, pin, nil
+}
+
+// forceHint tells the user how to override a conflict for skill name in the
+// context of the current command.
+func (p *plan) forceHint(name string) string {
+	if p.opts.ForceCommand != "" {
+		return "run `" + p.opts.ForceCommand + " " + name + "`"
+	}
+	return "use --force"
+}
+
+func (p *plan) localModificationsError(name, centralPath string) error {
+	return &ConflictError{Msg: fmt.Sprintf("%s has local modifications: %s differs from ask.lock (run `ask skill outdated` to list modified skills); %s to discard the changes", name, centralPath, p.forceHint(name))}
 }
 
 func kindOf(e *config.LockEntry) string {
@@ -464,6 +500,8 @@ func installHint(src repository.Source) string {
 
 func versionLabel(ref, commit string) string {
 	switch {
+	case ref != "" && commit != "" && strings.EqualFold(ref, commit):
+		return shortSHA(commit)
 	case ref != "" && commit != "":
 		return ref + " (" + shortSHA(commit) + ")"
 	case ref != "":
@@ -487,6 +525,29 @@ type checkoutDir struct {
 	root    string
 	commit  string
 	cleanup func()
+}
+
+// symlinkAncestor returns rel or the first of its parent directories that is
+// a symbolic link in the fetched commit ("" if none, or for local sources).
+func (c *checkoutDir) symlinkAncestor(ctx context.Context, rel string) string {
+	if c.commit == "" {
+		return ""
+	}
+	links, err := git.SymlinkEntries(ctx, c.root)
+	if err != nil {
+		return ""
+	}
+	set := map[string]bool{}
+	for _, l := range links {
+		set[l] = true
+	}
+	segs := strings.Split(rel, "/")
+	for i := 1; i <= len(segs); i++ {
+		if p := strings.Join(segs[:i], "/"); set[p] {
+			return p
+		}
+	}
+	return ""
 }
 
 // checkout fetches src at pin (or src.Ref) with the given sparse paths.
@@ -524,7 +585,7 @@ func (p *plan) checkout(ctx context.Context, src repository.Source, pin string, 
 			_ = os.RemoveAll(dest)
 			commit, err = git.Fetch(fctx, git.FetchOptions{URL: src.URL, Ref: ref, Paths: sparse, Dest: dest, Auth: c})
 		} else {
-			err = fmt.Errorf("could not access %s: the repository does not exist or is private (for private repositories set GITHUB_TOKEN or run `gh auth login`): %w", src.URL, err)
+			err = fmt.Errorf("could not access %s: the repository does not exist or is private (%s): %w", src.URL, github.CredentialHint(src.Host), err)
 		}
 	}
 	if err != nil {
@@ -576,6 +637,9 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 	if src.Path != "" {
 		d, err := git.ContainedPath(co.root, src.Path)
 		if err != nil {
+			if link := co.symlinkAncestor(ctx, src.Path); link != "" {
+				return nil, fmt.Errorf("%s: %q is a symbolic link in the repository; ASK does not follow symlinks (they could point outside the repository), so it cannot be installed", src.Display(), link)
+			}
 			return nil, fmt.Errorf("%s: %w", src.Display(), err)
 		}
 		srcDir = d
@@ -604,7 +668,7 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 	}
 	if name != p.nameFor(req) {
 		// SKILL.md renamed the skill: re-run the lock comparison for the real name.
-		res, _, err := p.compareWithLock(name, req, true)
+		res, _, err := p.compareWithLock(name, &req)
 		if err != nil || res != nil {
 			return res, err
 		}
@@ -632,7 +696,7 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 		return nil, err
 	}
 	if req.Integrity != "" && integrity != req.Integrity {
-		return nil, fmt.Errorf("integrity check failed for %s: ask.lock has %s but %s@%s contains %s; the upstream content changed (history rewritten?) — refusing to install. Inspect the source, then run `ask install %s --force` to accept the new content", name, req.Integrity, src.Display(), shortSHA(co.commit), integrity, installHint(src))
+		return nil, integrityError(name, req, src, co.commit, integrity)
 	}
 
 	grade, err := p.trustGate(name, stage)
@@ -655,32 +719,72 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 
 	// Re-check under the lock: another request in this batch or another ask
 	// process may have installed this name since the preflight check.
-	if res, _, err := p.compareWithLock(name, req, true); err != nil || res != nil {
+	if res, _, err := p.compareWithLock(name, &req); err != nil || res != nil {
 		return res, err
 	}
 
+	// Check every agent link location before touching anything, so that a
+	// conflict leaves the installed version (and ask.lock) unchanged. The
+	// copy currently installed is still in place, so plain copies made where
+	// symlinks are unavailable can be recognized as ask's own. Only an
+	// explicit --force may replace other files there (req.Force merely allows
+	// a version change, e.g. for `ask update`).
 	centralPath := filepath.Join(p.centralDir, name)
-	_, statErr := os.Lstat(centralPath)
-	replaced := statErr == nil
+	var known []string
+	if prev, lerr := config.LoadLockFileByScope(p.opts.Global); lerr == nil {
+		if e := prev.GetEntry(name); e != nil {
+			known = append(known, e.Integrity)
+		}
+	}
+	known = append(known, integrity)
+	links, err := p.planLinks(name, centralPath, known, true, p.opts.Force)
+	if err != nil {
+		return nil, err
+	}
+
 	if err := os.MkdirAll(p.centralDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create skills directory %s: %w", p.centralDir, err)
 	}
-	if err := filesystem.ReplaceDir(stage, centralPath); err != nil {
+	swap, err := filesystem.SwapDir(stage, centralPath)
+	if err != nil {
 		return nil, err
 	}
-	if err := p.ensureLinks(name, centralPath, replaced, p.opts.Force || req.Force); err != nil {
-		return nil, err
-	}
-
-	res := &Result{Name: name, Source: src, Commit: co.commit, Integrity: integrity, Grade: grade, Status: StatusInstalled}
-	if replaced {
+	res := &Result{Name: name, Source: req.Source, Commit: co.commit, Integrity: integrity, Grade: grade, Status: StatusInstalled}
+	if swap.Replaced() {
 		res.Status = StatusUpdated
 	}
-	if err := p.record(res, desc); err != nil {
-		return res, err
+	undoLinks, err := p.applyLinks(links, centralPath)
+	if err == nil {
+		err = p.record(res, desc)
+	}
+	if err != nil {
+		// Keep disk and ask.lock consistent: restore the previous version.
+		if rbErr := swap.Rollback(); rbErr != nil {
+			err = fmt.Errorf("%w; restoring the previous version of %s also failed: %v", err, name, rbErr)
+		}
+		undoLinks()
+		return nil, err
+	}
+	if w := swap.Commit(); w != nil {
+		ui.Warn(w.Error())
 	}
 	p.printResult(res)
 	return res, nil
+}
+
+// integrityError explains a content-hash mismatch against ask.lock.
+func integrityError(name string, req Request, src repository.Source, commit, got string) error {
+	if req.Commit != "" && strings.EqualFold(req.Commit, commit) {
+		// The commit is content-addressed, so upstream cannot have changed it.
+		return fmt.Errorf("integrity check failed for %s: ask.lock records %s, but commit %s of %s produced %s on this machine. "+
+			"The commit is the one in ask.lock, so the files differ because of how they were checked out or recorded: "+
+			"e.g. Git LFS or a git filter configured on this machine, or an ask.lock entry that was edited or merged by hand. "+
+			"Refusing to install; if you trust this source, run `ask install %s --force` to re-pin it with the files checked out here",
+			name, req.Integrity, shortSHA(commit), src.Display(), got, installHint(src))
+	}
+	return fmt.Errorf("integrity check failed for %s: ask.lock records %s, but %s now contains %s (commit %s); the content behind this version changed upstream. "+
+		"Refusing to install; inspect the source, then run `ask install %s --force` to accept the new content",
+		name, req.Integrity, src.Display(), got, shortSHA(commit), installHint(src))
 }
 
 // notASkillError explains a missing SKILL.md and suggests nested skills.
@@ -736,12 +840,7 @@ func (p *plan) trustGate(name, dir string) (string, error) {
 
 	fmt.Fprintf(os.Stderr, "\nTrust score for %s: %.0f/100 (Grade %s)\n  %s\n", name, res.TotalScore, grade, res.Summary)
 	for _, cat := range res.Categories {
-		if cat.Score < 70 {
-			fmt.Fprintf(os.Stderr, "  - %s: %.0f/100\n", cat.Name, cat.Score)
-			for _, d := range cat.Deducts {
-				fmt.Fprintf(os.Stderr, "    -%.0f %s\n", d.Points, d.Reason)
-			}
-		}
+		fmt.Fprint(os.Stderr, categoryReport(cat))
 	}
 	if allow {
 		warnUntrusted(name, fmt.Sprintf("it scored grade %s", grade))
@@ -752,6 +851,25 @@ func (p *plan) trustGate(name, dir string) (string, error) {
 		return "", fmt.Errorf("refusing to install %s: trust grade F (%.0f/100) is always blocked; review the findings above (ask check) and pass --allow-untrusted only if you trust this code", name, res.TotalScore)
 	}
 	return "", fmt.Errorf("refusing to install %s: trust grade %s is below the minimum grade %s; review the findings above, lower --min-score, or pass --allow-untrusted", name, grade, threshold)
+}
+
+// categoryReport renders a weak or skipped score category for the trust-gate
+// report ("" for categories that need no attention). Skipped categories
+// (e.g. an unknown publisher) do not count towards the total, so no score is
+// shown for them.
+func categoryReport(cat skill.ScoreCategory) string {
+	if cat.Skipped {
+		return fmt.Sprintf("  - %s: n/a (not counted)\n", cat.Name)
+	}
+	if cat.Score >= 70 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "  - %s: %.0f/100\n", cat.Name, cat.Score)
+	for _, d := range cat.Deducts {
+		fmt.Fprintf(&b, "    -%.0f %s\n", d.Points, d.Reason)
+	}
+	return b.String()
 }
 
 func warnUntrusted(name, why string) {
@@ -772,76 +890,192 @@ func createEnvFile(dir string) {
 	}
 }
 
-// ensureLinks links centralPath into every target directory. When refresh is
-// true (the skill was replaced), plain copies made where symlinks are not
-// supported are replaced too.
-func (p *plan) ensureLinks(name, centralPath string, refresh, force bool) error {
-	absCentral, _ := filepath.Abs(centralPath)
+// linkKind is what applyLinks does at one agent link location.
+type linkKind int
+
+const (
+	linkCreate         linkKind = iota // nothing there yet
+	linkReplaceSymlink                 // a dangling link, or another link with --force
+	linkReplaceCopy                    // a plain copy (ask's own, or anything with --force)
+)
+
+type linkAction struct {
+	dest      string
+	kind      linkKind
+	oldTarget string // linkReplaceSymlink: the previous link text
+}
+
+// planLinks decides, without changing anything, what must happen at every
+// agent link location for skill name. A symlink to ask's copy is left alone;
+// a missing or dangling entry is (re)created. A plain directory is only
+// replaced when it is a copy ask made (symlink fallback, recognized by its
+// content hash matching ask's copy or one of known) and refresh is set, or
+// with force. Anything else is a ConflictError: user data is never deleted
+// without --force.
+func (p *plan) planLinks(name, centralPath string, known []string, refresh, force bool) ([]linkAction, error) {
+	absCentral, err := filepath.Abs(centralPath)
+	if err != nil {
+		return nil, err
+	}
+	centralHash, centralHashed := "", false
+	isOurs := func(dest string) bool {
+		h, err := filesystem.HashDir(dest)
+		if err != nil {
+			return false
+		}
+		if !centralHashed {
+			centralHashed = true
+			if fi, err := os.Lstat(centralPath); err == nil && fi.IsDir() {
+				centralHash, _ = filesystem.HashDir(centralPath)
+			}
+		}
+		if centralHash != "" && h == centralHash {
+			return true
+		}
+		for _, k := range known {
+			if k != "" && h == k {
+				return true
+			}
+		}
+		return false
+	}
+
+	var actions []linkAction
 	for _, dir := range p.targetDirs {
 		dest := filepath.Join(dir, name)
-		if absDest, _ := filepath.Abs(dest); absDest == absCentral {
+		absDest, err := filepath.Abs(dest)
+		if err != nil {
+			return nil, err
+		}
+		if absDest == absCentral || sameDir(dir, filepath.Dir(centralPath)) {
+			continue // the agent directory is the skills directory (or a link to it)
+		}
+		fi, err := os.Lstat(dest)
+		if os.IsNotExist(err) {
+			actions = append(actions, linkAction{dest: dest, kind: linkCreate})
 			continue
 		}
-		if fi, err := os.Lstat(dest); err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				target, terr := filepath.EvalSymlinks(dest)
-				realCentral, cerr := filepath.EvalSymlinks(centralPath)
-				if terr == nil && cerr == nil && target == realCentral {
-					continue
+		if err != nil {
+			return nil, fmt.Errorf("inspect %s: %w", dest, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			oldTarget, _ := os.Readlink(dest)
+			if linksTo(dest, oldTarget, absCentral) {
+				continue
+			}
+			resolved, terr := filepath.EvalSymlinks(dest)
+			if terr == nil && !force {
+				return nil, &ConflictError{Msg: fmt.Sprintf("%s is a link to %s, not to ask's copy of %s; move it away or %s to replace it", dest, resolved, name, p.forceHint(name))}
+			}
+			actions = append(actions, linkAction{dest: dest, kind: linkReplaceSymlink, oldTarget: oldTarget})
+			continue
+		}
+		if fi.IsDir() && isOurs(dest) {
+			if refresh || force {
+				actions = append(actions, linkAction{dest: dest, kind: linkReplaceCopy})
+			}
+			continue
+		}
+		if !force {
+			what := "a file"
+			if fi.IsDir() {
+				what = "a directory whose contents differ from ask's copy"
+			}
+			return nil, &ConflictError{Msg: fmt.Sprintf("%s already exists and is %s, not a link created by ask; refusing to overwrite it. Move it away, or %s to replace it with ask's %s", dest, what, p.forceHint(name), name)}
+		}
+		actions = append(actions, linkAction{dest: dest, kind: linkReplaceCopy})
+	}
+	return actions, nil
+}
+
+// sameDir reports whether a and b are the same existing directory, e.g. an
+// agent skills directory that is a symlink to the central skills directory.
+func sameDir(a, b string) bool {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
+}
+
+// linksTo reports whether the symlink at dest with link text target points
+// at absCentral (compared by path, so it also holds before absCentral exists).
+func linksTo(dest, target, absCentral string) bool {
+	if target == "" {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(dest), target)
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	if abs == absCentral {
+		return true
+	}
+	a, aerr := filepath.EvalSymlinks(abs)
+	c, cerr := filepath.EvalSymlinks(absCentral)
+	return aerr == nil && cerr == nil && a == c
+}
+
+// applyLinks carries out planned link actions. It returns a function that
+// undoes the applied actions (best effort), for rolling back a failed
+// install after the previous version of the skill has been restored.
+func (p *plan) applyLinks(actions []linkAction, centralPath string) (undo func(), err error) {
+	var done []linkAction
+	undo = func() {
+		for i := len(done) - 1; i >= 0; i-- {
+			a := done[i]
+			_ = os.RemoveAll(a.dest)
+			switch a.kind {
+			case linkReplaceSymlink:
+				if a.oldTarget != "" {
+					_ = os.Symlink(a.oldTarget, a.dest)
 				}
-				if !force && terr == nil {
-					return &ConflictError{Msg: fmt.Sprintf("%s is a link to %s, not to ask's copy; use --force to replace it", dest, target)}
-				}
-				if err := os.Remove(dest); err != nil {
-					return fmt.Errorf("replace %s: %w", dest, err)
-				}
-			} else {
-				if !refresh && !force {
-					continue // an existing copy (symlink fallback) of the same install
-				}
-				if err := os.RemoveAll(dest); err != nil {
-					return fmt.Errorf("replace %s: %w", dest, err)
+			case linkReplaceCopy:
+				if _, err := os.Stat(centralPath); err == nil {
+					_ = filesystem.CreateSymlinkOrCopy(centralPath, a.dest)
 				}
 			}
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create skills directory %s: %w", dir, err)
+	}
+	for _, a := range actions {
+		if a.kind != linkCreate {
+			if err := os.RemoveAll(a.dest); err != nil {
+				return undo, fmt.Errorf("replace %s: %w", a.dest, err)
+			}
 		}
-		if err := filesystem.CreateSymlinkOrCopy(centralPath, dest); err != nil {
-			return fmt.Errorf("link %s into %s: %w", name, dir, err)
+		done = append(done, a)
+		if err := os.MkdirAll(filepath.Dir(a.dest), 0o755); err != nil {
+			return undo, fmt.Errorf("create skills directory %s: %w", filepath.Dir(a.dest), err)
+		}
+		if err := filesystem.CreateSymlinkOrCopy(centralPath, a.dest); err != nil {
+			return undo, fmt.Errorf("link %s into %s: %w", filepath.Base(centralPath), filepath.Dir(a.dest), err)
 		}
 	}
-	return nil
+	return undo, nil
 }
 
 // record writes ask.yaml and ask.lock. The caller holds the scope lock.
+// ask.lock is always written (it is what makes the skill "installed by ask");
+// a missing project ask.yaml is not created here. If ask.lock cannot be
+// written, ask.yaml is restored so both stay consistent.
 func (p *plan) record(res *Result, desc string) error {
+	src := res.Source
 	cfg, err := config.LoadConfigByScope(p.opts.Global)
 	if err != nil {
-		if !p.opts.Global && os.IsNotExist(err) {
-			ui.Debug("ask.yaml not found; run 'ask init' to track dependencies")
-			return nil
+		if p.opts.Global || !os.IsNotExist(err) {
+			return fmt.Errorf("%s could not be recorded: cannot read %s: %w", res.Name, configFileLabel(p.opts.Global), err)
 		}
-		return fmt.Errorf("%s was installed but its config could not be read: %w", res.Name, err)
-	}
-	src := res.Source
-	info := config.SkillInfo{
-		Name:        res.Name,
-		Description: desc,
-		URL:         src.URL,
-		Path:        src.Path,
-		Ref:         src.Ref,
-	}
-	if prev := cfg.GetSkillInfo(res.Name); prev == nil || *prev != info {
-		cfg.AddSkillInfo(info)
-		if err := cfg.SaveByScope(p.opts.Global); err != nil {
-			return fmt.Errorf("%s was installed but %s could not be updated: %w", res.Name, configFileLabel(p.opts.Global), err)
-		}
+		ui.Debug("ask.yaml not found; recording " + res.Name + " in ask.lock only (run 'ask init' to track dependencies in ask.yaml)")
+		cfg = nil
 	}
 
 	lf, err := config.LoadLockFileByScope(p.opts.Global)
 	if err != nil {
-		return fmt.Errorf("%s was installed but ask.lock could not be read: %w", res.Name, err)
+		return fmt.Errorf("%s could not be recorded: cannot read ask.lock: %w", res.Name, err)
 	}
 	kind := config.SourceGit
 	if src.IsLocal() {
@@ -857,12 +1091,45 @@ func (p *plan) record(res *Result, desc string) error {
 		Integrity:   res.Integrity,
 		InstalledAt: time.Now().UTC().Truncate(time.Second),
 	}
-	if prev := lf.GetEntry(res.Name); prev != nil && !prev.Legacy() && sameLockEntry(*prev, entry) {
+	prevEntry := lf.GetEntry(res.Name)
+	lockChanged := prevEntry == nil || prevEntry.Legacy() || !sameLockEntry(*prevEntry, entry)
+
+	// ask.yaml first; undone below if ask.lock cannot be written.
+	var restoreConfig func()
+	if cfg != nil {
+		info := config.SkillInfo{Name: res.Name, Description: desc, URL: src.URL, Path: src.Path, Ref: src.Ref}
+		prev := cfg.GetSkillInfo(res.Name)
+		if prev == nil || *prev != info {
+			var prevCopy *config.SkillInfo
+			if prev != nil {
+				c := *prev
+				prevCopy = &c
+			}
+			cfg.AddSkillInfo(info)
+			if err := cfg.SaveByScope(p.opts.Global); err != nil {
+				return fmt.Errorf("%s could not be recorded: %s could not be updated: %w", res.Name, configFileLabel(p.opts.Global), err)
+			}
+			restoreConfig = func() {
+				if prevCopy != nil {
+					cfg.AddSkillInfo(*prevCopy)
+				} else {
+					cfg.RemoveSkillInfo(res.Name)
+					cfg.RemoveSkill(res.Name)
+				}
+				_ = cfg.SaveByScope(p.opts.Global)
+			}
+		}
+	}
+
+	if !lockChanged {
 		return nil // reproduced exactly what the lock says: leave ask.lock untouched
 	}
 	lf.AddEntry(entry)
 	if err := lf.SaveByScope(p.opts.Global); err != nil {
-		return fmt.Errorf("%s was installed but ask.lock could not be updated: %w", res.Name, err)
+		if restoreConfig != nil {
+			restoreConfig()
+		}
+		return fmt.Errorf("%s could not be recorded: ask.lock could not be updated: %w", res.Name, err)
 	}
 	return nil
 }

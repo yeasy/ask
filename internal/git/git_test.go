@@ -236,3 +236,96 @@ func TestErrorIncludesStderr(t *testing.T) {
 		t.Errorf("error should carry git's stderr: %q", err)
 	}
 }
+
+func TestFetch_ByteExactCheckoutDespiteUserConfig(t *testing.T) {
+	r := gittest.New(t)
+	r.Write(".gitattributes", "* text=auto\n")
+	r.Skill("skills/pdf", "pdf", "handle PDFs")
+	r.Write("skills/pdf/script.sh", "line1\nline2\n")
+	r.Commit("lf files")
+
+	// A user configuration that would convert line endings on checkout.
+	home := t.TempDir()
+	global := filepath.Join(home, "gitconfig")
+	attrs := filepath.Join(home, "attributes")
+	if err := os.WriteFile(attrs, []byte("* text eol=crlf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[core]\n\tautocrlf = true\n\teol = crlf\n\tattributesFile = " + filepath.ToSlash(attrs) + "\n"
+	if err := os.WriteFile(global, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	dest := filepath.Join(t.TempDir(), "co")
+	if _, err := git.Fetch(context.Background(), git.FetchOptions{URL: r.URL(), Paths: []string{"skills/pdf"}, Dest: dest}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "skills", "pdf", "script.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "line1\nline2\n" {
+		t.Fatalf("checkout converted line endings: %q", data)
+	}
+}
+
+func TestFetch_SymlinksAreNeverMaterialized(t *testing.T) {
+	r := gittest.New(t)
+	r.Skill("skills/pdf", "pdf", "handle PDFs")
+	r.Write("README.md", "root")
+	if err := os.Symlink("../../README.md", filepath.Join(r.Dir, "skills", "pdf", "link.md")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(r.Dir, "skills", "pdf"), filepath.Join(r.Dir, "skills", "alias")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	r.Commit("links")
+
+	dest := filepath.Join(t.TempDir(), "co")
+	if _, err := git.Fetch(context.Background(), git.FetchOptions{URL: r.URL(), Dest: dest}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"skills/pdf/link.md", "skills/alias"} {
+		if _, err := os.Lstat(filepath.Join(dest, filepath.FromSlash(p))); !os.IsNotExist(err) {
+			t.Errorf("%s: symlink (or its placeholder) must not be checked out (err=%v)", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dest, "skills", "pdf", "SKILL.md")); err != nil {
+		t.Fatalf("regular files must be checked out: %v", err)
+	}
+	links, err := git.SymlinkEntries(context.Background(), dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(links, ",") != "skills/alias,skills/pdf/link.md" {
+		t.Errorf("SymlinkEntries = %v", links)
+	}
+}
+
+func TestVersionRequirements(t *testing.T) {
+	r, _, c2 := newRemote(t)
+	ctx := context.Background()
+
+	t.Cleanup(git.SetVersionForTesting(&git.Version{Major: 2, Minor: 20, Raw: "2.20.1"}))
+	_, err := git.Fetch(ctx, git.FetchOptions{URL: r.URL(), Dest: filepath.Join(t.TempDir(), "co")})
+	if err == nil || !strings.Contains(err.Error(), "git 2.25+ is required") || !strings.Contains(err.Error(), "found 2.20.1") {
+		t.Fatalf("expected a clear minimum-version error, got %v", err)
+	}
+
+	// 2.30: installs work (whole tree instead of a sparse checkout), but
+	// credentials need GIT_CONFIG_COUNT (2.31).
+	git.SetVersionForTesting(&git.Version{Major: 2, Minor: 30, Raw: "2.30.9"})
+	dest := filepath.Join(t.TempDir(), "co")
+	got, err := git.Fetch(ctx, git.FetchOptions{URL: r.URL(), Paths: []string{"skills/pdf"}, Dest: dest})
+	if err != nil || got != c2 {
+		t.Fatalf("fetch with git 2.30: %s, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "skills", "pdf", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = git.RemoteRefs(ctx, r.URL(), &git.Credentials{Host: "github.com", Token: "t"})
+	if err == nil || !strings.Contains(err.Error(), "git 2.31+ is required for private repositories (found 2.30.9)") {
+		t.Fatalf("expected the private-repository version error, got %v", err)
+	}
+}

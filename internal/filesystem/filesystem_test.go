@@ -5,9 +5,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// skipOnWindows skips tests of POSIX-only behavior (permission bits,
+// read-only directories, symlinks without privilege).
+func skipOnWindows(t *testing.T, why string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("not applicable on Windows: " + why)
+	}
+}
 
 func TestCopyFile(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -82,6 +92,7 @@ func TestCreateSymlinkOrCopy(t *testing.T) {
 			t.Fatalf("Lstat: %v", err)
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
+			skipOnWindows(t, "symlinks need a privilege; a copy was made instead")
 			t.Fatal("expected link to be a symlink")
 		}
 	})
@@ -103,6 +114,7 @@ func TestCreateSymlinkOrCopy(t *testing.T) {
 			t.Fatalf("Lstat: %v", err)
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
+			skipOnWindows(t, "symlinks need a privilege; a copy was made instead")
 			t.Fatal("expected link to be a symlink")
 		}
 	})
@@ -128,7 +140,7 @@ func TestIsSymlink(t *testing.T) {
 		}
 		link := filepath.Join(tmpDir, "link.txt")
 		if err := os.Symlink(target, link); err != nil {
-			t.Fatal(err)
+			t.Skipf("symlinks unsupported: %v", err)
 		}
 		if !IsSymlink(link) {
 			t.Fatal("expected IsSymlink to return true for symlink")
@@ -152,7 +164,7 @@ func TestCopyFile_SymlinkSource(t *testing.T) {
 
 	symlinkSrc := filepath.Join(tmpDir, "link.txt")
 	if err := os.Symlink(realFile, symlinkSrc); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	dst := filepath.Join(tmpDir, "dst.txt")
@@ -180,7 +192,7 @@ func TestCopyDir_SkipsSymlinks(t *testing.T) {
 
 	// Symlink inside srcDir pointing to the normal file
 	if err := os.Symlink(filepath.Join(srcDir, "normal.txt"), filepath.Join(srcDir, "link.txt")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	dstDir := filepath.Join(tmpDir, "dst")
@@ -233,7 +245,7 @@ func TestCopyDir_SymlinkSourceRoot(t *testing.T) {
 
 	symlinkDir := filepath.Join(tmpDir, "linkdir")
 	if err := os.Symlink(realDir, symlinkDir); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	dstDir := filepath.Join(tmpDir, "dst")
@@ -255,6 +267,7 @@ func TestCopyDir_NonexistentSource(t *testing.T) {
 }
 
 func TestCopyFile_PreservesPermissions(t *testing.T) {
+	skipOnWindows(t, "no POSIX permission bits")
 	tmpDir := t.TempDir()
 
 	srcPath := filepath.Join(tmpDir, "script.sh")
@@ -302,6 +315,7 @@ func TestAtomicWriteFile_Basic(t *testing.T) {
 }
 
 func TestAtomicWriteFile_Permissions(t *testing.T) {
+	skipOnWindows(t, "no POSIX permission bits")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "permfile.txt")
 
@@ -362,6 +376,7 @@ func TestCopyFile_NonexistentSource(t *testing.T) {
 }
 
 func TestCreateSymlinkOrCopy_NonexistentSource(t *testing.T) {
+	skipOnWindows(t, "read-only directories do not prevent creating links")
 	tmpDir := t.TempDir()
 
 	// Create a target path inside a read-only directory so symlink creation fails,

@@ -107,6 +107,7 @@ func TestSearchDir_OneTreeCall(t *testing.T) {
 func TestToken_ResolutionOrder(t *testing.T) {
 	restore := ResetTokenCacheForTesting(func(host string) string { return "gh-" + host })
 	defer restore()
+	withTrustedHosts(t, "ghe.example.com")
 	for _, k := range []string{"ASK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
 		t.Setenv(k, "")
 	}
@@ -121,8 +122,15 @@ func TestToken_ResolutionOrder(t *testing.T) {
 	if got := Token("github.com"); got != "env-github" {
 		t.Errorf("GITHUB_TOKEN should win over GH_TOKEN: got %q", got)
 	}
+	if got := Token("api.github.com"); got != "env-github" {
+		t.Errorf("the GitHub API host uses GitHub tokens: got %q", got)
+	}
 	if got := Token("ghe.example.com"); got != "gh-ghe.example.com" {
 		t.Errorf("github.com tokens must not be sent to other hosts: got %q", got)
+	}
+	t.Setenv("GH_ENTERPRISE_TOKEN", "env-ghe")
+	if got := Token("GHE.example.com"); got != "env-ghe" {
+		t.Errorf("trusted enterprise host should get GH_ENTERPRISE_TOKEN: got %q", got)
 	}
 	if EnterpriseHost("https://ghe.example.com/api/v3") != "ghe.example.com" {
 		t.Error("EnterpriseHost should extract the host")

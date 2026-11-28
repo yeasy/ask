@@ -711,7 +711,7 @@ func TestLoadIndex_Symlink(t *testing.T) {
 	// Create a symlink at the expected index.json path pointing to the directory
 	symlinkPath := filepath.Join(dir, "index.json")
 	if err := os.Symlink(targetDir, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	c := &ReposCache{baseDir: dir}
@@ -736,7 +736,7 @@ func TestLoadIndex_SymlinkToRegularFile(t *testing.T) {
 	// Create a symlink at the expected index.json path pointing to the regular file
 	symlinkPath := filepath.Join(dir, "index.json")
 	if err := os.Symlink(targetFile, symlinkPath); err != nil {
-		t.Fatalf("Failed to create symlink: %v", err)
+		t.Skipf("symlinks unsupported: %v", err)
 	}
 
 	c := &ReposCache{baseDir: dir}

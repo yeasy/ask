@@ -18,7 +18,7 @@ import (
 // options for it.
 func project(t *testing.T) InstallOptions {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Chdir(t.TempDir())
 	if err := config.CreateDefaultConfig(); err != nil {
 		t.Fatal(err)
@@ -42,6 +42,14 @@ func skillRepo(t *testing.T) (*gittest.Repo, string) {
 	c1 := r.Commit("v1")
 	r.Tag("v1.0.0")
 	return r, c1
+}
+
+// setHome points the home directory at dir on every platform (os.UserHomeDir
+// reads USERPROFILE on Windows).
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 }
 
 func request(t *testing.T, url, path, ref string) Request {
@@ -163,7 +171,7 @@ func assertNothingInstalled(t *testing.T, name string) {
 	if _, err := os.Lstat(filepath.Join(".agent/skills", name)); !os.IsNotExist(err) {
 		t.Errorf("%s should not be installed (err=%v)", name, err)
 	}
-	entries, _ := os.ReadDir(filepath.Join(".agent", stagingDirName))
+	entries, _ := os.ReadDir(filepath.Join(".agent", "skills", stagingDirName))
 	if len(entries) != 0 {
 		t.Errorf("staging directory not cleaned up: %v", entries)
 	}
@@ -260,7 +268,7 @@ func TestInstall_SymlinkEscapeRejected(t *testing.T) {
 	r.Commit("evil link")
 
 	_, err := installOne(t, opts, request(t, r.URL(), "skills/evil", ""))
-	if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("expected symlink escape to be rejected, got %v", err)
 	}
 	assertNothingInstalled(t, "evil")

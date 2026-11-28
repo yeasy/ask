@@ -23,8 +23,9 @@ Similar to 'npm ci', this guarantees reproducible installations.
 
 Every skill is fetched at its locked commit and its files are verified
 against the recorded content hash; any mismatch is an error. Skills that are
-already installed and match the lock are left untouched; installed copies
-that differ from the lock are replaced with the locked version.
+already installed and match the lock are left untouched. Installed copies
+that were modified locally are reported and kept (the command exits non-zero);
+use --force to discard local changes and reinstall the locked version.
 
 Lock files written by older versions of ask (format v1) are upgraded: each
 entry is re-resolved locally and re-recorded with its commit and hash.`,
@@ -32,19 +33,36 @@ entry is re-resolved locally and re-recorded with its commit and hash.`,
   ask lock-install
 
   # Install from global lock file
-  ask lock-install --global`,
+  ask lock-install --global
+
+  # Discard local modifications and restore the locked files
+  ask lock-install --force`,
 	Run: func(cmd *cobra.Command, _ []string) {
 		global, _ := cmd.Flags().GetBool("global")
 		agents, _ := cmd.Flags().GetStringSlice("agent")
 		check, _ := cmd.Flags().GetBool("check")
+		force, _ := cmd.Flags().GetBool("force")
 
+		lockPath := config.LockFileName
+		if global {
+			p, err := config.GetGlobalLockPath()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			lockPath = p
+		}
+		if _, err := os.Lstat(lockPath); os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Error: no ask.lock found (%s); run `ask install <skill>` first\n", lockPath)
+			os.Exit(1)
+		}
 		lockFile, err := config.LoadLockFileByScope(global)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error loading lock file: %v\n", err)
 			os.Exit(1)
 		}
 		if len(lockFile.Skills) == 0 {
-			fmt.Println("No skills found in lock file.")
+			fmt.Printf("%s lists no skills; nothing to install.\n", lockPath)
 			return
 		}
 
@@ -56,7 +74,7 @@ entry is re-resolved locally and re-recorded with its commit and hash.`,
 
 		ctx, stop := signalContext()
 		defer stop()
-		opts := installer.InstallOptions{Global: global, Agents: agents, Config: cfg, Context: ctx, DisallowRemote: true}
+		opts := installer.InstallOptions{Global: global, Agents: agents, Config: cfg, Context: ctx, DisallowRemote: true, Force: force}
 		trustOptions(cmd, &opts)
 
 		failed := restoreSkills(ctx, opts, true)
@@ -200,5 +218,6 @@ func init() {
 	rootCmd.AddCommand(lockInstallCmd)
 	lockInstallCmd.Flags().StringSliceP("agent", "a", []string{}, "Target agent(s)")
 	lockInstallCmd.Flags().Bool("check", false, "Run security check after installing each skill")
+	lockInstallCmd.Flags().Bool("force", false, "Discard local modifications and replace conflicting files with the locked versions")
 	registerTrustFlags(lockInstallCmd)
 }

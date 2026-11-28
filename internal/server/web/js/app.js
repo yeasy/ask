@@ -81,8 +81,9 @@
             sync_all_btn: 'Sync All',
             add_repo_btn: 'Add Repository',
             table_name: 'Name',
-            table_url: 'URL',
+            table_url: 'Source',
             table_stars: 'Stars',
+            table_synced: 'Last synced',
             table_actions: 'Actions',
             settings_title: 'Settings',
             settings_desc: 'Configure web interface preferences.',
@@ -122,8 +123,9 @@
             sync_all_btn: '同步所有',
             add_repo_btn: '添加仓库',
             table_name: '名称',
-            table_url: '地址',
+            table_url: '来源',
             table_stars: '星标',
+            table_synced: '上次同步',
             table_actions: '操作',
             settings_title: '系统设置',
             settings_desc: '配置 Web 界面偏好。',
@@ -233,12 +235,15 @@
     // API
     // ------------------------------------------------------------------
     class ApiError extends Error {
-        constructor(message, { status = 0, detail = '', code = '' } = {}) {
+        constructor(message, { status = 0, detail = '', code = '', data = null } = {}) {
             super(message);
             this.name = 'ApiError';
             this.status = status;
             this.detail = detail || '';
             this.code = code || '';
+            // The full JSON error body, for endpoints that return more than
+            // a message (e.g. the trust report of a blocked import).
+            this.data = data && typeof data === 'object' ? data : null;
         }
     }
 
@@ -265,7 +270,7 @@
         }
         if (!res.ok) {
             const message = (data && data.error) || `Request failed (HTTP ${res.status})`;
-            throw new ApiError(message, { status: res.status, detail: data && data.detail, code: data && data.code });
+            throw new ApiError(message, { status: res.status, detail: data && data.detail, code: data && data.code, data });
         }
         return data;
     }
@@ -284,7 +289,7 @@
     function toast(message, { type = 'info', detail = '', timeout, action } = {}) {
         const container = byId('toast-container');
         if (!container) return;
-        const closeBtn = h('button', { type: 'button', class: 'toast-close', 'aria-label': 'Dismiss notification' }, '✕');
+        const closeBtn = h('button', { type: 'button', class: 'toast-close', 'aria-label': 'Dismiss notification', title: 'Dismiss' }, '✕');
         const actionBtn = action ? h('button', { type: 'button', class: 'toast-action' }, action.label) : null;
         const el = h('div', { class: `toast ${type}`, role: type === 'error' ? 'alert' : 'status' },
             h('div', { class: 'toast-body' },
@@ -523,7 +528,7 @@
             byId('server-version').textContent = version;
             byId('system-version').textContent = version || 'unknown';
             const rootInput = byId('system-project-root');
-            if (rootInput && document.activeElement !== rootInput) rootInput.value = state.config.project_root || '';
+            if (rootInput && document.activeElement !== rootInput) rootInput.value = state.config.project_root_display || state.config.project_root || '';
         } catch (err) {
             if (!silent) toastError(err, 'Failed to load configuration');
         }
@@ -532,6 +537,29 @@
 
     const enabledTargets = () => ((state.config && state.config.tool_targets) || []).filter((t) => t.enabled);
     const supportedAgents = () => new Set((state.config && state.config.agents) || []);
+
+    // Human-readable agent names ("copilot" -> "GitHub Copilot"), from the
+    // server so the CLI and the UI agree.
+    function agentLabel(name) {
+        const names = (state.config && state.config.display_names) || {};
+        return names[name] || capitalize(name);
+    }
+
+    // The shared project store (.agent/skills) holds every installed skill;
+    // it is not an agent, so it is left out of per-skill agent lists.
+    function isStoreTarget(name) {
+        return name === ((state.config && state.config.store_target) || 'agent');
+    }
+
+    const skillAgents = (skill) => (skill.agents || []).filter((a) => !isStoreTarget(a));
+
+    // Skills directories are shown as configured; a bare relative path such
+    // as Clawdbot's "skills" gets a "./" so it reads as a project path.
+    function displayDir(dir) {
+        const d = String(dir || '');
+        if (!d || /^(?:[.~/\\]|[a-z]:)/i.test(d)) return d;
+        return `./${d}`;
+    }
 
     async function saveProjectRoot(form) {
         const input = byId('system-project-root');
@@ -544,7 +572,7 @@
         await withBusy(form.querySelector('button[type="submit"]'), 'Saving…', async () => {
             try {
                 const res = await api('/api/config/update', { method: 'POST', body: { project_root: dir } });
-                if (res && res.project_root) input.value = res.project_root;
+                if (res && (res.project_root_display || res.project_root)) input.value = res.project_root_display || res.project_root;
                 toast('Project root updated', { type: 'success' });
                 state.skillsLoaded = false;
                 await Promise.all([loadConfig(), loadStats({ silent: true }), loadRepos({ silent: true })]);
@@ -569,12 +597,21 @@
             setChildren(container, emptyState({ icon: '🤖', title: 'No agents available' }));
             return;
         }
-        setChildren(container, agents.map((agent) => {
+        // The path is shown below the name; don't repeat it in the label.
+        const labelOf = (agent) => String(agent.display_name || agentLabel(agent.name)).replace(` (${agent.skills_dir})`, '');
+        // The project store first, then agents by name.
+        const sorted = agents.slice().sort((a, b) => (isStoreTarget(b.name) - isStoreTarget(a.name))
+            || labelOf(a).localeCompare(labelOf(b), undefined, { sensitivity: 'base' }));
+        setChildren(container, sorted.map((agent) => {
             const id = `agent-toggle-${agent.name.replace(/[^a-z0-9_-]/gi, '_')}`;
+            const label = labelOf(agent);
             return h('div', { class: `agent-item${agent.enabled ? ' is-enabled' : ''}` },
                 h('div', { class: 'agent-info' },
-                    h('label', { class: 'agent-name', for: id, text: capitalize(agent.name) }),
-                    h('span', { class: 'agent-path', text: agent.skills_dir })),
+                    h('label', { class: 'agent-name', for: id, text: label }),
+                    h('span', { class: 'agent-path', text: displayDir(agent.skills_dir) }),
+                    agent.shared_with && agent.shared_with.length
+                        ? h('span', { class: 'agent-note', text: `Also used by ${agent.shared_with.join(', ')}` })
+                        : null),
                 h('label', { class: 'switch' },
                     h('input', {
                         type: 'checkbox',
@@ -582,7 +619,7 @@
                         role: 'switch',
                         checked: agent.enabled,
                         dataset: { change: 'agent-toggle', agent: agent.name },
-                        'aria-label': `Enable ${agent.name}`,
+                        'aria-label': `Enable ${label}`,
                     }),
                     h('span', { class: 'slider', 'aria-hidden': 'true' })));
         }));
@@ -595,7 +632,7 @@
         state.pending++;
         try {
             await api('/api/config/update', { method: 'POST', body: { agent: name, enabled } });
-            toast(`${capitalize(name)} ${enabled ? 'enabled' : 'disabled'}`, { type: 'success' });
+            toast(`${agentLabel(name)} ${enabled ? 'enabled' : 'disabled'}`, { type: 'success' });
             state.skillsLoaded = false;
             await loadConfig();
         } catch (err) {
@@ -653,7 +690,7 @@
         skillIcon(skill, 'recent-skill-icon'),
         h('span', { class: 'recent-skill-text' },
             h('span', { class: 'recent-skill-name', text: skill.name }),
-            h('span', { class: 'recent-skill-agents', text: skill.agents && skill.agents.length ? skill.agents.join(', ') : 'Not linked to an agent' })))));
+            h('span', { class: 'recent-skill-agents', text: skillAgents(skill).length ? skillAgents(skill).map(agentLabel).join(', ') : 'Project only' })))));
     }
 
     async function refreshDashboard(btn) {
@@ -699,7 +736,7 @@
         const agents = new Set();
         const repos = new Set(state.repos.map((r) => r.name));
         state.skills.forEach((s) => {
-            (s.agents || []).forEach((a) => agents.add(a));
+            skillAgents(s).forEach((a) => agents.add(a));
             if (s.repo) repos.add(s.repo);
         });
 
@@ -709,7 +746,7 @@
                 Array.from(values).sort().map((v) => h('option', { value: v }, labelFn ? labelFn(v) : v)));
             select.value = values.has(current) ? current : '';
         };
-        fill(agentSelect, agents, 'All Agents', capitalize);
+        fill(agentSelect, agents, 'All Agents', agentLabel);
         fill(repoSelect, repos, 'All Repos');
         agentSelect.hidden = state.skillTab !== 'installed' || agents.size === 0;
         repoSelect.hidden = repos.size === 0;
@@ -763,12 +800,12 @@
                         h('h3', { class: 'skill-name', text: skill.name }),
                         h('div', { class: 'skill-meta' },
                             skill.repo ? badge(skill.repo, 'repo') : null,
-                            (skill.agents || []).map((a) => badge(a, 'agent')),
+                            skillAgents(skill).map((a) => badge(agentLabel(a), 'agent')),
                             skill.version ? badge(`v${skill.version}`) : null)))),
             h('p', { class: 'skill-description', text: skill.description || 'No description available.' }),
             h('div', { class: 'skill-actions' },
                 button('Info', { action: 'skill-info', data: { name: skill.name }, aria: `Show details for ${skill.name}` }),
-                button('Uninstall', { variant: 'danger', action: 'uninstall', data: { name: skill.name }, aria: `Uninstall ${skill.name}` })));
+                button('Uninstall', { variant: 'quiet-danger', action: 'uninstall', data: { name: skill.name }, aria: `Uninstall ${skill.name}` })));
     }
 
     async function uninstallSkill(name, btn) {
@@ -988,7 +1025,7 @@
             h('option', { value: '' }, 'All enabled agents'),
             enabledTargets()
                 .filter((t) => supported.has(t.name))
-                .map((t) => h('option', { value: t.name }, `${capitalize(t.name)} (${t.skills_dir})`)));
+                .map((t) => h('option', { value: t.name }, `${agentLabel(t.name)} (${displayDir(t.skills_dir)})`)));
         openModal('install-skill-modal', ref ? 'button[type="submit"]' : '#install-skill-name');
     }
 
@@ -1039,7 +1076,7 @@
     async function loadRepos({ silent = false } = {}) {
         const tbody = byId('repos-list').querySelector('tbody');
         if (!state.repos.length) {
-            setChildren(tbody, h('tr', {}, h('td', { colspan: '4' }, loader('Loading repositories'))));
+            setChildren(tbody, h('tr', {}, h('td', { colspan: '5' }, loader('Loading repositories'))));
         }
         try {
             const repos = await api('/api/repos');
@@ -1048,7 +1085,7 @@
         } catch (err) {
             if (!silent) toastError(err, 'Failed to load repositories');
             if (!state.repos.length) {
-                setChildren(tbody, h('tr', {}, h('td', { colspan: '4' }, emptyState({
+                setChildren(tbody, h('tr', {}, h('td', { colspan: '5' }, emptyState({
                     icon: '⚠️',
                     title: 'Could not load repositories',
                     text: err.message,
@@ -1061,7 +1098,7 @@
     function renderRepos() {
         const tbody = byId('repos-list').querySelector('tbody');
         if (!state.repos.length) {
-            setChildren(tbody, h('tr', {}, h('td', { colspan: '4' }, emptyState({
+            setChildren(tbody, h('tr', {}, h('td', { colspan: '5' }, emptyState({
                 icon: '📁',
                 title: 'No repositories',
                 text: 'Add a GitHub repository to browse and install its skills.',
@@ -1071,23 +1108,112 @@
         }
         setChildren(tbody, state.repos.map((repo) => {
             const isLink = /^https:\/\//i.test(repo.url || '');
+            const kind = REPO_KINDS[repo.type] || (repo.type ? { label: capitalize(repo.type), hint: '' } : null);
+            const synced = repo.last_synced ? new Date(repo.last_synced) : null;
+            const syncedOk = synced && !Number.isNaN(synced.getTime());
+            // Only folder repositories are cloned; registries and searches
+            // are queried live, so they have nothing to sync.
+            const live = repo.type && repo.type !== 'dir';
+            const liveHint = repo.type === 'topic' ? 'Searches are queried live' : 'Registries are queried live';
+            let syncCell;
+            if (live) {
+                syncCell = h('td', { class: 'sync-cell muted', title: liveHint },
+                    h('span', { 'aria-hidden': 'true', text: '—' }), h('span', { class: 'sr-only', text: liveHint }));
+            } else {
+                syncCell = h('td', { class: syncedOk ? 'sync-cell' : 'sync-cell muted', title: syncedOk ? synced.toLocaleString() : 'Not synced yet. Sync to browse its skills offline.' },
+                    syncedOk ? relativeTime(synced) : 'Never');
+            }
             return h('tr', {},
                 h('td', {},
                     h('div', { class: 'repo-name-cell' },
                         skillIcon({ name: repo.name, url: repo.url }, 'repo-icon'),
                         h('strong', { text: repo.name }),
-                        repo.type ? h('span', { class: 'repo-type', text: repo.type }) : null)),
+                        kind ? h('span', { class: 'repo-type', title: kind.hint || null, text: kind.label }) : null)),
                 h('td', { class: 'url-cell' },
                     isLink
-                        ? h('a', { href: repo.url, target: '_blank', rel: 'noopener noreferrer', class: 'repo-link', title: repo.url }, `${repo.url} ↗`)
+                        ? h('a', { href: repo.url, target: '_blank', rel: 'noopener noreferrer', class: 'repo-link', title: repo.url }, displayRepoURL(repo.url))
                         : h('span', { class: 'mono muted', title: repo.url, text: repo.url })),
-                h('td', { text: repo.stars ? Number(repo.stars).toLocaleString() : '–' }),
-                h('td', {},
+                h('td', { class: 'num-col', text: repo.stars ? Number(repo.stars).toLocaleString() : '–' }),
+                syncCell,
+                h('td', { class: 'actions-col' },
                     h('div', { class: 'repo-actions' },
-                        button('Sync', { size: 'xs', action: 'sync-repo', data: { name: repo.name }, aria: `Sync ${repo.name}` }),
-                        button('Skills', { size: 'xs', action: 'repo-skills', data: { name: repo.name }, aria: `Browse skills in ${repo.name}` }),
-                        button('Remove', { size: 'xs', variant: 'danger', action: 'remove-repo', data: { name: repo.name }, aria: `Remove ${repo.name}` }))));
+                        live
+                            ? iconButton('refresh', `No sync needed for ${repo.name}: ${liveHint.toLowerCase()}`, { disabled: true })
+                            : iconButton('refresh', `Sync ${repo.name}`, { action: 'sync-repo', data: { name: repo.name } }),
+                        iconButton('list', `Browse skills in ${repo.name}`, { action: 'repo-skills', data: { name: repo.name } }),
+                        iconButton('trash', `Remove ${repo.name}`, { action: 'remove-repo', data: { name: repo.name }, danger: true }))));
         }));
+    }
+
+    // Human labels for repository types (the config keeps the short names).
+    const REPO_KINDS = {
+        dir: { label: 'Folder', hint: 'A GitHub folder; every subfolder with a SKILL.md is a skill' },
+        registry: { label: 'Registry', hint: 'A curated index of skills from many repositories' },
+        topic: { label: 'Search', hint: 'A GitHub search for repositories by topic' },
+        skillhub: { label: 'SkillHub', hint: 'Skills from the SkillHub registry' },
+    };
+
+    // github.com URLs are shown without the scheme and the default-branch
+    // segment: https://github.com/a/b/tree/HEAD/skills -> github.com/a/b/skills.
+    function displayRepoURL(url) {
+        return String(url || '')
+            .replace(/^https:\/\//i, '')
+            .replace(/^(github\.com\/[^/]+\/[^/]+)\/(?:tree|blob)\/HEAD(?=\/)/i, '$1');
+    }
+
+    const RELATIVE_UNITS = [
+        ['year', 365 * 24 * 3600], ['month', 30 * 24 * 3600], ['week', 7 * 24 * 3600],
+        ['day', 24 * 3600], ['hour', 3600], ['minute', 60],
+    ];
+
+    function relativeTime(date) {
+        const zh = state.settings.language === 'zh';
+        const justNow = zh ? '刚刚' : 'Just now';
+        const seconds = (date.getTime() - Date.now()) / 1000;
+        if (Math.abs(seconds) < 60) return justNow;
+        const rtf = new Intl.RelativeTimeFormat(zh ? 'zh' : 'en', { numeric: 'auto' });
+        for (const [unit, size] of RELATIVE_UNITS) {
+            if (Math.abs(seconds) >= size) {
+                const text = rtf.format(Math.round(seconds / size), unit);
+                return text.charAt(0).toUpperCase() + text.slice(1);
+            }
+        }
+        return justNow;
+    }
+
+    // Minimal line icons, built node by node with DOM APIs (CSP-safe).
+    const ICON_PATHS = {
+        refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10', 'M1 14l4.64 4.36A9 9 0 0 0 20.49 15'],
+        list: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01'],
+        trash: ['M3 6h18', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6', 'M10 11v6', 'M14 11v6', 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'],
+    };
+
+    function svgIcon(name) {
+        const NS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(NS, 'svg');
+        for (const [k, v] of Object.entries({
+            viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', stroke: 'currentColor',
+            'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
+        })) svg.setAttribute(k, v);
+        svg.setAttribute('class', 'icon');
+        for (const d of ICON_PATHS[name] || []) {
+            const path = document.createElementNS(NS, 'path');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        }
+        return svg;
+    }
+
+    function iconButton(icon, label, { action, data = {}, danger = false, disabled = false } = {}) {
+        return h('button', {
+            type: 'button',
+            class: `btn-icon icon-action${danger ? ' is-danger' : ''}`,
+            dataset: action ? Object.assign({ action }, data) : data,
+            // aria-disabled (not disabled) keeps the tooltip and focus.
+            'aria-disabled': disabled ? 'true' : null,
+            'aria-label': label,
+            title: label,
+        }, svgIcon(icon));
     }
 
     async function addRepo(form) {
@@ -1129,7 +1255,10 @@
 
     async function syncRepo(name, btn) {
         const label = name || 'all repositories';
-        await withBusy(btn, 'Syncing…', async () => {
+        const iconOnly = btn && btn.classList.contains('icon-action');
+        const icon = iconOnly ? btn.querySelector('.icon') : null;
+        if (icon) icon.classList.add('spin-anim');
+        await withBusy(btn, iconOnly ? '' : 'Syncing…', async () => {
             toast(`Syncing ${label}…`, { type: 'info', timeout: 2500 });
             try {
                 await api('/api/repos/sync', { method: 'POST', body: name ? { name } : {} });
@@ -1138,6 +1267,8 @@
                 if (state.view === 'skills' && state.skillTab === 'available') runSearch();
             } catch (err) {
                 toastError(err, 'Sync failed');
+            } finally {
+                if (icon) icon.classList.remove('spin-anim');
             }
         });
     }
@@ -1185,12 +1316,14 @@
             const meta = item.meta || {};
             const name = meta.name || String(item.path || '').split(/[/\\]/).filter(Boolean).pop() || 'skill';
             const id = `scan-item-${idx}`;
-            return h('label', { class: 'scan-result-item', for: id },
+            return h('label', { class: 'scan-result-item', for: id, id: `scan-row-${idx}` },
                 h('input', { type: 'checkbox', id, class: 'scan-check', dataset: { idx, change: 'scan-check' } }),
                 h('span', { class: 'scan-result-info' },
                     h('span', { class: 'scan-result-name', text: name }),
                     h('span', { class: 'scan-result-path', text: item.path }),
-                    h('span', { class: 'scan-result-desc', text: meta.description || 'No description' })));
+                    h('span', { class: 'scan-result-desc', text: meta.description || 'No description' }),
+                    h('span', { class: 'scan-result-note', id: `scan-note-${idx}`, hidden: true })),
+                h('span', { class: 'scan-result-status', id: `scan-status-${idx}`, role: 'status', hidden: true }));
         }));
     }
 
@@ -1199,36 +1332,143 @@
     }
 
     function selectAllScanResults() {
-        const checks = Array.from(document.querySelectorAll('.scan-check'));
+        const checks = Array.from(document.querySelectorAll('.scan-check:not(:disabled)'));
         const allChecked = checks.length && checks.every((c) => c.checked);
         checks.forEach((c) => { c.checked = !allChecked; });
         updateImportButton();
     }
 
+    // How a failed import is shown: a short badge for the result row, a
+    // toast type, and an optional note (e.g. the trust-gate blockers).
+    function describeImportFailure(err) {
+        const data = (err && err.data) || {};
+        switch (err && err.code) {
+            case 'already_installed':
+                return { kind: 'warning', badge: 'Already installed' };
+            case 'conflict':
+                return { kind: 'warning', badge: 'Name in use', note: err.detail };
+            case 'trust_blocked': {
+                const blockers = Array.isArray(data.blockers) ? data.blockers : [];
+                const lines = blockers.map((b) => `• ${b}`);
+                if (data.more_blockers > 0) lines.push(`• and ${data.more_blockers} more`);
+                return {
+                    kind: 'error',
+                    badge: data.grade ? `Blocked · Grade ${data.grade}` : 'Blocked',
+                    note: lines.length ? lines.join('\n') : err.detail,
+                };
+            }
+            case 'not_a_skill':
+                return { kind: 'error', badge: 'Not a skill', note: err.detail };
+            case 'policy_blocked':
+                return { kind: 'error', badge: 'Not allowed', note: err.detail };
+            default:
+                return { kind: 'error', badge: 'Failed', note: err && (err.detail || err.message) };
+        }
+    }
+
+    function setScanStatus(idx, kind, badge, note) {
+        const status = byId(`scan-status-${idx}`);
+        if (status) {
+            status.className = `scan-result-status is-${kind}`;
+            status.textContent = badge;
+            status.hidden = !badge;
+        }
+        const noteEl = byId(`scan-note-${idx}`);
+        if (noteEl) {
+            noteEl.className = `scan-result-note is-${kind}`;
+            noteEl.textContent = note || '';
+            noteEl.hidden = !note;
+        }
+    }
+
+    // Imports run one at a time through `ask skill install`, so each skill
+    // gets the trust check, an ask.lock entry and the usual conflict checks.
     async function importSelectedSkills(btn) {
         const checks = Array.from(document.querySelectorAll('.scan-check:checked'));
         if (!checks.length) return;
-        await withBusy(btn, `Importing ${checks.length}…`, async () => {
-            let ok = 0;
-            const failures = [];
-            for (const check of checks) {
-                const item = state.scanned[parseInt(check.dataset.idx, 10)];
-                if (!item) continue;
-                try {
-                    await api('/api/skills/import', { method: 'POST', body: { src_path: item.path } });
-                    ok++;
-                } catch (err) {
-                    failures.push(`${item.path}: ${err.message}${err.detail ? ` (${err.detail.split('\n').pop()})` : ''}`);
+        const modal = byId('scan-skill-modal');
+        const controls = Array.from(modal.querySelectorAll('.scan-check, #scan-path, #scan-btn, [data-action="scan-select-all"]'));
+        const wasDisabled = new Map(controls.map((c) => [c, c.disabled]));
+        controls.forEach((c) => { c.disabled = true; });
+
+        const imported = [];
+        const failed = [];
+        try {
+            await withBusy(btn, 'Importing…', async () => {
+                for (const check of checks) {
+                    const idx = parseInt(check.dataset.idx, 10);
+                    const item = state.scanned[idx];
+                    if (!item) continue;
+                    setScanStatus(idx, 'working', 'Importing…');
+                    try {
+                        const res = await api('/api/skills/import', { method: 'POST', body: { src_path: item.path } });
+                        const name = (res && res.name) || item.path;
+                        imported.push({ name, grade: res && res.grade });
+                        setScanStatus(idx, 'ok', res && res.grade ? `Imported · Grade ${res.grade}` : 'Imported');
+                        check.checked = false;
+                        wasDisabled.set(check, true); // done; keep it out of the next import
+                        const row = byId(`scan-row-${idx}`);
+                        if (row) row.classList.add('is-done');
+                    } catch (err) {
+                        const view = describeImportFailure(err);
+                        failed.push({ err, view, path: item.path });
+                        setScanStatus(idx, view.kind, view.badge, view.note);
+                        // Retrying would give the same answer; let the user
+                        // re-select it after fixing the folder.
+                        check.checked = false;
+                        if (err.code === 'already_installed') {
+                            wasDisabled.set(check, true);
+                            const row = byId(`scan-row-${idx}`);
+                            if (row) row.classList.add('is-done');
+                        }
+                    }
                 }
-            }
-            if (ok) toast(`Imported ${ok} skill${ok === 1 ? '' : 's'}`, { type: 'success' });
-            if (failures.length) {
-                toast(`${failures.length} import${failures.length === 1 ? '' : 's'} failed`, { type: 'error', detail: failures.join('\n') });
+            });
+        } finally {
+            controls.forEach((c) => { c.disabled = Boolean(wasDisabled.get(c)); });
+            updateImportButton();
+        }
+
+        notifyImportResults(imported, failed);
+        if (imported.length) await refreshAfterSkillChange();
+        if (imported.length && failed.every(({ err }) => err.code === 'already_installed')) closeModal('scan-skill-modal');
+    }
+
+    function notifyImportResults(imported, failed) {
+        const total = imported.length + failed.length;
+        if (!total) return;
+        if (total === 1) {
+            if (imported.length) {
+                const { name, grade } = imported[0];
+                toast(`Imported ${name}`, {
+                    type: 'success',
+                    detail: `${grade ? `Trust grade ${grade}. ` : ''}Recorded in ask.lock and linked into your agents.`,
+                });
             } else {
-                closeModal('scan-skill-modal');
+                const { err, view } = failed[0];
+                toast(err.message || 'Import failed', { type: view.kind, detail: err.detail });
             }
-            await refreshAfterSkillChange();
+            return;
+        }
+        const lines = [];
+        if (imported.length) lines.push(`Imported: ${imported.map((i) => i.name).join(', ')}`);
+        failed.forEach(({ err, view, path }) => {
+            const name = (err.data && err.data.name) || String(path).split(/[/\\]/).filter(Boolean).pop() || path;
+            lines.push(`${name}: ${view.badge}`);
         });
+        const already = failed.filter(({ err }) => err.code === 'already_installed').length;
+        const problems = failed.length - already;
+        const parts = [];
+        if (already) parts.push(`${already} already installed`);
+        if (problems) parts.push(`${problems} not imported`);
+        const head = imported.length
+            ? `Imported ${imported.length} skill${imported.length === 1 ? '' : 's'}`
+            : 'No skills imported';
+        const title = parts.length ? `${head} · ${parts.join(', ')}` : head;
+        let type = 'success';
+        if (problems) type = imported.length ? 'warning' : 'error';
+        else if (!imported.length) type = 'warning';
+        toast(title, { type, detail: lines.join('\n') });
     }
 
     // ------------------------------------------------------------------
@@ -1314,6 +1554,12 @@
             }));
     }
 
+    function isProseFile(path) {
+        const base = String(path || '').split('/').pop().toLowerCase();
+        if (!base.includes('.')) return true; // LICENSE, README, ...
+        return /\.(md|markdown|mdx|txt|text|rst|adoc|org)$/.test(base);
+    }
+
     async function openFile(el) {
         const path = el.dataset.path;
         if (el.dataset.type === 'dir') {
@@ -1328,6 +1574,8 @@
         el.classList.add('active');
         const code = byId('file-content-code');
         byId('file-content-header').textContent = path;
+        // Prose wraps; code keeps its lines and scrolls horizontally.
+        code.classList.toggle('is-prose', isProseFile(path));
         code.textContent = 'Loading…';
         const name = state.detailSkill;
         try {
@@ -1347,21 +1595,22 @@
         const installedFor = new Set(skill ? skill.agents || [] : []);
         const supported = supportedAgents();
         setChildren(container, enabledTargets().map((target) => {
+            const label = agentLabel(target.name);
             if (installedFor.has(target.name)) {
-                return h('span', { class: 'sync-badge active', title: `Installed for ${target.name} (${target.skills_dir})` },
-                    h('span', { 'aria-hidden': 'true', text: '✓' }), target.name);
+                return h('span', { class: 'sync-badge active', title: `Installed for ${label} (${displayDir(target.skills_dir)})` },
+                    h('span', { 'aria-hidden': 'true', text: '✓' }), label);
             }
             if (!supported.has(target.name)) {
-                return h('span', { class: 'sync-badge', title: `Not installed in ${target.skills_dir}` },
-                    h('span', { 'aria-hidden': 'true', text: '○' }), target.name);
+                return h('span', { class: 'sync-badge', title: `Not installed in ${displayDir(target.skills_dir)}` },
+                    h('span', { 'aria-hidden': 'true', text: '○' }), label);
             }
             return h('button', {
                 type: 'button',
                 class: 'sync-badge',
                 dataset: { action: 'agent-sync', skill: name, agent: target.name },
-                title: `Add to ${target.name} (${target.skills_dir})`,
-                'aria-label': `Add ${name} to ${target.name}`,
-            }, h('span', { 'aria-hidden': 'true', text: '+' }), target.name);
+                title: `Add to ${label} (${displayDir(target.skills_dir)})`,
+                'aria-label': `Add ${name} to ${label}`,
+            }, h('span', { 'aria-hidden': 'true', text: '+' }), label);
         }));
     }
 
@@ -1377,15 +1626,15 @@
             try {
                 if (installed) {
                     const res = await api('/api/skills/link', { method: 'POST', body: { name, agent } });
-                    toast((res && res.message) || `Added ${name} to ${agent}`, { type: 'success' });
+                    toast((res && res.message) || `Added ${name} to ${agentLabel(agent)}`, { type: 'success' });
                 } else {
                     await installSkill({ name: (skill && skill.install) || name, agent });
-                    toast(`Installed ${name} for ${agent}`, { type: 'success' });
+                    toast(`Installed ${name} for ${agentLabel(agent)}`, { type: 'success' });
                 }
                 await refreshAfterSkillChange();
                 if (state.detailSkill === name) renderSyncBadges(name);
             } catch (err) {
-                toastError(err, `Failed to add ${name} to ${agent}`);
+                toastError(err, `Failed to add ${name} to ${agentLabel(agent)}`);
             }
         });
     }

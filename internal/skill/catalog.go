@@ -16,6 +16,9 @@ type RuleInfo struct {
 
 const formatRemediation = "Fix SKILL.md per the Agent Skills specification (https://agentskills.io/specification)."
 
+// formatSpecHint follows a specific SKILL.md fix.
+const formatSpecHint = "See https://agentskills.io/specification."
+
 // structuralChecks are built-in checks that are not line regexes.
 var structuralChecks = []RuleInfo{
 	{"SKILL-FORMAT-MISSING", SeverityWarning, CategoryFormat, "SKILL.md not found (or is not a regular file)", formatRemediation},

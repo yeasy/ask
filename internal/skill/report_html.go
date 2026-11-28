@@ -3,7 +3,6 @@ package skill
 import (
 	"fmt"
 	"html/template"
-	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -29,13 +28,14 @@ type htmlFinding struct {
 	RuleID      string
 	HelpURI     string
 	Description string
-	Remediation string
-	Location    string
-	Match       string
-	Module      string
-	Category    string
-	SuppressBy  string
-	Reason      string
+	Remediation template.HTML // escaped, with http(s) URLs as links
+	Location    template.HTML // escaped, breakable only after "/"
+	// Evidence: the source line split around the highlighted match.
+	EvBefore, EvMatch, EvAfter string
+	Module                     string
+	Category                   string
+	SuppressBy                 string
+	Reason                     string
 }
 
 type htmlModule struct {
@@ -47,33 +47,37 @@ type htmlModule struct {
 	Open     bool
 }
 
-type donutSegment struct {
-	Class  string
-	Label  string
-	Count  int
-	Dash   string
-	Offset string
+// sevShare is one segment of the severity distribution bar.
+type sevShare struct {
+	Class string
+	Pct   string // width in percent
 }
 
 type htmlData struct {
 	Target       string
+	Source       string
+	Commit       string
 	Generated    string
 	ToolVersion  string
 	Passed       bool
-	FailOn       string
+	StatusDetail string
 	MinSeverity  string
 	Critical     int
 	Warning      int
 	Info         int
 	Total        int
+	TotalLabel   string
+	ChartLabel   string
+	Shares       []sevShare
 	Suppressed   int
 	ModulesCount int
 	FilesScanned int
-	NotScanned   int
-	Donut        []donutSegment
+	ScopeLine    string
+	NotScanned   string
 	Modules      []htmlModule
 	CleanModules []string
 	SuppressedFs []htmlFinding
+	SuppLabel    string
 	Errors       []string
 }
 
@@ -88,15 +92,50 @@ func severityClass(s Severity) string {
 	}
 }
 
+// htmlLinkify escapes s for HTML, turning http(s) URLs into links. Only
+// URLs matched by mdURLRe (no quotes, spaces or angle brackets) are linked.
+func htmlLinkify(s string) template.HTML {
+	var b strings.Builder
+	for i, span := range linkSpans(ui.Sanitize(s)) {
+		esc := template.HTMLEscapeString(span)
+		if i%2 == 1 {
+			fmt.Fprintf(&b, `<a href="%s" rel="noopener noreferrer">%s</a>`, esc, esc)
+			continue
+		}
+		b.WriteString(esc)
+	}
+	return template.HTML(b.String()) // #nosec G203 -- every span is escaped above
+}
+
+// htmlLocation escapes a location and allows line breaks only after "/",
+// so file names and line numbers never wrap mid-token.
+func htmlLocation(loc string) template.HTML {
+	parts := strings.Split(ui.Sanitize(loc), "/")
+	var b strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteString("<wbr>")
+		}
+		if i < len(parts)-1 {
+			p += "/"
+		}
+		b.WriteString("<span>" + template.HTMLEscapeString(p) + "</span>")
+	}
+	return template.HTML(b.String()) // #nosec G203 -- every part is escaped above
+}
+
 func toHTMLFinding(f Finding) htmlFinding {
+	before, match, after := SplitEvidence(f)
 	hf := htmlFinding{
 		Severity:    string(f.Severity),
 		Class:       severityClass(f.Severity),
 		RuleID:      ui.Sanitize(f.RuleID),
 		Description: ui.Sanitize(f.Description),
-		Remediation: ui.Sanitize(f.Remediation),
-		Location:    ui.Sanitize(location(f)),
-		Match:       ui.Sanitize(safeMatch(f)),
+		Remediation: htmlLinkify(f.Remediation),
+		Location:    htmlLocation(location(f)),
+		EvBefore:    ui.Sanitize(before),
+		EvMatch:     ui.Sanitize(match),
+		EvAfter:     ui.Sanitize(after),
 		Module:      ui.Sanitize(f.Module),
 		Category:    f.Category,
 	}
@@ -113,32 +152,22 @@ func toHTMLFinding(f Finding) htmlFinding {
 	return hf
 }
 
-// buildDonut computes SVG stroke segments for a ring whose circumference is 100.
-func buildDonut(c, w, i int) []donutSegment {
+// severityShares computes the widths of the severity distribution bar.
+func severityShares(c, w, i int) []sevShare {
 	total := c + w + i
 	if total == 0 {
 		return nil
 	}
-	var segs []donutSegment
-	acc := 0.0
+	var out []sevShare
 	for _, s := range []struct {
-		class, label string
-		n            int
-	}{{"critical", "Critical", c}, {"warning", "Warning", w}, {"info", "Info", i}} {
-		if s.n == 0 {
-			continue
+		class string
+		n     int
+	}{{"critical", c}, {"warning", w}, {"info", i}} {
+		if s.n > 0 {
+			out = append(out, sevShare{Class: s.class, Pct: fmt.Sprintf("%.3f", float64(s.n)*100/float64(total))})
 		}
-		pct := float64(s.n) * 100 / float64(total)
-		segs = append(segs, donutSegment{
-			Class:  s.class,
-			Label:  s.label,
-			Count:  s.n,
-			Dash:   fmt.Sprintf("%.3f %.3f", pct, 100-pct),
-			Offset: fmt.Sprintf("%.3f", math.Mod(125-acc, 100)), // start at 12 o'clock
-		})
-		acc += pct
 	}
-	return segs
+	return out
 }
 
 func generateHTML(result *CheckResult, opts ReportOptions) (string, error) {
@@ -170,7 +199,7 @@ func generateHTML(result *CheckResult, opts ReportOptions) (string, error) {
 	mods := make([]htmlModule, 0, len(order))
 	for _, name := range order {
 		m := modules[name]
-		m.Open = m.Critical > 0 || m.Warning > 0
+		m.Open = m.Critical > 0 || m.Warning > 0 || len(order) == 1
 		mods = append(mods, *m)
 	}
 	sort.SliceStable(mods, func(a, b int) bool {
@@ -201,25 +230,51 @@ func generateHTML(result *CheckResult, opts ReportOptions) (string, error) {
 		errs = append(errs, ui.Sanitize(e))
 	}
 
+	total := c + w + i
+	chartLabel := "No findings"
+	if total > 0 {
+		chartLabel = fmt.Sprintf("Findings by severity: %s critical, %s, %s info", FormatCount(c), CountNoun(w, "warning", "warnings"), FormatCount(i))
+	}
+	minSev := strings.ToLower(string(opts.MinSeverity))
+	scope := scopeLine(result)
+	if moduleCount(result) <= 1 {
+		clean = nil // a single-skill report: the empty state says it all
+	}
+	notScanned := ""
+	if n := result.Stats.FilesNotScanned; n > 0 {
+		verb := "were"
+		if n == 1 {
+			verb = "was"
+		}
+		notScanned = fmt.Sprintf("%s %s not content-scanned (media, archives, links or over budget); see the findings for details.",
+			CountNoun(n, "file", "files"), verb)
+	}
+
 	data := htmlData{
 		Target:       ui.Sanitize(result.SkillName),
+		Source:       ui.Sanitize(opts.Source.Repository),
+		Commit:       ui.Sanitize(opts.Source.ShortCommit()),
 		Generated:    opts.GeneratedAt.Format("2006-01-02 15:04:05 MST"),
 		ToolVersion:  ui.Sanitize(opts.ToolVersion),
 		Passed:       Passed(result, opts.FailOn),
-		FailOn:       strings.ToLower(string(opts.FailOn)),
-		MinSeverity:  strings.ToLower(string(opts.MinSeverity)),
+		StatusDetail: StatusDetail(result, opts.FailOn),
+		MinSeverity:  minSev,
 		Critical:     c,
 		Warning:      w,
 		Info:         i,
-		Total:        c + w + i,
+		Total:        total,
+		TotalLabel:   CountNoun(total, "finding", "findings"),
+		ChartLabel:   chartLabel,
+		Shares:       severityShares(c, w, i),
 		Suppressed:   len(result.Suppressed),
-		ModulesCount: len(result.ScannedModules),
+		ModulesCount: moduleCount(result),
 		FilesScanned: result.Stats.FilesScanned,
-		NotScanned:   result.Stats.FilesNotScanned,
-		Donut:        buildDonut(c, w, i),
+		ScopeLine:    scope,
+		NotScanned:   notScanned,
 		Modules:      mods,
 		CleanModules: clean,
 		SuppressedFs: suppressed,
+		SuppLabel:    CountNoun(len(suppressed), "suppressed finding", "suppressed findings"),
 		Errors:       errs,
 	}
 
@@ -237,7 +292,10 @@ func generateHTML(result *CheckResult, opts ReportOptions) (string, error) {
 // htmlReportTemplate returns the parsed HTML report template, parsing it only once.
 func htmlReportTemplate() (*template.Template, error) {
 	htmlReportOnce.once.Do(func() {
-		htmlReportOnce.tmpl, htmlReportOnce.err = template.New("report").Parse(htmlTemplate)
+		htmlReportOnce.tmpl, htmlReportOnce.err = template.New("report").Funcs(template.FuncMap{
+			"plural": func(n int, one, many string) string { return CountNoun(n, one, many) },
+			"num":    FormatCount,
+		}).Parse(htmlTemplate)
 	})
 	return htmlReportOnce.tmpl, htmlReportOnce.err
 }
@@ -249,152 +307,169 @@ const htmlTemplate = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
 <meta name="generator" content="ASK {{.ToolVersion}}">
 <title>Security Report: {{.Target}}</title>
 <style>
 :root{
-  --bg:#f6f7f9;--surface:#fff;--text:#1d2433;--muted:#5b6474;--border:#e3e6eb;
+  --bg:#f6f7f9;--surface:#fff;--text:#1d2433;--muted:#5b6474;--faint:#8a93a3;--border:#e3e6eb;
   --critical:#b42318;--critical-bg:#fef3f2;--warning:#b54708;--warning-bg:#fffaeb;
-  --info:#175cd3;--info-bg:#eff4ff;--ok:#067647;--ok-bg:#ecfdf3;--code-bg:#f2f4f7;
+  --info:#175cd3;--info-bg:#eff4ff;--ok:#067647;--ok-bg:#ecfdf3;--code-bg:#f2f4f7;--mark:#fde68a;--mark-text:#1d2433;
   --radius:10px;--shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.1);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
 }
 @media (prefers-color-scheme:dark){:root{
-  --bg:#0f1115;--surface:#171a21;--text:#e6e8ee;--muted:#a0a7b4;--border:#2a2f3a;
+  --bg:#0f1115;--surface:#171a21;--text:#e6e8ee;--muted:#a0a7b4;--faint:#6f7787;--border:#2a2f3a;
   --critical:#ff8a80;--critical-bg:#3a1513;--warning:#ffc266;--warning-bg:#33260d;
-  --info:#8ab4ff;--info-bg:#132544;--ok:#6ce9a6;--ok-bg:#0d2b1d;--code-bg:#0b0d11;
+  --info:#8ab4ff;--info-bg:#132544;--ok:#6ce9a6;--ok-bg:#0d2b1d;--code-bg:#0b0d11;--mark:#6b4f0a;--mark-text:#fff3c4;
 }}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-main{max-width:1120px;margin:0 auto;padding:32px 24px 48px}
-a{color:var(--info)}
-a:focus-visible,summary:focus-visible{outline:3px solid var(--info);outline-offset:2px}
-header.top{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;justify-content:space-between;margin-bottom:24px}
-h1{font-size:24px;line-height:1.25;margin:0 0 4px}
-h2{font-size:18px;margin:32px 0 12px}
-.meta{color:var(--muted);font-size:13px;margin:0}
-.status{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:14px;letter-spacing:.04em;padding:8px 14px;border-radius:999px;border:1px solid currentColor}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:1120px;margin:0 auto;padding:36px 24px 48px}
+a{color:var(--info);text-underline-offset:2px}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--info);outline-offset:2px;border-radius:4px}
+code{font-family:var(--mono)}
+header.top{display:flex;gap:16px 24px;align-items:flex-start;justify-content:space-between;margin-bottom:24px}
+header.top .title{flex:1 1 auto;min-width:0}
+header.top .status{flex:none}
+@media (max-width:639px){header.top{flex-direction:column;gap:12px}}
+.eyebrow{margin:0 0 2px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+h1{font-size:26px;line-height:1.25;margin:0 0 6px;overflow-wrap:anywhere}
+h2{font-size:17px;margin:32px 0 12px;display:flex;align-items:baseline;gap:8px}
+h2 .count{font-size:13px;font-weight:500;color:var(--muted)}
+.meta{color:var(--muted);font-size:13px;margin:0;overflow-wrap:anywhere;overflow:hidden}
+.meta .items{display:flex;flex-wrap:wrap;margin-left:-15px}
+.meta .item{white-space:nowrap}
+.meta .item::before{content:"·";display:inline-block;width:15px;text-align:center;color:var(--faint)}
+.meta.origin{margin-bottom:4px}
+.meta .sep{color:var(--faint);margin:0 6px}
+.src{color:var(--text);font-weight:600}
+.src code{font-size:12px;font-weight:500;color:var(--muted);background:var(--code-bg);border:1px solid var(--border);border-radius:5px;padding:1px 5px;margin-left:2px}
+.status{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:14px;padding:8px 16px 8px 12px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.status .icon{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:currentColor;font-size:12px;line-height:1}
+.status .icon span{color:var(--surface)}
 .status.pass{color:var(--ok);background:var(--ok-bg)}
 .status.fail{color:var(--critical);background:var(--critical-bg)}
-.status small{font-weight:500;letter-spacing:0}
-.grid{display:grid;grid-template-columns:minmax(240px,320px) 1fr;gap:16px}
-@media (max-width:760px){.grid{grid-template-columns:1fr}}
+.status .detail{font-weight:500}
+.status .dot-sep{opacity:.5;font-weight:400}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:20px}
-.chart{display:flex;align-items:center;gap:20px}
-.chart svg{width:132px;height:132px;flex:none}
-.ring-bg{fill:none;stroke:var(--border);stroke-width:4}
-.seg{fill:none;stroke-width:4}
-.seg.critical{stroke:var(--critical)}.seg.warning{stroke:var(--warning)}.seg.info{stroke:var(--info)}
-.chart-total{font-size:8px;font-weight:700;fill:var(--text)}
-.chart-label{font-size:3.2px;fill:var(--muted);text-transform:uppercase;letter-spacing:.08em}
-.legend{list-style:none;margin:0;padding:0;font-size:14px}
-.legend li{display:flex;align-items:center;gap:8px;margin:4px 0}
-.dot{width:10px;height:10px;border-radius:50%;display:inline-block}
-.dot.critical{background:var(--critical)}.dot.warning{background:var(--warning)}.dot.info{background:var(--info)}
-.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0}
-.stat{border:1px solid var(--border);border-radius:8px;padding:12px 14px}
+.summary-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px;margin-bottom:10px}
+.summary-head strong{font-size:15px}
+.summary-head span{color:var(--muted);font-size:13px}
+.bar{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--border);margin-bottom:16px}
+.bar span{display:block;height:100%}
+.bar .critical{background:var(--critical)}.bar .warning{background:var(--warning)}.bar .info{background:var(--info)}
+.stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:0}
+@media (max-width:860px){.stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:480px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{border:1px solid var(--border);border-radius:8px;padding:10px 14px}
 .stat dt{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
-.stat dd{margin:2px 0 0;font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat dd{margin:2px 0 0;font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
 .stat.critical dd{color:var(--critical)}.stat.warning dd{color:var(--warning)}.stat.info dd{color:var(--info)}
+.stat.zero dd{color:var(--faint);font-weight:600}
+.note{color:var(--muted);font-size:13px;margin:12px 0 0}
 details.module{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);margin:0 0 12px;overflow:hidden}
 details.module>summary{cursor:pointer;list-style:none;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:14px 18px;font-weight:600}
 details.module>summary::-webkit-details-marker{display:none}
-details.module>summary::before{content:"";width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s;margin-right:4px}
+details.module>summary::before{content:"";width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s;margin-right:6px}
 details.module[open]>summary::before{transform:rotate(45deg)}
-details.module>summary .name{flex:1;min-width:200px;word-break:break-all}
+details.module>summary .name{flex:1;min-width:200px;overflow-wrap:anywhere}
 .badge{display:inline-block;font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;white-space:nowrap}
 .badge.critical{color:var(--critical);background:var(--critical-bg)}
 .badge.warning{color:var(--warning);background:var(--warning-bg)}
 .badge.info{color:var(--info);background:var(--info-bg)}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{text-align:left;vertical-align:top;padding:10px 18px;border-top:1px solid var(--border)}
+table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed}
+th,td{text-align:left;vertical-align:top;padding:12px 18px;border-top:1px solid var(--border)}
 th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
-td.sev{width:1%;white-space:nowrap}
-.rule{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--muted)}
-.loc{width:24%;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
-.desc{font-weight:600}
-.fix{color:var(--muted);margin-top:4px}
-pre{margin:8px 0 0;padding:8px 10px;background:var(--code-bg);border:1px solid var(--border);border-radius:6px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.empty{text-align:center;padding:36px 20px;color:var(--ok);font-weight:600}
-.clean{columns:3 220px;font-size:14px;margin:0;padding-left:18px}
+col.c-sev{width:120px}col.c-by{width:28%}
+.rule{font:12px/1.4 var(--mono);color:var(--muted);margin-top:2px}
+.loc{font:12.5px/1.5 var(--mono);color:var(--text);margin-top:4px}
+.loc span{white-space:nowrap}
+.desc{font-weight:600;overflow-wrap:anywhere}
+.fix{color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+.fix b{color:var(--text);font-weight:600}
+pre{margin:8px 0 0;padding:8px 10px;background:var(--code-bg);border:1px solid var(--border);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 var(--mono)}
+mark{background:var(--mark);color:var(--mark-text);border-radius:3px;padding:0 2px}
+.empty{display:flex;align-items:center;gap:16px}
+.empty .check{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--ok-bg);color:var(--ok);font-size:22px;font-weight:700}
+.empty strong{display:block;font-size:17px}
+.empty .scope{color:var(--muted);font-size:14px}
+.empty .note{margin-top:4px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.clean{columns:3 220px;font-size:14px;margin:0;padding-left:18px;overflow-wrap:anywhere}
 .errors{color:var(--critical)}
 footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--border);color:var(--muted);font-size:13px}
 @media print{
-  body{background:#fff;color:#000;font-size:11pt}
+  :root{--bg:#fff;--surface:#fff;--text:#000;--muted:#444;--faint:#777;--border:#ccc;--code-bg:#f5f5f5;--mark:#ffe9a8;--mark-text:#000}
+  body{background:#fff;font-size:11pt}
   main{max-width:none;padding:0}
   .card,details.module{box-shadow:none;break-inside:avoid-page}
   tr{break-inside:avoid}
   details.module>summary::before{display:none}
   a{color:#000;text-decoration:none}
+  .bar span{print-color-adjust:exact;-webkit-print-color-adjust:exact}
 }
 </style>
 </head>
 <body>
 <main>
 <header class="top">
-  <div>
-    <h1>Agent Skill Security Report</h1>
-    <p class="meta">Target: <strong>{{.Target}}</strong> · Generated {{.Generated}} by ASK {{.ToolVersion}} · Showing {{.MinSeverity}} and above</p>
+  <div class="title">
+    <p class="eyebrow">Agent skill security report</p>
+    <h1>{{.Target}}</h1>
+    {{if or .Source .Commit}}<p class="meta origin"><span class="src">{{.Source}}{{if .Commit}}{{if .Source}} {{end}}<code title="commit">@ {{.Commit}}</code>{{end}}</span></p>{{end}}
+    <p class="meta"><span class="items"><span class="item">Generated {{.Generated}} by ASK {{.ToolVersion}}</span><span class="item">Showing {{.MinSeverity}} and above</span></span></p>
   </div>
-  {{if .Passed}}<div class="status pass" role="status">PASS <small>no {{.FailOn}}+ findings</small></div>
-  {{else}}<div class="status fail" role="status">FAIL <small>{{.FailOn}}+ findings present</small></div>{{end}}
+  {{if .Passed}}<div class="status pass" role="status"><span class="icon" aria-hidden="true"><span>✓</span></span>Passed <span class="dot-sep" aria-hidden="true">·</span> <span class="detail">{{.StatusDetail}}</span></div>
+  {{else}}<div class="status fail" role="status"><span class="icon" aria-hidden="true"><span>✕</span></span>Failed <span class="dot-sep" aria-hidden="true">·</span> <span class="detail">{{.StatusDetail}}</span></div>{{end}}
 </header>
 
-<section class="grid" aria-label="Summary">
-  <div class="card chart">
-    <svg viewBox="0 0 42 42" role="img" aria-labelledby="chart-title chart-desc">
-      <title id="chart-title">Findings by severity</title>
-      <desc id="chart-desc">{{.Critical}} critical, {{.Warning}} warning, {{.Info}} info</desc>
-      <circle class="ring-bg" cx="21" cy="21" r="15.9155"/>
-      {{range .Donut}}<circle class="seg {{.Class}}" cx="21" cy="21" r="15.9155" stroke-dasharray="{{.Dash}}" stroke-dashoffset="{{.Offset}}"/>{{end}}
-      <text class="chart-total" x="21" y="22.5" text-anchor="middle">{{.Total}}</text>
-      <text class="chart-label" x="21" y="27.5" text-anchor="middle">findings</text>
-    </svg>
-    <ul class="legend">
-      <li><span class="dot critical" aria-hidden="true"></span>Critical: {{.Critical}}</li>
-      <li><span class="dot warning" aria-hidden="true"></span>Warning: {{.Warning}}</li>
-      <li><span class="dot info" aria-hidden="true"></span>Info: {{.Info}}</li>
-    </ul>
-  </div>
-  <div class="card">
-    <dl class="stats">
-      <div class="stat critical"><dt>Critical</dt><dd>{{.Critical}}</dd></div>
-      <div class="stat warning"><dt>Warning</dt><dd>{{.Warning}}</dd></div>
-      <div class="stat info"><dt>Info</dt><dd>{{.Info}}</dd></div>
-      <div class="stat"><dt>Suppressed</dt><dd>{{.Suppressed}}</dd></div>
-      <div class="stat"><dt>Modules</dt><dd>{{.ModulesCount}}</dd></div>
-      <div class="stat"><dt>Files scanned</dt><dd>{{.FilesScanned}}</dd></div>
-    </dl>
-    {{if .NotScanned}}<p class="meta">{{.NotScanned}} file(s) were not content-scanned (media, archives, links or over budget); see findings for details.</p>{{end}}
-  </div>
+{{if .Total}}<section class="card" aria-label="Summary">
+  <div class="summary-head"><strong>{{.TotalLabel}}</strong><span>{{.ScopeLine}}</span></div>
+  <div class="bar" role="img" aria-label="{{.ChartLabel}}">{{range .Shares}}<span class="{{.Class}}" style="width:{{.Pct}}%"></span>{{end}}</div>
+  <dl class="stats">
+    <div class="stat critical{{if not .Critical}} zero{{end}}"><dt>Critical</dt><dd>{{num .Critical}}</dd></div>
+    <div class="stat warning{{if not .Warning}} zero{{end}}"><dt>Warning</dt><dd>{{num .Warning}}</dd></div>
+    <div class="stat info{{if not .Info}} zero{{end}}"><dt>Info</dt><dd>{{num .Info}}</dd></div>
+    <div class="stat{{if not .Suppressed}} zero{{end}}"><dt>Suppressed</dt><dd>{{num .Suppressed}}</dd></div>
+    <div class="stat"><dt>Skills</dt><dd>{{num .ModulesCount}}</dd></div>
+    <div class="stat"><dt>Files scanned</dt><dd>{{num .FilesScanned}}</dd></div>
+  </dl>
+  {{if .NotScanned}}<p class="note">{{.NotScanned}}</p>{{end}}
 </section>
+{{else}}<section class="card empty" role="status" aria-label="Summary">
+  <span class="check" aria-hidden="true">✓</span>
+  <div><strong>No issues found</strong><span class="scope">{{.ScopeLine}}{{if .Suppressed}} · {{num .Suppressed}} suppressed{{end}}</span>{{if .NotScanned}}<p class="note">{{.NotScanned}}</p>{{end}}</div>
+</section>
+{{end}}
 
 {{if .Errors}}
 <h2>Scan errors</h2>
 <div class="card errors"><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div>
 {{end}}
 
-<h2>Findings</h2>
-{{if not .Modules}}<div class="card empty">No findings at or above {{.MinSeverity}}.</div>{{end}}
+{{if .Total}}<h2>Findings <span class="count">{{num .Total}}</span></h2>{{end}}
 {{range .Modules}}
 <details class="module"{{if .Open}} open{{end}}>
   <summary><span class="name">{{.Name}}</span>
-    {{if .Critical}}<span class="badge critical">{{.Critical}} critical</span>{{end}}
-    {{if .Warning}}<span class="badge warning">{{.Warning}} warning</span>{{end}}
-    {{if .Info}}<span class="badge info">{{.Info}} info</span>{{end}}
+    {{if .Critical}}<span class="badge critical">{{num .Critical}} critical</span>{{end}}
+    {{if .Warning}}<span class="badge warning">{{plural .Warning "warning" "warnings"}}</span>{{end}}
+    {{if .Info}}<span class="badge info">{{num .Info}} info</span>{{end}}
   </summary>
   <table>
-    <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Location</th></tr></thead>
+    <colgroup><col class="c-sev"><col></colgroup>
+    <thead{{if eq (len .Findings) 1}} class="sr-only"{{end}}><tr><th scope="col">Severity</th><th scope="col">Issue and location</th></tr></thead>
     <tbody>
     {{range .Findings}}
     <tr>
-      <td class="sev"><span class="badge {{.Class}}">{{.Severity}}</span></td>
+      <td><span class="badge {{.Class}}">{{.Severity}}</span></td>
       <td>
         <div class="desc">{{.Description}}</div>
+        <div class="loc" title="Location">{{.Location}}</div>
         <div class="rule">{{if .HelpURI}}<a href="{{.HelpURI}}">{{.RuleID}}</a>{{else}}{{.RuleID}}{{end}}{{if .Category}} · {{.Category}}{{end}}</div>
-        {{if .Remediation}}<div class="fix">{{.Remediation}}</div>{{end}}
-        {{if .Match}}<pre><code>{{.Match}}</code></pre>{{end}}
+        {{if or .EvBefore .EvMatch}}<pre><code>{{.EvBefore}}{{if .EvMatch}}<mark>{{.EvMatch}}</mark>{{end}}{{.EvAfter}}</code></pre>{{end}}
+        {{if .Remediation}}<div class="fix"><b>Fix:</b> {{.Remediation}}</div>{{end}}
       </td>
-      <td class="loc">{{.Location}}</td>
     </tr>
     {{end}}
     </tbody>
@@ -403,22 +478,22 @@ footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--border);color
 {{end}}
 
 {{if .CleanModules}}
-<h2>Clean modules</h2>
+<h2>Clean skills <span class="count">{{num (len .CleanModules)}}</span></h2>
 <div class="card"><ul class="clean">{{range .CleanModules}}<li>{{.}}</li>{{end}}</ul></div>
 {{end}}
 
 {{if .SuppressedFs}}
 <h2>Suppressed findings</h2>
 <details class="module">
-  <summary><span class="name">{{len .SuppressedFs}} suppressed finding(s)</span></summary>
+  <summary><span class="name">{{.SuppLabel}}</span></summary>
   <table>
-    <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Location</th><th scope="col">Suppressed by</th></tr></thead>
+    <colgroup><col class="c-sev"><col><col class="c-by"></colgroup>
+    <thead><tr><th scope="col">Severity</th><th scope="col">Issue and location</th><th scope="col">Suppressed by</th></tr></thead>
     <tbody>
     {{range .SuppressedFs}}
     <tr>
-      <td class="sev"><span class="badge {{.Class}}">{{.Severity}}</span></td>
-      <td><div class="desc">{{.Description}}</div><div class="rule">{{.RuleID}}</div></td>
-      <td class="loc">{{.Location}}</td>
+      <td><span class="badge {{.Class}}">{{.Severity}}</span></td>
+      <td><div class="desc">{{.Description}}</div><div class="loc">{{.Location}}</div><div class="rule">{{.RuleID}}</div></td>
       <td>{{.SuppressBy}}{{if .Reason}}<div class="fix">{{.Reason}}</div>{{end}}</td>
     </tr>
     {{end}}

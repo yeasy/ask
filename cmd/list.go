@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
@@ -107,8 +108,13 @@ func runList(cmd *cobra.Command, _ []string) {
 
 // SkillListItem represents a skill in the list output
 type SkillListItem struct {
-	Name        string   `json:"name"`
+	Name string `json:"name"`
+	// Version is what the VERSION column shows: the pinned ref, else the
+	// short commit, else the version recorded by a legacy ask.lock.
 	Version     string   `json:"version,omitempty"`
+	Ref         string   `json:"ref,omitempty"`    // requested tag/branch from ask.lock
+	Commit      string   `json:"commit,omitempty"` // full commit SHA from ask.lock
+	Source      string   `json:"source,omitempty"` // owner/repo[/path], or the local directory
 	Description string   `json:"description,omitempty"`
 	URL         string   `json:"url,omitempty"`
 	Scope       string   `json:"scope"`
@@ -121,7 +127,7 @@ func showAgentSkills(agentName, dir, scope string, jsonOutput bool) []SkillListI
 	var items []SkillListItem
 
 	if !jsonOutput {
-		fmt.Printf("%s Skills for %s (%s):\n\n", scope, agentName, dir)
+		fmt.Printf("%s skills for %s (%s):\n\n", scope, config.DisplayName(agentName), dir)
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -200,30 +206,12 @@ func showAgentSkills(agentName, dir, scope string, jsonOutput bool) []SkillListI
 		if len(rows) == 0 {
 			fmt.Println("  (none)")
 		} else {
-			nameW, verW := 4, 7
+			w := newListTable()
+			_, _ = fmt.Fprintln(w, "  NAME\tVERSION\tDESCRIPTION")
 			for _, r := range rows {
-				if len(r.name) > nameW {
-					nameW = len(r.name)
-				}
-				if len(r.version) > verW {
-					verW = len(r.version)
-				}
+				_, _ = fmt.Fprintf(w, "  %s\t%s\t%s\n", ui.Sanitize(r.name), orDash(ui.Sanitize(r.version)), orDash(ellipsize(ui.Sanitize(r.desc), 60)))
 			}
-			header := fmt.Sprintf("  %-*s  %-*s  DESCRIPTION", nameW, "NAME", verW, "VERSION")
-			fmt.Println(header)
-			fmt.Println("  " + strings.Repeat("-", len(header)-2))
-			for _, r := range rows {
-				ver := r.version
-				if ver == "" {
-					ver = "-"
-				}
-				d := r.desc
-				if d == "" {
-					d = "-"
-				}
-				d = truncateStr(d, 50)
-				fmt.Printf("  %-*s  %-*s  %s\n", nameW, ui.Sanitize(r.name), verW, ui.Sanitize(ver), ui.Sanitize(d))
-			}
+			_ = w.Flush()
 		}
 		fmt.Println()
 	}
@@ -236,7 +224,7 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 	if err != nil {
 		if !jsonOutput {
 			if os.IsNotExist(err) && !global {
-				fmt.Printf("%s Skills: No ask.yaml found. Run 'ask init' first.\n", scope)
+				fmt.Printf("%s skills: no ask.yaml found. Run 'ask init' first.\n", scope)
 				return nil
 			}
 			if !global {
@@ -248,96 +236,145 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 
 	if len(cfg.Skills) == 0 && len(cfg.SkillsInfo) == 0 {
 		if !jsonOutput {
-			fmt.Printf("%s Skills: (none)\n", scope)
+			fmt.Printf("%s skills: (none)\n", scope)
 		}
 		return nil
 	}
 
-	// Collect all skill data first
-	type skillRow struct {
-		name    string
-		version string
-		agents  []string
-		item    SkillListItem
-	}
-	var rows []skillRow
-
-	// Load the lock file of the same scope for version info
+	// Version and source come from the lock file of the same scope.
 	lockFile, _ := config.LoadLockFileByScope(global)
-	lockVersions := make(map[string]string)
+	locked := map[string]config.LockEntry{}
 	if lockFile != nil {
-		for _, entry := range lockFile.Skills {
-			lockVersions[entry.Name] = entry.Version
+		for _, e := range lockFile.Skills {
+			locked[e.Name] = e
 		}
+	}
+	itemFor := func(name, desc, url, path string) SkillListItem {
+		item := SkillListItem{Name: name, Description: desc, URL: url, Scope: scope, Agents: detectSkillAgents(name, global)}
+		if e, ok := locked[name]; ok {
+			item.Ref, item.Commit = e.Ref, e.Commit
+			item.Version = versionLabelFor(e)
+			if url == "" {
+				url, path = e.URL, e.Path
+			} else if path == "" {
+				path = e.Path
+			}
+			if item.URL == "" {
+				item.URL = e.URL
+			}
+		}
+		item.Source = sourceLabel(url, path)
+		return item
 	}
 
 	shown := make(map[string]bool)
 	for _, s := range cfg.SkillsInfo {
 		shown[s.Name] = true
-		version := lockVersions[s.Name]
-		agentList := detectSkillAgents(s.Name, global)
-		item := SkillListItem{
-			Name:        s.Name,
-			Version:     version,
-			Description: s.Description,
-			URL:         s.URL,
-			Scope:       scope,
-			Agents:      agentList,
-		}
-		items = append(items, item)
-		rows = append(rows, skillRow{name: s.Name, version: version, agents: agentList, item: item})
+		items = append(items, itemFor(s.Name, s.Description, s.URL, s.Path))
 	}
-
 	for _, s := range cfg.Skills {
 		if !shown[s] {
-			version := lockVersions[s]
-			agentList := detectSkillAgents(s, global)
-			item := SkillListItem{
-				Name:    s,
-				Version: version,
-				Scope:   scope,
-				Agents:  agentList,
-			}
-			items = append(items, item)
-			rows = append(rows, skillRow{name: s, version: version, agents: agentList, item: item})
+			shown[s] = true
+			items = append(items, itemFor(s, "", "", ""))
 		}
 	}
 
 	if !jsonOutput {
-		fmt.Printf("%s Skills:\n\n", scope)
-
-		// Calculate column widths
-		nameW, verW := 4, 7 // minimum: "NAME", "VERSION"
-		for _, r := range rows {
-			if len(r.name) > nameW {
-				nameW = len(r.name)
-			}
-			if len(r.version) > verW {
-				verW = len(r.version)
-			}
+		fmt.Printf("%s skills:\n\n", scope)
+		w := newListTable()
+		_, _ = fmt.Fprintln(w, "  NAME\tVERSION\tSOURCE\tAGENTS")
+		for _, it := range items {
+			agents := storeLess(it.Agents, global)
+			_, _ = fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", ui.Sanitize(it.Name), orDash(ui.Sanitize(it.Version)),
+				orDash(ellipsizeLeft(ui.Sanitize(it.Source), 56)), orDash(strings.Join(config.DisplayNames(agents), ", ")))
 		}
-
-		// Print header
-		header := fmt.Sprintf("  %-*s  %-*s  AGENTS", nameW, "NAME", verW, "VERSION")
-		fmt.Println(header)
-		fmt.Println("  " + strings.Repeat("-", len(header)-2))
-
-		// Print rows
-		for _, r := range rows {
-			ver := r.version
-			if ver == "" {
-				ver = "-"
-			}
-			agentStr := "-"
-			if len(r.agents) > 0 {
-				agentStr = strings.Join(r.agents, ", ")
-			}
-			fmt.Printf("  %-*s  %-*s  %s\n", nameW, ui.Sanitize(r.name), verW, ui.Sanitize(ver), agentStr)
-		}
+		_ = w.Flush()
 		fmt.Println()
 	}
 
 	return items
+}
+
+// versionLabelFor is the VERSION column for a lock entry: the requested
+// ref, else the short commit, else a legacy v1 version.
+func versionLabelFor(e config.LockEntry) string {
+	switch {
+	case e.Ref != "":
+		return e.Ref
+	case e.Commit != "":
+		return shortCommit(e.Commit)
+	default:
+		return e.Version
+	}
+}
+
+// sourceLabel formats a skill's source for display: "owner/repo/path" for
+// GitHub, "host/owner/repo/path" for other hosts, or the local directory.
+func sourceLabel(url, path string) string {
+	if url == "" {
+		return ""
+	}
+	u := strings.TrimSuffix(strings.TrimSuffix(url, "/"), ".git")
+	for _, p := range []string{"https://", "http://", "ssh://", "git@"} {
+		u = strings.TrimPrefix(u, p)
+	}
+	switch {
+	case filepath.IsAbs(url):
+		u = formatPathForDisplay(url)
+	case strings.HasPrefix(u, "github.com/") || strings.HasPrefix(u, "github.com:"):
+		u = u[len("github.com/"):]
+	default:
+		u = strings.Replace(u, ":", "/", 1)
+	}
+	if path != "" && !filepath.IsAbs(url) {
+		u += "/" + strings.Trim(filepath.ToSlash(path), "/")
+	}
+	return u
+}
+
+// storeLess drops agents that read the skills store itself (Antigravity in
+// a project): every installed skill is available to them, so listing them
+// on every row adds nothing.
+func storeLess(agents []string, global bool) []string {
+	if global {
+		return agents
+	}
+	out := make([]string, 0, len(agents))
+	for _, a := range agents {
+		if !config.UsesStore(config.AgentType(a)) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func newListTable() *tabwriter.Writer {
+	return tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+}
+
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}
+
+// ellipsize shortens s to at most n characters, ending with "…".
+func ellipsize(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return strings.TrimSpace(string(r[:n-1])) + "…"
+}
+
+// ellipsizeLeft shortens s to at most n characters, keeping the end.
+func ellipsizeLeft(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return "…" + string(r[len(r)-n+1:])
 }
 
 func registerListFlags(cmd *cobra.Command) {

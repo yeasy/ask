@@ -124,15 +124,20 @@ type Suppression struct {
 
 // Finding represents a single issue found in a skill.
 type Finding struct {
-	RuleID      string       `json:"rule_id"`
-	Severity    Severity     `json:"severity"`
-	Category    string       `json:"category,omitempty"`
-	Description string       `json:"description"`
-	Remediation string       `json:"remediation,omitempty"`
-	Module      string       `json:"module,omitempty"` // The skill or module name where this finding occurred
-	File        string       `json:"file,omitempty"`
-	Line        int          `json:"line,omitempty"`
-	Match       string       `json:"match,omitempty"` // Redacted for secrets; sanitized for display by callers
+	RuleID      string   `json:"rule_id"`
+	Severity    Severity `json:"severity"`
+	Category    string   `json:"category,omitempty"`
+	Description string   `json:"description"`
+	Remediation string   `json:"remediation,omitempty"`
+	Module      string   `json:"module,omitempty"` // The skill or module name where this finding occurred
+	File        string   `json:"file,omitempty"`
+	Line        int      `json:"line,omitempty"`
+	Match       string   `json:"match,omitempty"` // Redacted for secrets; sanitized for display by callers
+	// Snippet is the trimmed source line holding the match, bounded to 200
+	// characters centered on it, with secrets redacted. It is empty when it
+	// would equal Match. Match stays the precise matched text (highlight it
+	// within Snippet) and is what Fingerprint hashes.
+	Snippet     string       `json:"snippet,omitempty"`
 	Suppression *Suppression `json:"suppression,omitempty"`
 }
 

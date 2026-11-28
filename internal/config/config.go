@@ -54,7 +54,7 @@ type ToolTarget struct {
 func DefaultToolTargets() []ToolTarget {
 	return []ToolTarget{
 		{
-			Name:      "agent",
+			Name:      StoreTargetName,
 			SkillsDir: DefaultSkillsDir,
 			Enabled:   true,
 		},
@@ -558,7 +558,7 @@ func CreateConfigWithAgents(agents []string) error {
 	var targets []ToolTarget
 	// Always include default agent directory
 	targets = append(targets, ToolTarget{
-		Name:      "agent",
+		Name:      StoreTargetName,
 		SkillsDir: DefaultSkillsDir,
 		Enabled:   true,
 	})
@@ -670,7 +670,7 @@ func DetectExistingToolDirs(projectDir string) []ToolTarget {
 	// Check for default agent directory
 	if _, err := os.Stat(filepath.Join(projectDir, filepath.Dir(DefaultSkillsDir))); err == nil {
 		addUnique(ToolTarget{
-			Name:      "agent",
+			Name:      StoreTargetName,
 			SkillsDir: DefaultSkillsDir,
 			Enabled:   true,
 		})

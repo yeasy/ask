@@ -46,11 +46,11 @@ Use --global to check global skills.`,
 
 		// Check if skill exists
 		if _, err := os.Stat(skillPath); os.IsNotExist(err) {
-			scopeLabel := "project"
+			where, listCmd := "in this project", "ask list"
 			if global {
-				scopeLabel = "global"
+				where, listCmd = "globally", "ask list --global"
 			}
-			fmt.Printf("Skill '%s' is not installed (%s).\n", skillName, scopeLabel)
+			fmt.Fprintf(os.Stderr, "Error: %s is not installed %s.\n  Run `%s` to see installed skills, or `ask search %s` to find it.\n", skillName, where, listCmd, skillName)
 			os.Exit(1)
 		}
 
@@ -69,6 +69,7 @@ Use --global to check global skills.`,
 			Path         string   `json:"path"`
 			Scope        string   `json:"scope"`
 			Files        []string `json:"files,omitempty"`
+			Agents       []string `json:"agents,omitempty"` // agent keys whose skills directory holds the skill
 			Source       string   `json:"source,omitempty"`
 			Ref          string   `json:"ref,omitempty"`
 			Commit       string   `json:"commit,omitempty"`
@@ -119,6 +120,8 @@ Use --global to check global skills.`,
 			}
 		}
 
+		info.Agents = detectSkillAgents(skillName, global)
+
 		// List files in skill directory
 		entries, err := os.ReadDir(skillPath)
 		if err == nil {
@@ -167,6 +170,10 @@ Use --global to check global skills.`,
 			if !skill.FindSkillMD(skillPath) {
 				fmt.Println("  No SKILL.md found.")
 			}
+		}
+
+		if agents := storeLess(info.Agents, global); len(agents) > 0 {
+			fmt.Printf("  Agents:      %s\n", strings.Join(config.DisplayNames(agents), ", "))
 		}
 
 		if info.Source != "" {

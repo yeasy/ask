@@ -28,6 +28,7 @@
   --danger-color: hsl(355, 75%, 55%);
   --warning-color: hsl(40, 80%, 55%);
 
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
   --font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.3);
@@ -360,6 +361,21 @@ body {
   background-color: hsla(355, 75%, 55%, 0.1);
 }
 
+/* Destructive actions repeated on every card stay neutral until intent is
+   shown (hover/focus); the confirmation dialog carries the warning color. */
+.btn-quiet-danger {
+  color: var(--text-secondary);
+  border-color: var(--border-color);
+  background-color: transparent;
+}
+
+.btn-quiet-danger:hover,
+.btn-quiet-danger:focus-visible {
+  color: var(--danger-color);
+  border-color: var(--danger-color);
+  background-color: hsla(355, 75%, 55%, 0.1);
+}
+
 /* Skills Grid */
 .skills-grid {
   display: grid;
@@ -422,6 +438,12 @@ body {
   line-height: 1.6;
   margin-bottom: 1.5rem;
   flex: 1;
+  /* Grid cards show the first lines only; the detail view has the rest. */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .skill-actions {
@@ -529,7 +551,7 @@ body {
 .agent-path {
   font-size: 0.8rem;
   color: var(--text-secondary);
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-family: var(--font-mono);
   background: var(--bg-primary);
   padding: 0.2rem 0.4rem;
   border-radius: 4px;
@@ -662,7 +684,7 @@ tr:last-child td {
 
 .settings-value {
   color: var(--text-secondary);
-  font-family: monospace;
+  font-family: var(--font-mono);
 }
 
 /* Modals */
@@ -1097,14 +1119,32 @@ input:focus+.slider {
 .agent-item {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  /* Top-aligned, so names line up across a row even when one card has an
+     extra line ("Also used by …"). */
+  align-items: flex-start;
+  gap: 1rem;
   padding: 1.25rem;
+}
+
+.agent-item .agent-name {
+  line-height: 24px; /* the switch height, so both share a center line */
+}
+
+.agent-item .switch {
+  flex: none;
 }
 
 .agent-info {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 0.25rem;
+  min-width: 0;
+}
+
+.agent-note {
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
 
 /* ===== Responsive Design ===== */
@@ -1448,7 +1488,7 @@ button {
 }
 
 .mono {
-  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .muted {
@@ -1613,6 +1653,10 @@ button.recent-skill-card {
   gap: 0.3rem;
 }
 
+.skill-heading .skill-meta {
+  margin-top: 4px;
+}
+
 .skill-version.badge-repo {
   background-color: var(--bg-hover);
   color: var(--text-secondary);
@@ -1749,6 +1793,67 @@ button.recent-skill-card {
   border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 0.05rem 0.45rem;
+  cursor: help;
+  white-space: nowrap;
+}
+
+.num-col {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-cell {
+  white-space: nowrap;
+}
+
+.actions-col {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.repo-actions {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+}
+
+/* Quiet per-row actions: icon buttons that only gain color on hover. */
+.icon-action {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  transition: var(--transition);
+}
+
+.icon-action:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
+}
+
+.icon-action.is-danger:hover,
+.icon-action.is-danger:focus-visible {
+  color: var(--danger-color);
+  background: hsla(355, 75%, 55%, 0.12);
+}
+
+.icon-action:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* An action that does not apply to this row (e.g. syncing a registry). */
+.icon-action[aria-disabled="true"],
+.icon-action[aria-disabled="true"]:hover {
+  opacity: 0.35;
+  cursor: default;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.icon {
+  display: block;
+  flex-shrink: 0;
 }
 
 /* Modals */
@@ -1903,7 +2008,8 @@ button.recent-skill-card {
   font-size: 0.8rem;
   color: var(--text-secondary);
   background: var(--bg-card);
-  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
 .file-content-code {
@@ -1911,13 +2017,18 @@ button.recent-skill-card {
   margin: 0;
   padding: 1rem;
   overflow: auto;
-  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.5;
   color: var(--text-primary);
   white-space: pre;
   -webkit-user-select: text;
   user-select: text;
+}
+
+.file-content-code.is-prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Agent badges in the detail footer */
@@ -2009,7 +2120,7 @@ button.sync-badge:hover {
 }
 
 .scan-result-path {
-  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
@@ -2018,6 +2129,63 @@ button.sync-badge:hover {
 .scan-result-desc {
   font-size: 0.75rem;
   color: var(--text-muted);
+}
+
+.scan-result-item.is-done {
+  cursor: default;
+}
+
+.scan-result-item.is-done .scan-result-info {
+  opacity: 0.75;
+}
+
+.scan-result-status {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.scan-result-status.is-working {
+  color: var(--text-secondary);
+  border-color: var(--border-color);
+}
+
+.scan-result-status.is-ok {
+  color: var(--success-color);
+}
+
+.scan-result-status.is-warning {
+  color: var(--warning-color);
+}
+
+.scan-result-status.is-error {
+  color: var(--danger-color);
+}
+
+.scan-result-note {
+  margin-top: 0.3rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid currentColor;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.scan-result-note.is-warning {
+  color: var(--warning-color);
+}
+
+.scan-result-note.is-error {
+  color: var(--danger-color);
 }
 
 .scan-empty {
@@ -2060,7 +2228,7 @@ button.sync-badge:hover {
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--text-secondary);
   -webkit-user-select: text;
@@ -2137,7 +2305,7 @@ button.sync-badge:hover {
 }
 
 .markdown-body code {
-  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.85em;
   background: var(--bg-hover);
   padding: 0.1rem 0.35rem;
@@ -2256,7 +2424,7 @@ body.login-page {
 }
 
 .login-card code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);

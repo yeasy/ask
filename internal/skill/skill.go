@@ -2,10 +2,12 @@ package skill
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -57,66 +59,145 @@ func ParseSkillMD(skillPath string) (*Meta, error) {
 		return nil, fmt.Errorf("skill file too large: %d bytes (max %d)", fi.Size(), maxSkillFileSize)
 	}
 
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), int(maxSkillFileSize))
-	var frontmatter []string
-	inFrontmatter := false
-	closed := false
-	openLine := 0
-	lineCount := 0
-	const maxFrontmatterLines = 500 // Prevent unbounded reads from unclosed frontmatter
+	fm, err := scanFrontmatter(file, int(maxSkillFileSize))
+	if err != nil {
+		return nil, err
+	}
+	if err := fm.err(); err != nil {
+		return nil, err
+	}
+	if len(fm.lines) == 0 {
+		// No (or empty) frontmatter found, try to extract info from file content
+		return parseFromContent(skillMDPath)
+	}
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	return fm.meta()
+}
+
+// maxFrontmatterLines bounds the frontmatter read from SKILL.md, so an
+// unclosed "---" cannot make the parser consume the whole file.
+const maxFrontmatterLines = 500
+
+// frontmatter is the YAML block at the top of a SKILL.md file.
+type frontmatter struct {
+	lines    []string // YAML lines, without the BOM and CR line endings
+	openLine int      // 1-based line number of the opening "---" (0: none)
+	closed   bool     // the closing "---" was found
+	tooLong  bool     // more than maxFrontmatterLines lines without a closing "---"
+}
+
+// scanFrontmatter reads the frontmatter from the start of r. The opening
+// "---" must be on line 1 or 2. A UTF-8 byte-order mark and CRLF line
+// endings are accepted. maxLine bounds the length of one line.
+func scanFrontmatter(r io.Reader, maxLine int) (frontmatter, error) {
+	var fm frontmatter
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), max(maxLine, 64*1024))
+	lineCount := 0
+	for sc.Scan() {
+		line := sc.Text()
 		lineCount++
 		if lineCount == 1 {
 			line = strings.TrimPrefix(line, "\ufeff") // UTF-8 byte-order mark
 		}
 		line = strings.TrimSuffix(line, "\r") // CRLF line endings
 
-		// Check for frontmatter delimiters
 		if strings.TrimSpace(line) == "---" {
-			if !inFrontmatter && lineCount <= 2 {
-				inFrontmatter = true
-				openLine = lineCount
+			if fm.openLine == 0 && lineCount <= 2 {
+				fm.openLine = lineCount
 				continue
-			} else if inFrontmatter {
-				closed = true
-				break
+			} else if fm.openLine > 0 {
+				fm.closed = true
+				return fm, nil
 			}
 		}
-
-		if inFrontmatter {
-			frontmatter = append(frontmatter, line)
-			if len(frontmatter) > maxFrontmatterLines {
-				break // Frontmatter too large, likely unclosed
+		if fm.openLine > 0 {
+			fm.lines = append(fm.lines, line)
+			if len(fm.lines) > maxFrontmatterLines {
+				fm.tooLong = true
+				return fm, nil
 			}
+		} else if lineCount >= 2 {
+			return fm, nil // no frontmatter
 		}
 	}
+	return fm, sc.Err()
+}
 
-	if err := scanner.Err(); err != nil {
-		return nil, err
+// err reports an opened but unterminated frontmatter block.
+func (fm frontmatter) err() error {
+	switch {
+	case fm.openLine == 0 || fm.closed:
+		return nil
+	case fm.tooLong:
+		return fmt.Errorf("frontmatter opened with '---' on line %d exceeds %d lines (missing closing '---'?)", fm.openLine, maxFrontmatterLines)
+	default:
+		return fmt.Errorf("frontmatter opened with '---' on line %d is not closed (expected a closing '---' line within %d lines)", fm.openLine, maxFrontmatterLines)
 	}
+}
 
-	if inFrontmatter && !closed && len(frontmatter) > maxFrontmatterLines {
-		return nil, fmt.Errorf("frontmatter opened with '---' on line %d exceeds %d lines (missing closing '---'?)", openLine, maxFrontmatterLines)
-	}
-	if inFrontmatter && !closed {
-		return nil, fmt.Errorf("frontmatter opened with '---' on line %d is not closed (expected a closing '---' line within %d lines)", openLine, maxFrontmatterLines)
-	}
-
-	if len(frontmatter) == 0 {
-		// No (or empty) frontmatter found, try to extract info from file content
-		return parseFromContent(skillMDPath)
-	}
-
+// meta decodes the frontmatter YAML.
+func (fm frontmatter) meta() (*Meta, error) {
 	var meta Meta
-	yamlContent := strings.Join(frontmatter, "\n")
-	if err := yaml.Unmarshal([]byte(yamlContent), &meta); err != nil {
+	if err := yaml.Unmarshal([]byte(strings.Join(fm.lines, "\n")), &meta); err != nil {
 		return nil, fmt.Errorf("invalid YAML in frontmatter: %w", err)
 	}
-
 	return &meta, nil
+}
+
+// fieldLine returns the 1-based line number and text of the top-level
+// frontmatter key (e.g. "name"), or 0 and "" when the key is absent. For a
+// block scalar ("description: |-" and the like) it returns the first line
+// of the value instead, which says more than the indicator.
+func (fm frontmatter) fieldLine(key string) (int, string) {
+	for i, l := range fm.lines {
+		rest, ok := strings.CutPrefix(l, key)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		value, ok := strings.CutPrefix(rest, ":")
+		if !ok {
+			continue
+		}
+		if blockScalarRe.MatchString(value) {
+			for j := i + 1; j < len(fm.lines); j++ {
+				next := fm.lines[j]
+				if strings.TrimSpace(next) == "" {
+					continue
+				}
+				if next[0] != ' ' && next[0] != '\t' {
+					break // the next key: an empty block
+				}
+				return fm.openLine + 1 + j, strings.TrimSpace(next)
+			}
+		}
+		return fm.openLine + 1 + i, strings.TrimSpace(l)
+	}
+	return 0, ""
+}
+
+// blockScalarRe matches the header of a YAML literal or folded block
+// scalar after the key's colon: "|", ">-", "|+2", optionally commented.
+var blockScalarRe = regexp.MustCompile(`^[ \t]*[|>][-+0-9]*[ \t]*(?:#.*)?$`)
+
+// ParseFrontmatter parses the YAML frontmatter at the start of data, a
+// prefix of a SKILL.md file, with the same rules as ParseSkillMD (BOM and
+// CRLF tolerant; real YAML, so folded and literal block scalars work). It
+// returns nil and no error when data does not start with frontmatter, and an
+// error when the frontmatter is unterminated within data or is invalid YAML.
+func ParseFrontmatter(data []byte) (*Meta, error) {
+	fm, err := scanFrontmatter(bytes.NewReader(data), len(data))
+	if err != nil {
+		return nil, err
+	}
+	if err := fm.err(); err != nil {
+		return nil, err
+	}
+	if len(fm.lines) == 0 {
+		return nil, nil
+	}
+	return fm.meta()
 }
 
 // parseFromContent attempts to extract metadata from SKILL.md content.

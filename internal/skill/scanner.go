@@ -114,11 +114,37 @@ func (s *scanner) checkFormat(dirName string) {
 	if meta.Name != "" {
 		s.res.SkillName = meta.Name
 	}
+	fm := s.skillFrontmatter()
 	for _, ve := range ValidateMeta(meta, dirName) {
-		f := builtinFinding("SKILL-FORMAT-"+strings.ToUpper(ve.Field), "SKILL.md", 0, ve.Field, ve.Message)
-		f.Severity, f.Category, f.Remediation = formatSeverity(ve.Severity), CategoryFormat, formatRemediation
+		// Point at the offending frontmatter line; a missing field points
+		// at the opening "---".
+		line, text := fm.fieldLine(ve.Field)
+		if line == 0 {
+			line = max(fm.openLine, 1)
+		}
+		f := builtinFinding("SKILL-FORMAT-"+strings.ToUpper(ve.Field), "SKILL.md", line, truncateMatch(text), ve.Message)
+		f.Severity, f.Category = formatSeverity(ve.Severity), CategoryFormat
+		f.Remediation = formatRemediation
+		if ve.Fix != "" {
+			f.Remediation = ve.Fix + " " + formatSpecHint
+		}
 		s.add(f, nil)
 	}
+}
+
+// skillFrontmatter re-reads the frontmatter of the skill's SKILL.md (already
+// validated as a regular file) to locate fields for format findings.
+func (s *scanner) skillFrontmatter() frontmatter {
+	f, err := os.Open(filepath.Join(s.root, "SKILL.md"))
+	if err != nil {
+		return frontmatter{}
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return frontmatter{}
+	}
+	fm, _ := scanFrontmatter(io.LimitReader(f, maxSkillFileSize), int(maxSkillFileSize))
+	return fm
 }
 
 // formatSeverity maps SKILL.md validation severities onto check findings.
@@ -768,9 +794,11 @@ func (s *scanner) scanLine(l *logicalLine, st *textState) {
 	hits := append(st.dl.process(text), st.py.process(text)...)
 	for _, h := range append(hits, st.env.process(text)...) {
 		info := catalogIndex[h.ruleID]
+		last := l.segs[len(l.segs)-1]
 		f := Finding{RuleID: h.ruleID, Severity: info.Severity, Category: info.Category,
 			Description: info.Description, Remediation: info.Remediation, File: fc.rel,
-			Line: l.segs[len(l.segs)-1].line, Match: truncateMatch(h.match)}
+			Line: last.line, Match: truncateMatch(h.match)}
+		f.Snippet = snippetFor(evidenceSnippet(last.raw, h.match, 0, ""), f.Match)
 		if h.ruleID == "CMD-DOWNLOAD-EXEC" && fc.doc && isVendorInstaller(h.url) {
 			f.Severity = SeverityInfo
 		}
@@ -830,6 +858,17 @@ func (s *scanner) matchRule(r *Rule, text string, l *logicalLine, st *textState,
 				sev = a
 			}
 		}
+		// The physical source line holding the match, for the snippet.
+		textOff := off
+		if pt != nil && len(pt.text) > 0 {
+			textOff = off * len(l.text) / len(pt.text)
+		}
+		seg := l.segAt(textOff)
+		secret := ""
+		if r.Redact {
+			secret = group(subject, m, r.SecretGroup)
+		}
+		match := displayMatch(subject, m, r)
 		s.add(Finding{
 			RuleID:      r.ID,
 			Severity:    sev,
@@ -838,7 +877,8 @@ func (s *scanner) matchRule(r *Rule, text string, l *logicalLine, st *textState,
 			Remediation: r.Remediation,
 			File:        st.fc.rel,
 			Line:        line,
-			Match:       displayMatch(subject, m, r),
+			Match:       match,
+			Snippet:     snippetFor(evidenceSnippet(seg.raw, subject[m[0]:m[1]], textOff-seg.off, secret), match),
 		}, directives)
 	}
 }
@@ -1009,6 +1049,96 @@ func displayMatch(line string, m []int, rule *Rule) string {
 	return truncateMatch(strings.TrimSpace(match))
 }
 
+// snippetFor returns snippet unless it adds nothing to match.
+func snippetFor(snippet, match string) string {
+	if snippet == "" || snippet == strings.TrimSpace(match) {
+		return ""
+	}
+	return snippet
+}
+
+// snippetWindow is how much of a long line around a match is considered
+// for its snippet (redaction and centering work on this window only).
+const snippetWindow = 2048
+
+// evidenceSnippet returns the trimmed source line raw for display around a
+// match: the whole line when it fits in maxMatchDisplay characters, else
+// maxMatchDisplay characters centered on the match with "…" marking the
+// cuts. match locates the match in raw (hint, a byte offset, is used when it
+// is not found verbatim). secret, when set, is masked; all other credentials
+// are masked by RedactText before the line is cut, so a cut can never expose
+// part of a secret that redaction would no longer recognize.
+func evidenceSnippet(raw, match string, hint int, secret string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	probe := match
+	if i := strings.IndexByte(probe, 0); i >= 0 {
+		probe = probe[:i] // skeleton gap marker
+	}
+	probe = strings.TrimSpace(probe)
+	if len(probe) > 48 {
+		probe = probe[:48]
+	}
+	pos := -1
+	if probe != "" {
+		pos = strings.Index(raw, probe)
+	}
+	if pos < 0 {
+		pos = min(max(hint, 0), len(raw))
+	}
+	mlen := min(len(probe), len(raw)-pos)
+
+	lo, hi := max(pos-snippetWindow, 0), min(pos+mlen+snippetWindow, len(raw))
+	for lo > 0 && !utf8.RuneStart(raw[lo]) {
+		lo--
+	}
+	for hi < len(raw) && !utf8.RuneStart(raw[hi]) {
+		hi++
+	}
+	cutLeft, cutRight := lo > 0, hi < len(raw)
+	w := raw[lo:hi]
+	rel := pos - lo
+	if secret != "" {
+		w = strings.ReplaceAll(w, secret, RedactSecret(secret))
+	}
+	if red := RedactText(w); len(red) != len(w) {
+		rel = rel * len(red) / max(len(w), 1)
+		w = red
+	}
+	w = strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return ' '
+		}
+		return r
+	}, w)
+	trimmed := strings.TrimLeft(w, " ")
+	rel = max(rel-(len(w)-len(trimmed)), 0)
+	w = strings.TrimRight(trimmed, " ")
+	rel = min(rel, len(w))
+	for rel > 0 && rel < len(w) && !utf8.RuneStart(w[rel]) {
+		rel--
+	}
+
+	runes := []rune(w)
+	if len(runes) > maxMatchDisplay {
+		relRunes := utf8.RuneCountInString(w[:rel])
+		mRunes := min(utf8.RuneCountInString(probe), maxMatchDisplay)
+		start := relRunes - (maxMatchDisplay-mRunes)/2
+		start = min(max(start, 0), len(runes)-maxMatchDisplay)
+		end := start + maxMatchDisplay
+		cutLeft, cutRight = cutLeft || start > 0, cutRight || end < len(runes)
+		w = strings.TrimSpace(string(runes[start:end]))
+	}
+	if cutLeft {
+		w = "…" + w
+	}
+	if cutRight {
+		w += "…"
+	}
+	return w
+}
+
 func truncateMatch(s string) string {
 	if utf8.RuneCountInString(s) <= maxMatchDisplay {
 		return s
@@ -1031,14 +1161,14 @@ func (s *scanner) add(f Finding, directives map[string]string) {
 		if s.capped(s.supPerRuleFile, s.supOverflow, f) {
 			return
 		}
-		f.Match = RedactText(f.Match)
+		f.Match, f.Snippet = RedactText(f.Match), RedactText(f.Snippet)
 		s.res.Suppressed = append(s.res.Suppressed, f)
 		return
 	}
 	if s.capped(s.perRuleFile, s.overflow, f) {
 		return
 	}
-	f.Match = RedactText(f.Match)
+	f.Match, f.Snippet = RedactText(f.Match), RedactText(f.Snippet)
 	s.res.Findings = append(s.res.Findings, f)
 }
 

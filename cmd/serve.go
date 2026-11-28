@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/filesystem"
@@ -18,7 +19,13 @@ import (
 	"github.com/yeasy/ask/internal/ui"
 )
 
-const serverShutdownTimeout = 5 * time.Second
+const (
+	serverShutdownTimeout = 5 * time.Second
+
+	// loginPageLifetime is how long the browser has to load the private
+	// redirect page before it is deleted (it is also deleted on shutdown).
+	loginPageLifetime = 30 * time.Second
+)
 
 var (
 	servePort    int
@@ -43,8 +50,9 @@ Otherwise, it defaults to the current directory.
 
 The server only listens on 127.0.0.1 and is protected by a per-launch login
 link of the form http://127.0.0.1:8125/?token=<random>. The link is printed
-when the server starts (and opened in your browser unless --no-open is given);
-opening it signs the browser in with a session cookie. Without it, the page
+when the server starts and opened in your browser unless --no-open is given
+(through a short-lived private redirect file, so the token never appears on
+a process command line); opening it signs the browser in with a session cookie. Without it, the page
 only explains how to get the link, so other users of the machine cannot use
 the UI. Keep the link private. When ASK runs as a background service,
 "ask service status" prints the link.
@@ -76,7 +84,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := srv.SetProjectRoot(targetDir); err != nil {
 			return fmt.Errorf("cannot use project directory %q: %w", args[0], err)
 		}
-		fmt.Printf("📂 Project directory: %s\n", srv.ProjectRoot())
 	}
 
 	// Bind first so failures (e.g. port in use) are reported before the URL
@@ -107,14 +114,27 @@ func runServe(cmd *cobra.Command, args []string) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
-	fmt.Printf("\n🌐 ASK Web UI is ready. Open this private link to sign in:\n\n   %s\n\n", url)
-	fmt.Println("   The link is valid until the server stops; don't share it.")
-	fmt.Println("   Press Ctrl+C to stop the server")
-
-	if !noOpen {
-		if err := server.OpenBrowser(url); err != nil {
-			ui.Debug("Failed to open browser", "error", err)
+	if loginURLFile != "" {
+		// Background service: the output goes to a log file, so the secret
+		// link is kept out of it (it is in the 0600 login URL file).
+		fmt.Printf("ASK Web UI v%s listening on %s (project: %s)\n", Version, srv.URL(), srv.ProjectRoot())
+	} else {
+		printServeBanner(srv.ProjectRoot(), url)
+		if !noOpen {
+			// The browser is pointed at a private redirect file, so the
+			// token never appears on the launcher's command line.
+			page, err := server.OpenLoginPage(url, loginPageLifetime)
+			if err != nil {
+				ui.Debug("Failed to open browser", "error", err)
+				fmt.Println("  Could not open a browser; open the link above to sign in.")
+			} else {
+				defer page.Remove()
+				fmt.Println("  Opening it in your browser...")
+			}
 		}
+		fmt.Println()
+		fmt.Println("  Press Ctrl+C to stop.")
+		fmt.Println()
 	}
 
 	select {
@@ -127,7 +147,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	stop() // restore default signal handling: a second Ctrl+C exits immediately
-	ui.Info("Shutting down server...")
+	fmt.Println("\nStopping the ASK Web UI...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	defer cancel()
 	if err := srv.Stop(shutdownCtx); err != nil {
@@ -136,8 +156,25 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server error: %w", err)
 	}
-	fmt.Println("Server stopped.")
+	fmt.Println("Stopped.")
 	return nil
+}
+
+// printServeBanner prints the startup summary of `ask serve`: where it runs
+// and the private sign-in link, which is only ever written to the terminal.
+func printServeBanner(projectRoot, loginURL string) {
+	title := "ASK Web UI v" + Version
+	fmt.Printf("\n  %s\n  %s\n\n", title, strings.Repeat("─", utf8.RuneCountInString(title)))
+	printField("Project", ui.TildePath(projectRoot))
+	printField("Sign in", loginURL)
+	fmt.Println()
+	fmt.Println("  The sign-in link is private and works until the server stops; don't share it.")
+}
+
+// printField prints an aligned "  Label     value" line, as used by the
+// `ask serve` and `ask service` summaries.
+func printField(label, value string) {
+	fmt.Printf("  %-9s %s\n", label, value)
 }
 
 // removeLoginURLFile deletes the login URL file on shutdown, unless another

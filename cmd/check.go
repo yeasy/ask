@@ -248,6 +248,7 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 
 	// Resolve the target.
 	var targetPath, label string
+	var source skill.GitSource
 	remote := o.remote || (o.hasArg && isExplicitRemote(o.target))
 	switch {
 	case remote:
@@ -260,13 +261,14 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 			return exitCheckError
 		}
 		fprintf(stderr, "Fetching %s...\n", ui.Sanitize(o.target))
-		cloneRoot, dir, src, fetchErr := fetchRemoteTarget(o.target)
+		cloneRoot, dir, src, commit, fetchErr := fetchRemoteTarget(o.target)
 		if fetchErr != nil {
 			fprintf(stderr, "Error: cannot fetch %s: %v\n", ui.Sanitize(o.target), fetchErr)
 			return exitCheckError
 		}
 		defer func() { _ = os.RemoveAll(cloneRoot) }()
 		targetPath, label = dir, src.Display()
+		source = skill.GitSource{Repository: sourceLabel(src.URL, ""), Commit: commit}
 	case !o.hasArg:
 		if targetPath, err = os.Getwd(); err != nil {
 			fprintf(stderr, "Error getting current directory: %v\n", err)
@@ -293,6 +295,9 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 		return exitCheckError
 	}
 
+	if !remote {
+		source = skill.DetectGitSource(targetPath)
+	}
 	isSkill := skill.FindSkillMD(targetPath)
 	userCfg, projectCfg, err := loadCheckConfigs(o.configPath, targetPath, isSkill, remote, o.strict, stderr)
 	if err != nil {
@@ -330,7 +335,7 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 	}
 
 	filtered := filterBySeverity(result, o.severity)
-	opts := skill.ReportOptions{ToolVersion: Version, FailOn: failOn, MinSeverity: minSev, PathPrefix: sarifPathPrefix(targetPath)}
+	opts := skill.ReportOptions{ToolVersion: Version, FailOn: failOn, MinSeverity: minSev, PathPrefix: sarifPathPrefix(targetPath), Source: source}
 
 	if format == "" {
 		printConsoleReport(stdout, filtered, opts, !isSkill)
@@ -345,9 +350,7 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 				fprintf(stderr, "Error writing report to %s: %v\n", o.output, writeErr)
 				return exitCheckError
 			}
-			c, w, i := filtered.CountBySeverity()
-			fprintf(stderr, "%s report saved to %s (%d critical, %d warning, %d info, %d suppressed)\n",
-				strings.ToUpper(format), o.output, c, w, i, len(filtered.Suppressed))
+			fprintf(stderr, "%s report written to %s · %s\n", strings.ToUpper(format), o.output, countsLine(filtered))
 		} else {
 			fprintln(stdout, content)
 		}
@@ -355,7 +358,8 @@ func executeCheck(o checkOptions, stdout, stderr io.Writer) int {
 
 	switch {
 	case len(result.Errors) > 0:
-		fprintf(stderr, "Error: %d skill(s) or director(ies) could not be scanned.\n", len(result.Errors))
+		fprintf(stderr, "Error: %s could not be scanned; see the scan errors above.\n",
+			skill.CountNoun(len(result.Errors), "skill or directory", "skills or directories"))
 		return exitCheckError
 	case result.Incomplete:
 		fprintf(stderr, "Error: the scan is incomplete (unreadable content, scan budget, file limit or timeout); see the SCAN-* findings.\n")
@@ -386,7 +390,7 @@ func statErrText(err error) string {
 // syntax as ask install) and fetches only the requested directory at the
 // requested ref into a temporary directory. It returns that directory's
 // root (to remove afterwards) and the directory to scan.
-func fetchRemoteTarget(input string) (cloneRoot, dir string, src repository.Source, err error) {
+func fetchRemoteTarget(input string) (cloneRoot, dir string, src repository.Source, commit string, err error) {
 	cfg, cfgErr := config.LoadConfig()
 	if cfgErr != nil || cfg == nil {
 		def := config.DefaultConfig()
@@ -397,14 +401,14 @@ func fetchRemoteTarget(input string) (cloneRoot, dir string, src repository.Sour
 	resolver := repository.NewResolver(cfg)
 	resolver.AllowRemote = false // bare names must be known locally; no registry lookups
 	if src, err = resolver.Resolve(ctx, input); err != nil {
-		return "", "", src, err
+		return "", "", src, "", err
 	}
 	if src.IsLocal() {
-		return "", "", src, fmt.Errorf("%s is a local directory; pass it without --remote", src.URL)
+		return "", "", src, "", fmt.Errorf("%s is a local directory; pass it without --remote", src.URL)
 	}
 	tmp, err := os.MkdirTemp("", "ask-check-*")
 	if err != nil {
-		return "", "", src, err
+		return "", "", src, "", err
 	}
 	var paths []string
 	if src.Path != "" {
@@ -415,29 +419,29 @@ func fetchRemoteTarget(input string) (cloneRoot, dir string, src repository.Sour
 	if src.Private {
 		creds = src.Credentials()
 	}
-	_, err = git.Fetch(ctx, git.FetchOptions{URL: src.URL, Ref: src.Ref, Paths: paths, Dest: dest, Auth: creds})
+	commit, err = git.Fetch(ctx, git.FetchOptions{URL: src.URL, Ref: src.Ref, Paths: paths, Dest: dest, Auth: creds})
 	if err != nil && creds == nil && git.IsAuthError(err) {
 		if c := src.Credentials(); c != nil {
 			_ = os.RemoveAll(dest)
-			_, err = git.Fetch(ctx, git.FetchOptions{URL: src.URL, Ref: src.Ref, Paths: paths, Dest: dest, Auth: c})
+			commit, err = git.Fetch(ctx, git.FetchOptions{URL: src.URL, Ref: src.Ref, Paths: paths, Dest: dest, Auth: c})
 		}
 	}
 	if err != nil {
 		_ = os.RemoveAll(tmp)
-		return "", "", src, err
+		return "", "", src, "", err
 	}
 	dir = dest
 	if src.Path != "" {
 		if dir, err = git.ContainedPath(dest, src.Path); err != nil {
 			_ = os.RemoveAll(tmp)
-			return "", "", src, err
+			return "", "", src, "", err
 		}
 		if fi, statErr := os.Stat(dir); statErr != nil || !fi.IsDir() {
 			_ = os.RemoveAll(tmp)
-			return "", "", src, fmt.Errorf("path %s not found in %s", src.Path, src.Display())
+			return "", "", src, "", fmt.Errorf("path %s not found in %s", src.Path, src.Display())
 		}
 	}
-	return tmp, dir, src, nil
+	return tmp, dir, src, commit, nil
 }
 
 // sarifPathPrefix returns targetPath relative to the root GitHub code
@@ -552,12 +556,7 @@ func formatPathForDisplay(path string) string {
 		}
 	}
 
-	home, err := os.UserHomeDir()
-	if err == nil && strings.HasPrefix(path, home) {
-		return "~" + strings.TrimPrefix(path, home)
-	}
-
-	return path
+	return ui.TildePath(path)
 }
 
 // installedSkillRoots returns the directories where skills are installed for
@@ -690,32 +689,37 @@ func severityLabel(s skill.Severity) string {
 // printConsoleReport prints a human-readable report. All untrusted text is
 // sanitized so file content cannot inject terminal escape sequences.
 func printConsoleReport(w io.Writer, result *skill.CheckResult, opts skill.ReportOptions, project bool) {
-	title := ui.Sanitize(result.SkillName)
+	faint := color.New(color.Faint).SprintFunc()
+	header := "Security report for " + color.CyanString(ui.Sanitize(result.SkillName))
 	if project {
-		fprintf(w, "\nSecurity report for %s (%d skill(s))\n", color.CyanString(title), len(result.ScannedModules))
-	} else {
-		fprintf(w, "\nSecurity report for %s\n", color.CyanString(title))
+		header += " (" + skill.CountNoun(len(result.ScannedModules), "skill", "skills") + ")"
 	}
+	if src := opts.Source.String(); src != "" {
+		header += faint(" · " + ui.Sanitize(src))
+	}
+	fprintf(w, "\n%s\n", header)
 	rule := strings.Repeat("─", 60)
 	fprintln(w, rule)
 
+	const indent = "         "
 	findings := sortFindingsForConsole(result.Findings)
 	if len(findings) == 0 {
-		fprintf(w, "%s No findings at or above %s.\n", color.GreenString("✓"), strings.ToLower(string(opts.MinSeverity)))
+		fprintf(w, "%s No issues found at or above %s.\n", color.GreenString("✓"), strings.ToLower(string(opts.MinSeverity)))
 	}
 	currentModule := ""
+	highlight := color.New(color.Bold, color.Underline).SprintFunc()
 	for _, f := range findings {
 		if project && f.Module != currentModule {
 			currentModule = f.Module
 			fprintf(w, "\n%s\n", color.New(color.Bold).Sprint(ui.Sanitize(currentModule)))
 		}
-		fprintf(w, "%s %s %s\n", severityLabel(f.Severity), color.New(color.Faint).Sprint(ui.Sanitize(f.RuleID)), ui.Sanitize(f.Description))
-		fprintf(w, "         at %s\n", ui.Sanitize(consoleLocation(f)))
-		if f.Match != "" {
-			fprintf(w, "         match: %s\n", ui.Sanitize(f.Match))
+		fprintf(w, "%s %s %s\n", severityLabel(f.Severity), faint(ui.Sanitize(f.RuleID)), ui.Sanitize(f.Description))
+		fprintf(w, "%sat %s\n", indent, ui.Sanitize(consoleLocation(f)))
+		if before, match, after := skill.SplitEvidence(f); before+match+after != "" {
+			fprintf(w, "%s%s %s%s%s\n", indent, faint("│"), ui.Sanitize(before), highlight(ui.Sanitize(match)), ui.Sanitize(after))
 		}
 		if f.Remediation != "" && f.Severity != skill.SeverityInfo {
-			fprintf(w, "         fix: %s\n", ui.Sanitize(f.Remediation))
+			fprintf(w, "%sfix: %s\n", indent, ui.Sanitize(f.Remediation))
 		}
 	}
 
@@ -737,10 +741,10 @@ func printConsoleReport(w io.Writer, result *skill.CheckResult, opts skill.Repor
 	}
 
 	if len(result.Suppressed) > 0 {
-		fprintf(w, "\nSuppressed (%d):\n", len(result.Suppressed))
+		fprintf(w, "\nSuppressed (%s):\n", skill.FormatCount(len(result.Suppressed)))
 		for i, f := range sortFindingsForConsole(result.Suppressed) {
 			if i == 10 {
-				fprintf(w, "  … %d more (use --format json to list all)\n", len(result.Suppressed)-10)
+				fprintf(w, "  … %s more (use --format json to list all)\n", skill.FormatCount(len(result.Suppressed)-10))
 				break
 			}
 			by := ""
@@ -758,14 +762,26 @@ func printConsoleReport(w io.Writer, result *skill.CheckResult, opts skill.Repor
 	}
 
 	fprintln(w, rule)
-	c, wn, i := result.CountBySeverity()
-	fprintf(w, "Summary: %d critical, %d warning, %d info · %d suppressed · %d file(s) scanned\n",
-		c, wn, i, len(result.Suppressed), result.Stats.FilesScanned)
+	fprintf(w, "Summary: %s · %s scanned\n", countsLine(result), skill.CountNoun(result.Stats.FilesScanned, "file", "files"))
 	if skill.Passed(result, opts.FailOn) {
-		fprintf(w, "Result: %s\n", color.GreenString("PASS"))
+		fprintf(w, "Result:  %s · %s\n", color.GreenString("PASS"), skill.StatusDetail(result, opts.FailOn))
 	} else {
-		fprintf(w, "Result: %s (findings at or above %s)\n", color.RedString("FAIL"), strings.ToLower(string(opts.FailOn)))
+		fprintf(w, "Result:  %s · %s\n", color.RedString("FAIL"), skill.StatusDetail(result, opts.FailOn))
 	}
+}
+
+// countsLine summarizes findings: "1 critical, 2 warnings, 0 info · 0 suppressed",
+// or "no findings" (plus any suppressed count) for a clean result.
+func countsLine(result *skill.CheckResult) string {
+	n := skill.FormatCount
+	if len(result.Findings) == 0 {
+		if s := len(result.Suppressed); s > 0 {
+			return "no findings · " + n(s) + " suppressed"
+		}
+		return "no findings"
+	}
+	c, wn, i := result.CountBySeverity()
+	return fmt.Sprintf("%s critical, %s, %s info · %s suppressed", n(c), skill.CountNoun(wn, "warning", "warnings"), n(i), n(len(result.Suppressed)))
 }
 
 func consoleLocation(f skill.Finding) string {

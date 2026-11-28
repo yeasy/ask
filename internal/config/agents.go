@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // AgentType represents a supported AI coding agent
@@ -54,7 +55,7 @@ const (
 
 // AgentConfig holds directory paths for an agent
 type AgentConfig struct {
-	Name       string   // Display name
+	Name       string   // Display name with the product's own capitalization (see DisplayName)
 	ProjectDir string   // Project-level skills directory (e.g., ".claude/skills")
 	GlobalDir  string   // User-level skills directory (e.g., "~/.claude/skills")
 	Aliases    []string // Alternative names for this agent
@@ -63,7 +64,7 @@ type AgentConfig struct {
 // SupportedAgents maps agent types to their configurations
 var SupportedAgents = map[AgentType]AgentConfig{
 	AgentClaude: {
-		Name:       "Claude",
+		Name:       "Claude Code",
 		ProjectDir: ".claude/skills",
 		GlobalDir:  ".claude/skills", // Will be prefixed with home dir
 		Aliases:    []string{"claude-code"},
@@ -123,7 +124,7 @@ var SupportedAgents = map[AgentType]AgentConfig{
 		Aliases:    []string{},
 	},
 	AgentKilo: {
-		Name:       "Kilo",
+		Name:       "Kilo Code",
 		ProjectDir: ".kilocode/skills",
 		GlobalDir:  ".kilocode/skills",
 		Aliases:    []string{"kilocode"},
@@ -135,7 +136,7 @@ var SupportedAgents = map[AgentType]AgentConfig{
 		Aliases:    []string{"kiro-cli"},
 	},
 	AgentRoo: {
-		Name:       "Roo",
+		Name:       "Roo Code",
 		ProjectDir: ".roo/skills",
 		GlobalDir:  ".roo/skills",
 		Aliases:    []string{},
@@ -147,13 +148,13 @@ var SupportedAgents = map[AgentType]AgentConfig{
 		Aliases:    []string{},
 	},
 	AgentDroid: {
-		Name:       "Droid",
+		Name:       "Factory Droid",
 		ProjectDir: ".factory/skills",
 		GlobalDir:  ".factory/skills",
 		Aliases:    []string{},
 	},
 	AgentClawdBot: {
-		Name:       "ClawdBot",
+		Name:       "Clawdbot",
 		ProjectDir: "skills",
 		GlobalDir:  ".clawdbot/skills",
 		Aliases:    []string{},
@@ -176,6 +177,48 @@ var SupportedAgents = map[AgentType]AgentConfig{
 		GlobalDir:  ".openclaw/workspace/skills",
 		Aliases:    []string{"openclaw-ai"},
 	},
+}
+
+// StoreTargetName is the tool-target name ask.yaml uses for the shared
+// project skills store (DefaultSkillsDir, ".agent/skills"). It is not an
+// agent: every installed skill lives there and agent directories link to it.
+const StoreTargetName = "agent"
+
+// StoreDisplayName is how the shared project skills store is shown to users.
+const StoreDisplayName = "Project (" + DefaultSkillsDir + ")"
+
+// DisplayName returns the human-readable name for an agent or tool-target
+// name as stored in ask.yaml or typed on the command line: agent keys and
+// aliases map to the product name with its own capitalization ("claude" and
+// "claude-code" -> "Claude Code", "copilot" -> "GitHub Copilot"), and the
+// shared store target "agent" maps to StoreDisplayName. Matching is
+// case-insensitive; unknown names are returned unchanged.
+func DisplayName(name string) string {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == StoreTargetName {
+		return StoreDisplayName
+	}
+	if t, ok := ResolveAgentType(key); ok {
+		return SupportedAgents[t].Name
+	}
+	return name
+}
+
+// DisplayNames maps DisplayName over names, preserving order.
+func DisplayNames(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = DisplayName(n)
+	}
+	return out
+}
+
+// UsesStore reports whether agent's project skills directory is the shared
+// project store itself (Antigravity reads .agent/skills), so it never needs
+// a link of its own in a project.
+func UsesStore(agent AgentType) bool {
+	ac, ok := SupportedAgents[agent]
+	return ok && ac.ProjectDir == DefaultSkillsDir
 }
 
 // GetSupportedAgentNames returns a list of all supported agent type names

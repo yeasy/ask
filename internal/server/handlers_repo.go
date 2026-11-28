@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yeasy/ask/internal/cache"
 )
@@ -18,6 +19,9 @@ type RepoInfo struct {
 	Type  string `json:"type"`
 	URL   string `json:"url"`
 	Stars int    `json:"stars"`
+	// LastSynced is when `ask repo sync` last fetched the repository (from
+	// the repository index); omitted when it was never synced.
+	LastSynced *time.Time `json:"last_synced,omitempty"`
 }
 
 func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
@@ -34,26 +38,35 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Star counts come from the repository index written by `ask repo sync`.
-	stars := make(map[string]int)
+	// Star counts and sync times come from the repository index written by
+	// `ask repo sync`.
+	indexed := make(map[string]cache.RepoInfo)
 	if rc, err := cache.NewReposCache(); err == nil {
 		infos, _ := rc.LoadIndex() // the index may not exist yet
 		for _, ri := range infos {
-			stars[ri.Name] = ri.Stars
+			indexed[ri.Name] = ri
 		}
 	}
 
 	repos := make([]RepoInfo, 0, len(cfg.Repos))
 	for _, repo := range cfg.Repos {
 		displayURL := repo.URL
-		if !strings.HasPrefix(repo.URL, "https://") {
-			// owner/repo[/path] shorthand -> https://github.com/owner/repo
-			if web := githubRepoWebURL(repo.URL); web != "" && repo.Type != "topic" {
+		if repo.Type != "topic" && !strings.HasPrefix(repo.URL, "https://") {
+			// owner/repo[/path] shorthand -> its page on github.com
+			if web := githubBrowseURL(repo.URL, repo.Type == "registry"); web != "" {
+				displayURL = web
+			} else if web := githubRepoWebURL(repo.URL); web != "" {
 				displayURL = web
 			}
 		}
 		info := RepoInfo{Name: repo.Name, Type: repo.Type, URL: displayURL}
-		info.Stars = stars[repo.Name]
+		if ri, ok := indexed[repo.Name]; ok {
+			info.Stars = ri.Stars
+			if !ri.LastSyncedAt.IsZero() {
+				t := ri.LastSyncedAt.UTC()
+				info.LastSynced = &t
+			}
+		}
 		repos = append(repos, info)
 	}
 

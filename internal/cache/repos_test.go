@@ -118,20 +118,30 @@ func TestExtractDescription(t *testing.T) {
 		}
 	})
 
-	t.Run("file larger than maxDescriptionFileSize", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "SKILL.md")
-		// Create a file larger than 8192 bytes
-		content := "---\ndescription: \"should not be read\"\n---\n" + strings.Repeat("x", maxDescriptionFileSize+1)
-		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
-			t.Fatal(err)
-		}
-
-		got := extractDescription(path)
-		if got != "" {
-			t.Errorf("extractDescription() = %q, want empty string for oversized file", got)
-		}
-	})
+	cases := []struct {
+		name, content, want string
+	}{
+		{"large file (description in frontmatter)", "---\nname: big\ndescription: Read it anyway\n---\n" + strings.Repeat("body text\n", 4000), "Read it anyway"},
+		{"folded block scalar", "---\nname: x\ndescription: >\n  Folded across\n  two lines.\n---\n", "Folded across two lines."},
+		{"folded strip block scalar", "---\ndescription: >-\n  Folded, stripped\n---\n", "Folded, stripped"},
+		{"literal block scalar", "---\ndescription: |-\n  Line one\n  Line two\n---\n", "Line one Line two"},
+		{"CRLF line endings", "---\r\nname: x\r\ndescription: Windows file\r\n---\r\n# Body\r\n", "Windows file"},
+		{"UTF-8 BOM", "\ufeff---\ndescription: With BOM\n---\n", "With BOM"},
+		{"nested key named description is ignored", "---\nmetadata:\n  description: nested\n---\n", ""},
+		{"unclosed frontmatter", "---\ndescription: never closed\n# Body\n", ""},
+		{"frontmatter beyond the read limit", "---\nname: x\n" + strings.Repeat("# filler comment line\n", 4000) + "description: too far\n---\n", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "SKILL.md")
+			if err := os.WriteFile(path, []byte(tc.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if got := extractDescription(path); got != tc.want {
+				t.Errorf("extractDescription() = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestGetCachedRepos(t *testing.T) {

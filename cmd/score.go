@@ -27,7 +27,8 @@ var scoreCmd = &cobra.Command{
 
 The score ranges from 0-100 with grades A/B/C/D/F (A >= 90, B >= 80,
 C >= 70, D >= 60). Any CRITICAL security finding forces grade F. When
-publisher information is unavailable (local skills) that category is shown
+publisher information is unavailable (local or non-GitHub sources, or the
+GitHub API cannot be reached) that category is shown
 as "n/a (unknown, not counted)" and does not lower the score.
 
 Remote sources are fetched only when asked for explicitly: an https:// URL,
@@ -88,12 +89,14 @@ func resolveScoreTarget(target string, remote bool) (dir string, publisher *skil
 		return "", nil, cleanup, exitCheckError
 	}
 	fmt.Fprintf(os.Stderr, "Fetching %s...\n", ui.Sanitize(target))
-	root, dir, src, err := fetchRemoteTarget(target)
+	root, dir, src, _, err := fetchRemoteTarget(target)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: cannot fetch %s: %v\n", ui.Sanitize(target), err)
 		return "", nil, cleanup, exitCheckError
 	}
-	if src.Host == "" || src.Host == "github.com" {
+	// Publisher signals come from the GitHub API; other hosts and local
+	// sources have none (the category is then not counted).
+	if strings.EqualFold(src.Host, "github.com") && !src.IsLocal() && !strings.HasPrefix(src.URL, "file://") && src.Owner != "" && src.Repo != "" {
 		publisher = fetchPublisherInfo(src.Owner + "/" + src.Repo)
 	}
 	return dir, publisher, func() { _ = os.RemoveAll(root) }, 0
@@ -401,22 +404,27 @@ func fetchPublisherInfo(target string) *skill.PublisherInfo {
 	owner := parts[0]
 	repo := parts[1]
 
-	info := &skill.PublisherInfo{
-		Owner: owner,
+	if owner == "" || repo == "" || config.IsOffline() {
+		return nil
 	}
 
-	// Fetch repo metadata via GitHub API
-	client := github.NewClient()
-	repoInfo, err := client.GetRepoInfo(owner, repo)
-	if err == nil {
-		info.RepoStars = repoInfo.Stars
-		info.IsOrg = repoInfo.IsOrg
-		info.HasLicense = repoInfo.HasLicense
-		info.AccountAge = repoInfo.OwnerAge
-		info.RepoForks = repoInfo.Forks
+	// Fetch repo metadata via GitHub API. Without it (rate limit, offline,
+	// proxy) the publisher is unknown: return nil so the category is not
+	// counted, rather than scoring an unknown publisher as 0 stars / 0 years,
+	// which would make the grade depend on network luck.
+	repoInfo, err := github.NewClient().GetRepoInfo(owner, repo)
+	if err != nil || repoInfo == nil {
+		ui.Debug(fmt.Sprintf("publisher info for %s/%s unavailable: %v", owner, repo, err))
+		return nil
 	}
-
-	return info
+	return &skill.PublisherInfo{
+		Owner:      owner,
+		RepoStars:  repoInfo.Stars,
+		IsOrg:      repoInfo.IsOrg,
+		HasLicense: repoInfo.HasLicense,
+		AccountAge: repoInfo.OwnerAge,
+		RepoForks:  repoInfo.Forks,
+	}
 }
 
 func init() {

@@ -383,7 +383,7 @@ func scorePublisherCategory(publisher *PublisherInfo) ScoreCategory {
 
 	if publisher == nil {
 		cat.Skipped = true
-		cat.Details = "Not evaluated: no publisher information (local skill); excluded from the total"
+		cat.Details = "Not evaluated: no publisher information (local source, non-GitHub host, or GitHub API unavailable); excluded from the total"
 		return cat
 	}
 

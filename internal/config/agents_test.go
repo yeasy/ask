@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -200,4 +201,57 @@ func TestGetAgentSkillsDir(t *testing.T) {
 			t.Error("Expected error for unsupported agent, got nil")
 		}
 	})
+}
+
+func TestDisplayName(t *testing.T) {
+	cases := map[string]string{
+		"claude":             "Claude Code",
+		"claude-code":        "Claude Code",
+		"CLAUDE":             "Claude Code",
+		"copilot":            "GitHub Copilot",
+		"github-copilot":     "GitHub Copilot",
+		"gemini":             "Gemini CLI",
+		"antigravity":        "Antigravity",
+		"gemini-antigravity": "Antigravity",
+		"opencode":           "OpenCode",
+		"openclaw":           "OpenClaw",
+		"codebuddy":          "CodeBuddy",
+		"kilo":               "Kilo Code",
+		"roo":                "Roo Code",
+		"agents":             "Amp",
+		StoreTargetName:      StoreDisplayName,
+		"my-custom-target":   "my-custom-target",
+	}
+	for in, want := range cases {
+		if got := DisplayName(in); got != want {
+			t.Errorf("DisplayName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if StoreDisplayName != "Project (.agent/skills)" {
+		t.Errorf("StoreDisplayName = %q", StoreDisplayName)
+	}
+	if got := DisplayNames([]string{"cursor", "windsurf"}); len(got) != 2 || got[0] != "Cursor" || got[1] != "Windsurf" {
+		t.Errorf("DisplayNames = %v", got)
+	}
+	// Every agent has a display name.
+	for name, ac := range SupportedAgents {
+		if strings.TrimSpace(ac.Name) == "" {
+			t.Errorf("agent %s has no display name", name)
+		}
+	}
+}
+
+func TestUsesStore(t *testing.T) {
+	if !UsesStore(AgentAntigravity) {
+		t.Error("Antigravity reads .agent/skills, the shared store")
+	}
+	for name := range SupportedAgents {
+		if name != AgentAntigravity && UsesStore(name) {
+			t.Errorf("%s should not use the store directory", name)
+		}
+	}
+	// The default tool target is the store and is labeled consistently.
+	if dt := DefaultToolTargets(); len(dt) != 1 || dt[0].Name != StoreTargetName || dt[0].SkillsDir != DefaultSkillsDir {
+		t.Errorf("DefaultToolTargets = %+v", dt)
+	}
 }

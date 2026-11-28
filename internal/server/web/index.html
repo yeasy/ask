@@ -228,7 +228,10 @@
                         <svg class="refresh-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                         <span data-i18n="refresh_btn">Refresh</span>
                     </button>
-                    <button type="button" class="btn btn-secondary" data-action="sync-all" data-i18n="sync_all_btn">Sync All</button>
+                    <button type="button" class="btn btn-secondary" data-action="sync-all">
+                        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                        <span data-i18n="sync_all_btn">Sync All</span>
+                    </button>
                     <button type="button" class="btn btn-primary" data-action="open-add-repo" data-i18n="add_repo_btn">Add Repository</button>
                 </div>
             </div>
@@ -238,9 +241,10 @@
                     <thead>
                         <tr>
                             <th scope="col" data-i18n="table_name">Name</th>
-                            <th scope="col" data-i18n="table_url">URL</th>
-                            <th scope="col" data-i18n="table_stars">Stars</th>
-                            <th scope="col" data-i18n="table_actions">Actions</th>
+                            <th scope="col" data-i18n="table_url">Source</th>
+                            <th scope="col" class="num-col" data-i18n="table_stars">Stars</th>
+                            <th scope="col" data-i18n="table_synced">Last synced</th>
+                            <th scope="col" class="actions-col"><span class="sr-only" data-i18n="table_actions">Actions</span></th>
                         </tr>
                     </thead>
                     <tbody></tbody>
@@ -371,7 +375,7 @@
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="add-repo-title" data-submit="add-repo">
             <div class="modal-header">
                 <h2 class="modal-title" id="add-repo-title" data-i18n="modal_add_repo_title">Add Repository</h2>
-                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close" title="Close">✕</button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
@@ -392,7 +396,7 @@
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="install-title" data-submit="install">
             <div class="modal-header">
                 <h2 class="modal-title" id="install-title" data-i18n="modal_install_skill_title">Install Skill</h2>
-                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close" title="Close">✕</button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
@@ -418,7 +422,7 @@
         <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="scan-title">
             <div class="modal-header">
                 <h2 class="modal-title" id="scan-title">Scan Local Skills</h2>
-                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close" title="Close">✕</button>
             </div>
             <div class="modal-body">
                 <form class="form-group" data-submit="scan">
@@ -427,7 +431,7 @@
                         <input type="text" id="scan-path" class="text-input" placeholder="~/skills" autocomplete="off" spellcheck="false" required>
                         <button type="submit" class="btn btn-primary" id="scan-btn">Scan</button>
                     </div>
-                    <p class="form-hint">Folders containing a SKILL.md (up to 3 levels deep) are listed. Paths must be inside your home or project directory.</p>
+                    <p class="form-hint">Folders containing a SKILL.md (up to 3 levels deep) are listed. Paths must be inside your home or project directory. Imports go through the same trust check as <code>ask skill install</code> and are recorded in ask.lock.</p>
                 </form>
                 <div id="scan-results-area" class="scan-results" hidden>
                     <div class="scan-results-header">
@@ -453,7 +457,7 @@
                     <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-detail-tab="info" data-action="detail-tab">Info</button>
                     <button type="button" class="tab-btn" role="tab" aria-selected="false" data-detail-tab="files" data-action="detail-tab">Files</button>
                 </div>
-                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close" title="Close">✕</button>
             </div>
             <div class="detail-body">
                 <div id="detail-tab-info" class="detail-panel" role="tabpanel">

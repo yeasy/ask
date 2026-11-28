@@ -423,7 +423,7 @@ func (p *plan) compareWithLock(name string, req *Request) (*Result, string, erro
 		case !exists:
 			return nil, "", &ConflictError{Msg: fmt.Sprintf("ask.lock records a different skill named %q (from %s); refusing to replace it with %s. Run `ask lock-install` to restore the locked one, or use --force to replace it", name, displayLocked(entry), src.Display())}
 		default:
-			return nil, "", &ConflictError{Msg: fmt.Sprintf("a different skill named %q is already installed from %s; refusing to replace it with %s. Uninstall it first (ask uninstall --all %s) or use --force to replace it", name, displayLocked(entry), src.Display(), name)}
+			return nil, "", &ConflictError{Msg: fmt.Sprintf("a different skill named %q is already installed from %s; refusing to replace it with %s. Uninstall it first (ask uninstall %s) or use --force to replace it", name, displayLocked(entry), src.Display(), name)}
 		}
 	}
 	if !sameVersion {

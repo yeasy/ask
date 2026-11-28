@@ -414,10 +414,14 @@ func checkAgentDirectories() DoctorResult {
 	detected := config.DetectExistingToolDirs(cwd)
 	if len(detected) > 0 {
 		for _, t := range detected {
+			msg := fmt.Sprintf("%s detected (%s)", config.DisplayName(t.Name), t.SkillsDir)
+			if t.Name == config.StoreTargetName {
+				msg = fmt.Sprintf("Skills store present (%s)", t.SkillsDir)
+			}
 			result.Children = append(result.Children, CheckItem{
 				Name:    t.Name,
 				Status:  "ok",
-				Message: fmt.Sprintf("%s detected (%s)", t.Name, t.SkillsDir),
+				Message: msg,
 			})
 		}
 	} else {

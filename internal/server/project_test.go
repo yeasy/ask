@@ -222,8 +222,37 @@ func TestConfigReportsAllAgents(t *testing.T) {
 	if info.ProjectRoot != home {
 		t.Errorf("project_root = %s, want %s", info.ProjectRoot, home)
 	}
-	if len(info.AgentTargets) != len(config.GetSupportedAgentNames())+1 { // + default "agent"
-		t.Errorf("agent_targets has %d entries, want every supported agent plus the default", len(info.AgentTargets))
+	if info.ProjectRootDisplay != "~" {
+		t.Errorf("project_root_display = %q, want ~ (the project is the home directory)", info.ProjectRootDisplay)
+	}
+	// One entry per skills directory: every supported agent plus the shared
+	// store, with agents that read the store folded into its entry.
+	dirs := map[string]bool{config.DefaultSkillsDir: true}
+	for _, n := range config.GetSupportedAgentNames() {
+		dirs[config.SupportedAgents[config.AgentType(n)].ProjectDir] = true
+	}
+	if len(info.AgentTargets) != len(dirs) {
+		t.Errorf("agent_targets has %d entries, want %d (one per directory)", len(info.AgentTargets), len(dirs))
+	}
+	seen := map[string]bool{}
+	for _, a := range info.AgentTargets {
+		if seen[a.SkillsDir] {
+			t.Errorf("directory %s listed twice", a.SkillsDir)
+		}
+		seen[a.SkillsDir] = true
+		if a.DisplayName == "" {
+			t.Errorf("%s has no display name", a.Name)
+		}
+	}
+	store := info.AgentTargets[0]
+	if store.Name != config.StoreTargetName || store.DisplayName != config.StoreDisplayName {
+		t.Errorf("first entry = %+v, want the project store", store)
+	}
+	if !containsString(store.SharedWith, config.DisplayName("antigravity")) {
+		t.Errorf("store shared_with = %v, want Antigravity", store.SharedWith)
+	}
+	if info.StoreTarget != config.StoreTargetName || info.DisplayNames["copilot"] != config.DisplayName("copilot") {
+		t.Errorf("store_target = %q, display_names[copilot] = %q", info.StoreTarget, info.DisplayNames["copilot"])
 	}
 }
 
@@ -592,52 +621,6 @@ func TestWriteCLIErrorIncludesDetail(t *testing.T) {
 	}
 	if rr.Code != http.StatusInternalServerError || body["error"] != "Failed to install x" || body["detail"] != "repository not found" {
 		t.Errorf("got %d %v", rr.Code, body)
-	}
-}
-
-func TestSkillImport_LocalFolder(t *testing.T) {
-	home := isolatedHome(t)
-	root := filepath.Join(home, "proj")
-	writeConfig(t, root, config.Config{
-		Version: "1.2",
-		ToolTargets: []config.ToolTarget{
-			{Name: "agent", SkillsDir: ".agent/skills", Enabled: true},
-			{Name: "claude", SkillsDir: ".claude/skills", Enabled: true},
-		},
-	})
-	src := filepath.Join(home, "drafts", "my-folder")
-	writeFile(t, filepath.Join(src, "SKILL.md"), "---\nname: my-skill\ndescription: Mine\n---\n# mine\n")
-	writeFile(t, filepath.Join(src, "scripts", "run.sh"), "echo hi")
-	s := newProjectServer(t, root)
-
-	rr := postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":`+jsonString(src)+`}`)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agent/skills/my-skill/scripts/run.sh")); err != nil {
-		t.Errorf("skill not copied into the central store: %v", err)
-	}
-	if runtime.GOOS != "windows" && !isSymlink(filepath.Join(root, ".claude/skills/my-skill")) {
-		t.Error("skill not linked into the claude directory")
-	}
-	cfg, _, _ := loadProjectConfig(root)
-	if cfg.GetSkillInfo("my-skill") == nil {
-		t.Error("ask.yaml not updated")
-	}
-	entries, _ := os.ReadDir(filepath.Join(root, ".agent/skills"))
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".import-") {
-			t.Errorf("staging directory left behind: %s", e.Name())
-		}
-	}
-
-	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":`+jsonString(src)+`}`)
-	if rr.Code != http.StatusConflict {
-		t.Errorf("re-import: status = %d, want 409", rr.Code)
-	}
-	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":`+jsonString(filepath.Join(home, "drafts"))+`}`)
-	if rr.Code != http.StatusUnprocessableEntity {
-		t.Errorf("folder without SKILL.md: status = %d, want 422", rr.Code)
 	}
 }
 

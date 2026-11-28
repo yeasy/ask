@@ -73,7 +73,7 @@ Codex, etc.) with a familiar CLI experience, just like Homebrew or npm.`,
 }
 
 // Version is the current version of the application
-const Version = "1.12.1"
+const Version = "1.12.2"
 
 // Top-level aliases (Docker-style)
 var installRootCmd = &cobra.Command{
@@ -104,7 +104,7 @@ var listRootCmd = &cobra.Command{
 var uninstallRootCmd = &cobra.Command{
 	Use:     "uninstall [skill-name]",
 	Short:   "Uninstall a skill (alias for 'skill uninstall')",
-	Long:    "Remove a skill from the skills directory.\nThis is a shortcut for 'ask skill uninstall'.",
+	Long:    uninstallCmd.Long + "\n\nThis is a shortcut for 'ask skill uninstall'.",
 	Example: uninstallCmd.Example,
 	Args:    uninstallCmd.Args,
 	Run:     uninstallCmd.Run,

@@ -42,7 +42,7 @@ func TestGenerateReport_Markdown(t *testing.T) {
 		"### 🔴 Reverse shell pattern detected",
 		"`scripts/x.sh:10`",
 		"## Suppressed findings",
-		"❌ **FAIL**",
+		"❌ **Failed** · 1 critical finding",
 	} {
 		if !strings.Contains(report, want) {
 			t.Errorf("markdown missing %q\n%s", want, report)

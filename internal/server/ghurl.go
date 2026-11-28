@@ -109,3 +109,41 @@ func isSlugSegment(s string) bool {
 	}
 	return true
 }
+
+// githubBrowseURL returns the github.com page for an ASK shorthand repository
+// reference, keeping its path: "owner/repo/skills" becomes
+// https://github.com/owner/repo/tree/HEAD/skills (HEAD is the default
+// branch; "@ref" selects another). isFile links to a file (/blob/) instead
+// of a directory. It returns "" for anything that is not owner/repo[/path].
+func githubBrowseURL(ref string, isFile bool) string {
+	s := strings.Trim(strings.TrimSpace(ref), "/")
+	if s == "" || strings.Contains(s, "://") || strings.HasPrefix(s, "git@") || strings.ContainsAny(s, " ?#\\") {
+		return ""
+	}
+	version := "HEAD"
+	if i := strings.LastIndex(s, "@"); i > 0 {
+		if v := s[i+1:]; v != "" && !strings.ContainsAny(v, "/") {
+			version = v
+		}
+		s = s[:i]
+	}
+	parts := strings.Split(s, "/")
+	if len(parts) < 2 || !isSlugSegment(parts[0]) || !isSlugSegment(strings.TrimSuffix(parts[1], ".git")) {
+		return ""
+	}
+	base := "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
+	sub := parts[2:]
+	for _, p := range sub {
+		if p == "" || p == "." || p == ".." {
+			return ""
+		}
+	}
+	if len(sub) == 0 {
+		return base
+	}
+	kind := "tree"
+	if isFile {
+		kind = "blob"
+	}
+	return base + "/" + kind + "/" + version + "/" + strings.Join(sub, "/")
+}

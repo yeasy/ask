@@ -293,10 +293,14 @@ collect:
 
 	fmt.Println()
 	if len(searchErrors) > 0 {
-		ui.Warn("Some sources failed to load:")
+		msg := fmt.Sprintf("%d %s could not be searched:", len(searchErrors), plural(len(searchErrors), "source", "sources"))
 		for _, errMsg := range searchErrors {
-			ui.Warn(fmt.Sprintf("  - %s", errMsg))
+			msg += "\n  - " + ui.Sanitize(errMsg)
 		}
+		if config.IsOffline() {
+			msg += "\n  Run `ask repo sync` while online to cache them for offline search."
+		}
+		ui.Warn(msg)
 	}
 
 	displaySearchResults(allRepos, installedSkills, searchSource, minStars, jsonOutput)
@@ -343,10 +347,19 @@ func displaySearchResults(repos []github.Repository, installedSkills map[string]
 		return
 	}
 
+	if len(displayRepos) == 0 {
+		fmt.Print("No skills found")
+		if minStars > 0 && len(repos) > 0 {
+			fmt.Printf(" with at least %d stars (%d %s below the threshold)", minStars, len(repos), plural(len(repos), "result is", "results are"))
+		}
+		fmt.Println(".")
+		return
+	}
+
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "NAME\tSOURCE\tINSTALLED\tSTARS\tDESCRIPTION")
 	for _, repo := range displayRepos {
-		desc := truncateStr(repo.Description, 40)
+		desc := ellipsize(ui.Sanitize(repo.Description), 40)
 
 		// Check if installed
 		installed := ""
@@ -360,11 +373,11 @@ func displaySearchResults(repos []github.Repository, installedSkills map[string]
 			stars = "-"
 		}
 
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", repo.Name, repo.Source, installed, stars, desc)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", ui.Sanitize(repo.Name), ui.Sanitize(repo.Source), installed, stars, desc)
 	}
 	_ = w.Flush()
 
-	fmt.Printf("\nFound %d skills", len(displayRepos))
+	fmt.Printf("\nFound %d %s", len(displayRepos), plural(len(displayRepos), "skill", "skills"))
 	if minStars > 0 {
 		fmt.Printf(" (filtered from %d results by stars >= %d)", len(repos), minStars)
 	}

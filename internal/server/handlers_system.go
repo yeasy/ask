@@ -11,6 +11,7 @@ import (
 
 	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/ui"
 )
 
 // ConfigInfo represents configuration for API responses
@@ -22,38 +23,79 @@ type ConfigInfo struct {
 	// AgentTargets lists every agent the UI can toggle: the configured tool
 	// targets (in config order) followed by the remaining supported agents.
 	AgentTargets []AgentTarget `json:"agent_targets"`
-	GlobalDir    string        `json:"global_dir"`
-	ProjectRoot  string        `json:"project_root"`
-	Initialized  bool          `json:"initialized"`
+	// DisplayNames maps agent and tool-target names (as used in "agents"
+	// fields) to their human-readable names, e.g. "copilot" -> "GitHub
+	// Copilot" and the shared store "agent" -> "Project (.agent/skills)".
+	DisplayNames map[string]string `json:"display_names"`
+	// StoreTarget is the tool-target name of the shared project store,
+	// which holds every installed skill and is not an agent.
+	StoreTarget string `json:"store_target"`
+	GlobalDir   string `json:"global_dir"`
+	ProjectRoot string `json:"project_root"`
+	// ProjectRootDisplay is ProjectRoot abbreviated for display ("~/x"
+	// under the home directory); the server accepts it back as input.
+	ProjectRootDisplay string `json:"project_root_display"`
+	Initialized        bool   `json:"initialized"`
 }
 
 // AgentTarget describes an agent integration and whether it is enabled.
 type AgentTarget struct {
-	Name       string `json:"name"`
-	SkillsDir  string `json:"skills_dir"`
-	Enabled    bool   `json:"enabled"`
-	Configured bool   `json:"configured"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	SkillsDir   string `json:"skills_dir"`
+	Enabled     bool   `json:"enabled"`
+	Configured  bool   `json:"configured"`
+	// SharedWith lists the display names of other supported agents that
+	// read the same directory (e.g. Antigravity reads the project store),
+	// which therefore have no entry of their own.
+	SharedWith []string `json:"shared_with,omitempty"`
 }
 
-// agentTargets merges the configured tool targets with every supported agent.
+// agentTargets merges the configured tool targets with every supported
+// agent, one entry per skills directory.
 func agentTargets(cfg *config.Config) []AgentTarget {
 	var out []AgentTarget
-	seen := make(map[string]bool)
+	seenName := make(map[string]bool)
+	byDir := make(map[string]int) // cleaned skills dir -> index in out
+	add := func(t AgentTarget) {
+		seenName[t.Name] = true
+		dir := filepath.ToSlash(filepath.Clean(t.SkillsDir))
+		if i, ok := byDir[dir]; ok {
+			if !containsString(out[i].SharedWith, t.DisplayName) && out[i].DisplayName != t.DisplayName {
+				out[i].SharedWith = append(out[i].SharedWith, t.DisplayName)
+			}
+			return
+		}
+		byDir[dir] = len(out)
+		out = append(out, t)
+	}
 	for _, t := range cfg.GetToolTargets() {
-		if seen[t.Name] {
+		if seenName[t.Name] {
 			continue
 		}
-		seen[t.Name] = true
-		out = append(out, AgentTarget{Name: t.Name, SkillsDir: t.SkillsDir, Enabled: t.Enabled, Configured: true})
+		add(AgentTarget{Name: t.Name, DisplayName: config.DisplayName(t.Name), SkillsDir: t.SkillsDir, Enabled: t.Enabled, Configured: true})
 	}
 	for _, name := range config.GetSupportedAgentNames() {
-		if seen[name] {
+		if seenName[name] {
 			continue
 		}
 		ac := config.SupportedAgents[config.AgentType(name)]
-		out = append(out, AgentTarget{Name: name, SkillsDir: ac.ProjectDir})
+		add(AgentTarget{Name: name, DisplayName: config.DisplayName(name), SkillsDir: ac.ProjectDir})
 	}
 	return out
+}
+
+// displayNames maps every supported agent and configured tool target to its
+// display name.
+func displayNames(cfg *config.Config) map[string]string {
+	names := map[string]string{config.StoreTargetName: config.DisplayName(config.StoreTargetName)}
+	for _, n := range config.GetSupportedAgentNames() {
+		names[n] = config.DisplayName(n)
+	}
+	for _, t := range cfg.GetToolTargets() {
+		names[t.Name] = config.DisplayName(t.Name)
+	}
+	return names
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
@@ -72,14 +114,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	globalSkillsDir, _ := config.GetGlobalSkillsDir()
 	jsonResponse(w, ConfigInfo{
-		Version:      s.version,
-		SkillsDir:    cfg.GetSkillsDir(),
-		Agents:       config.GetSupportedAgentNames(),
-		ToolTargets:  cfg.GetToolTargets(),
-		AgentTargets: agentTargets(cfg),
-		GlobalDir:    globalSkillsDir,
-		ProjectRoot:  root,
-		Initialized:  exists,
+		Version:            s.version,
+		SkillsDir:          cfg.GetSkillsDir(),
+		Agents:             config.GetSupportedAgentNames(),
+		ToolTargets:        cfg.GetToolTargets(),
+		AgentTargets:       agentTargets(cfg),
+		DisplayNames:       displayNames(cfg),
+		StoreTarget:        config.StoreTargetName,
+		GlobalDir:          globalSkillsDir,
+		ProjectRoot:        root,
+		ProjectRootDisplay: ui.TildePath(root),
+		Initialized:        exists,
 	})
 }
 
@@ -235,9 +280,10 @@ func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonResponse(w, map[string]string{
-		"status":       "success",
-		"message":      "Configuration updated",
-		"project_root": s.ProjectRoot(),
+		"status":               "success",
+		"message":              "Configuration updated",
+		"project_root":         s.ProjectRoot(),
+		"project_root_display": ui.TildePath(s.ProjectRoot()),
 	})
 }
 

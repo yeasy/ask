@@ -2,9 +2,13 @@
 package ui
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 )
 
 // Log is the global logger instance
@@ -36,11 +40,58 @@ func Setup(levelStr string) {
 		Level: level,
 	}
 
-	// Use TextHandler for CLI, output to Stderr
-	handler := slog.NewTextHandler(os.Stderr, opts)
-	Log = slog.New(handler)
+	// Human-readable CLI messages on stderr ("Warning: ...", "Error: ...").
+	Log = slog.New(&cliHandler{w: os.Stderr, level: opts.Level, mu: &sync.Mutex{}})
 	slog.SetDefault(Log)
 }
+
+// cliHandler formats log records as plain CLI messages: info as is,
+// warnings and errors with a "Warning:"/"Error:" prefix, debug with
+// "debug:" and its attributes. No timestamps or key=value noise.
+type cliHandler struct {
+	w     io.Writer
+	level slog.Leveler
+	attrs []slog.Attr
+	mu    *sync.Mutex
+}
+
+func (h *cliHandler) Enabled(_ context.Context, l slog.Level) bool {
+	return l >= h.level.Level()
+}
+
+func (h *cliHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	switch {
+	case r.Level >= slog.LevelError:
+		b.WriteString("Error: ")
+	case r.Level >= slog.LevelWarn:
+		b.WriteString("Warning: ")
+	case r.Level < slog.LevelInfo:
+		b.WriteString("debug: ")
+	}
+	b.WriteString(r.Message)
+	add := func(a slog.Attr) bool {
+		fmt.Fprintf(&b, " %s=%v", a.Key, a.Value)
+		return true
+	}
+	for _, a := range h.attrs {
+		add(a)
+	}
+	r.Attrs(add)
+	b.WriteByte('\n')
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, err := io.WriteString(h.w, b.String())
+	return err
+}
+
+func (h *cliHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	c := *h
+	c.attrs = append(append([]slog.Attr(nil), h.attrs...), attrs...)
+	return &c
+}
+
+func (h *cliHandler) WithGroup(string) slog.Handler { return h }
 
 // Debug logs at Debug level
 func Debug(msg string, args ...any) {

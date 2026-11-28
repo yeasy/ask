@@ -256,8 +256,8 @@ func generateSARIF(result *CheckResult, opts ReportOptions) (string, error) {
 		}}
 		if f.Line > 0 {
 			loc.PhysicalLocation.Region = &SARIFRegion{StartLine: f.Line}
-			if m := safeMatch(f); m != "" {
-				loc.PhysicalLocation.Region.Snippet = &SARIFMessage{Text: m}
+			if text, _ := evidence(f); text != "" {
+				loc.PhysicalLocation.Region.Snippet = &SARIFMessage{Text: text}
 			}
 		}
 		sr.Locations = []SARIFLocation{loc}

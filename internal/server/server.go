@@ -14,11 +14,8 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -338,44 +335,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	// pid lets `ask service start` confirm that the process answering on the
 	// port is the one it just launched (and not another ASK server).
 	jsonResponse(w, map[string]any{"status": "ok", "service": "ask", "version": s.version, "pid": os.Getpid()})
-}
-
-// OpenBrowser opens the default browser to the server URL
-func OpenBrowser(rawURL string) error {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return fmt.Errorf("invalid URL: %w", err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("only http and https URLs are supported")
-	}
-
-	// Reject URLs with characters that could be interpreted as shell metacharacters
-	// on Windows (cmd.exe). url.Parse is lenient and allows characters like |, >, <
-	// which cmd.exe would interpret as command operators. Also reject () to prevent
-	// command grouping, ^ (cmd.exe escape char), ! (delayed expansion), and %
-	// (environment variable expansion).
-	safeURL := u.String()
-	if strings.ContainsAny(safeURL, "|><\"'`()^!%") {
-		return fmt.Errorf("URL contains unsafe characters")
-	}
-
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", safeURL)
-	case "linux":
-		cmd = exec.Command("xdg-open", safeURL)
-	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", strings.ReplaceAll(safeURL, "&", "^&"))
-	default:
-		return fmt.Errorf("unsupported platform")
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }() // reap child to avoid zombie process
-	return nil
 }
 
 // maxSkillNameLength is the maximum allowed length for a skill name.

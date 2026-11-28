@@ -12,6 +12,7 @@ import (
 
 	"github.com/yeasy/ask/internal/filesystem"
 	"github.com/yeasy/ask/internal/git"
+	"github.com/yeasy/ask/internal/skill"
 )
 
 // ReposCache manages local git repository cache for skill discovery
@@ -320,11 +321,16 @@ func sanitizeMapKeys[V any](m map[string]V) map[string]V {
 	return out
 }
 
-// maxDescriptionFileSize is the maximum SKILL.md file size to read for description extraction
-const maxDescriptionFileSize = 8192
+// maxFrontmatterRead bounds how much of a SKILL.md is read to extract its
+// description: the frontmatter is at the top, so large files (long skill
+// bodies) are handled without reading them whole.
+const maxFrontmatterRead = 64 << 10
 
-// extractDescription reads SKILL.md and extracts description from frontmatter.
-// Opens the file then stats via the fd to avoid TOCTOU between check and read.
+// extractDescription reads the frontmatter of a SKILL.md and returns its
+// description, using the same YAML parser as installed skills (so folded
+// ">" and literal "|" block scalars, quoting, CRLF and a BOM all work).
+// Opens the file then stats via the fd to avoid TOCTOU between check and
+// read. It returns "" when there is no frontmatter or it cannot be parsed.
 func extractDescription(skillMDPath string) string {
 	f, err := os.Open(skillMDPath)
 	if err != nil {
@@ -333,41 +339,18 @@ func extractDescription(skillMDPath string) string {
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
-	if err != nil || info.Size() > maxDescriptionFileSize || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxDescriptionFileSize))
+	data, err := io.ReadAll(io.LimitReader(f, maxFrontmatterRead))
 	if err != nil {
 		return ""
 	}
-	content := string(data)
-	// Normalize Windows line endings
-	content = strings.ReplaceAll(content, "\r\n", "\n")
-
-	// Check for YAML frontmatter
-	if !strings.HasPrefix(content, "---") {
+	meta, err := skill.ParseFrontmatter(data)
+	if err != nil || meta == nil {
 		return ""
 	}
-
-	// Find end of frontmatter
-	endIdx := strings.Index(content[3:], "---")
-	if endIdx == -1 {
-		return ""
-	}
-
-	frontmatter := content[3 : endIdx+3]
-	lines := strings.Split(frontmatter, "\n")
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "description:") {
-			desc := strings.TrimPrefix(line, "description:")
-			desc = strings.TrimSpace(desc)
-			desc = strings.Trim(desc, "\"'")
-			return desc
-		}
-	}
-
-	return ""
+	return strings.Join(strings.Fields(meta.Description), " ")
 }
 
 // SaveIndexWithStars saves the current repo index to disk with star counts and URLs.

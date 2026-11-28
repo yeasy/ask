@@ -125,6 +125,77 @@ jobs:
           read -ra args <<< "$BUILD_ARGS"
           wails build "${args[@]}"
 
+      # Code signing is optional: each step signs only when its secrets are
+      # configured, otherwise it leaves a notice and the app ships unsigned.
+      # macOS secrets: MACOS_CERT_P12 (base64 Developer ID Application .p12),
+      # MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY; notarization additionally
+      # needs NOTARY_KEY (base64 App Store Connect .p8), NOTARY_KEY_ID and
+      # NOTARY_ISSUER_ID.
+      - name: Sign and notarize (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          app=build/bin/ask-desktop.app
+          if [ -z "$MACOS_CERT_P12" ] || [ -z "$MACOS_SIGN_IDENTITY" ]; then
+            echo "::notice::MACOS_CERT_P12 / MACOS_SIGN_IDENTITY not set; the macOS app is not signed."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          # Search our keychain first, then the runner's login keychain.
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER_ID" ]; then
+            echo "::notice::NOTARY_* secrets not set; the macOS app is signed but not notarized."
+            exit 0
+          fi
+          echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --wait \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
+          xcrun stapler staple "$app"
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/notarize.zip"
+
+      # Windows secrets: WINDOWS_CERT_PFX (base64 code-signing .pfx) and
+      # WINDOWS_CERT_PASSWORD.
+      - name: Sign (Windows)
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WINDOWS_CERT_PFX" ]; then
+            echo "::notice::WINDOWS_CERT_PFX not set; the Windows app is not signed."
+            exit 0
+          fi
+          echo "$WINDOWS_CERT_PFX" | base64 --decode > "$RUNNER_TEMP/cert.pfx"
+          signtool="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path '*/x64/signtool.exe' | sort -V | tail -1)"
+          [ -n "$signtool" ] || { echo "::error::signtool.exe not found"; exit 1; }
+          "$signtool" sign /f "$RUNNER_TEMP/cert.pfx" /p "$WINDOWS_CERT_PASSWORD" \
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 build/bin/ask-desktop.exe
+          "$signtool" verify /pa build/bin/ask-desktop.exe
+          rm -f "$RUNNER_TEMP/cert.pfx"
+
+      - name: Clean up signing keychain
+        if: always() && runner.os == 'macOS'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+
       - name: Package
         run: |
           mkdir -p release-artifacts

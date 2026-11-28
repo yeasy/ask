@@ -206,10 +206,14 @@ func runNonInteractiveInit() {
 	if len(detected) > 0 {
 		names := make([]string, 0, len(detected))
 		for _, d := range detected {
-			names = append(names, d.Name)
+			if d.Name != config.StoreTargetName {
+				names = append(names, config.DisplayName(d.Name))
+			}
 		}
-		fmt.Printf("  Detected agents: %s\n", strings.Join(names, ", "))
-		fmt.Println("  Skills will be synced to all detected agents automatically.")
+		if len(names) > 0 {
+			fmt.Printf("  Detected agents: %s\n", strings.Join(names, ", "))
+			fmt.Println("  Skills will be linked into every detected agent automatically.")
+		}
 	}
 
 	fmt.Println()

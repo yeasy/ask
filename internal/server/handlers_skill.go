@@ -600,7 +600,7 @@ func (s *Server) handleSkillUninstall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	extendWriteDeadline(w)
-	if _, err := runCLI(r, root, "skill", "uninstall", "--all", "--", req.Name); err != nil {
+	if _, err := runCLI(r, root, "skill", "uninstall", "--", req.Name); err != nil {
 		writeCLIError(w, fmt.Sprintf("Failed to uninstall %s", req.Name), err)
 		return
 	}
@@ -679,68 +679,6 @@ func (s *Server) handleSkillScan(w http.ResponseWriter, r *http.Request) {
 		results = []skill.ScanResult{}
 	}
 	jsonResponse(w, results)
-}
-
-func (s *Server) handleSkillImport(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	limitRequestBody(w, r)
-	if !requireJSONContentType(w, r) {
-		return
-	}
-
-	var req struct {
-		SrcPath string `json:"src_path"`
-		Name    string `json:"name"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "Invalid request body", http.StatusBadRequest)
-		return
-	}
-	if req.SrcPath == "" {
-		jsonError(w, "Source path is required", http.StatusBadRequest)
-		return
-	}
-	if req.Name != "" {
-		// The skill name comes from the folder / SKILL.md; the installer has
-		// no rename option, so refuse rather than silently ignoring it.
-		jsonError(w, "Renaming a skill on import is not supported; rename the folder instead", http.StatusBadRequest)
-		return
-	}
-	if strings.HasPrefix(req.SrcPath, "-") {
-		jsonError(w, "Invalid source path", http.StatusBadRequest)
-		return
-	}
-
-	root := s.ProjectRoot()
-	cleanSrcPath, err := sanitizeAndRestrictPath(req.SrcPath, root)
-	if err != nil {
-		log.Printf("path validation failed: %v", err)
-		jsonError(w, "Invalid source path: it must be inside your home or project directory", http.StatusBadRequest)
-		return
-	}
-	if info, err := os.Stat(cleanSrcPath); err != nil || !info.IsDir() {
-		jsonError(w, "Source path is not an existing directory", http.StatusBadRequest)
-		return
-	}
-
-	name, err := importLocalSkill(root, cleanSrcPath)
-	switch {
-	case errors.Is(err, errSkillExists):
-		jsonError(w, fmt.Sprintf("A skill named %s is already installed", name), http.StatusConflict)
-		return
-	case err != nil:
-		log.Printf("skill import failed: %v", err)
-		jsonErrorDetail(w, fmt.Sprintf("Failed to import %s", filepath.Base(cleanSrcPath)), sanitizeOutput(err.Error()), http.StatusUnprocessableEntity)
-		return
-	}
-	jsonResponse(w, map[string]string{
-		"status":  "success",
-		"name":    name,
-		"message": fmt.Sprintf("Imported %s", name),
-	})
 }
 
 // FileNode represents a file or directory in the file tree

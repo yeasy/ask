@@ -23,6 +23,7 @@ type logicalLine struct {
 type lineSeg struct {
 	off  int
 	line int
+	raw  string // the physical line as written (for evidence snippets)
 }
 
 // lineAt returns the physical line number of byte offset off of l.text.
@@ -35,6 +36,18 @@ func (l *logicalLine) lineAt(off int) int {
 		line = s.line
 	}
 	return line
+}
+
+// segAt returns the segment holding byte offset off of l.text.
+func (l *logicalLine) segAt(off int) lineSeg {
+	seg := l.segs[0]
+	for _, s := range l.segs[1:] {
+		if s.off > off {
+			break
+		}
+		seg = s
+	}
+	return seg
 }
 
 var (
@@ -119,20 +132,21 @@ func splitLogicalLines(text string, lineNums []int, fn func(l *logicalLine) bool
 		}
 		phys++
 		raw = strings.TrimSuffix(raw, "\r")
+		source := raw
 		cont := continued(raw) && len(text) > 0
 		if cont {
 			raw = raw[:len(raw)-1]
 		}
 		seg := normalizeSegment(raw)
 		if cur == nil {
-			cur = &logicalLine{text: seg, segs: []lineSeg{{0, lineNo}}}
+			cur = &logicalLine{text: seg, segs: []lineSeg{{0, lineNo, source}}}
 		} else {
 			// Shell removes backslash-newline entirely, joining the words.
 			joined := cur.text
 			if strings.HasSuffix(joined, " ") && strings.HasPrefix(seg, " ") {
 				seg = seg[1:]
 			}
-			cur.segs = append(cur.segs, lineSeg{len(joined), lineNo})
+			cur.segs = append(cur.segs, lineSeg{len(joined), lineNo, source})
 			cur.text = joined + seg
 		}
 		if cont {

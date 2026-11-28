@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -26,7 +27,10 @@ cloning) and compared with the locked commit:
 
   CURRENT  the installed version (ref and commit)
   WANTED   what the recorded ref points to now (branch head or tag)
-  LATEST   the newest semver tag, or the default branch head
+  LATEST   the newest release on the skill's track: for a tag install,
+           the newest semver tag (never one older than the installed tag);
+           for a branch or default-branch install, the branch head (with its
+           tag when the newest tag points at it)
 
 Installed files are also verified against the locked content hash.
 Use --global to check global skills.`,
@@ -101,11 +105,7 @@ func runOutdated(cmd *cobra.Command, _ []string) {
 		if info.Wanted != "" {
 			r.Wanted = versionWithCommit(e.Ref, info.Wanted)
 		}
-		if info.Latest != "" {
-			r.Latest = versionWithCommit(info.Latest, info.LatestCommit)
-		} else if info.Wanted != "" && (info.Kind == git.RefDefault || info.Kind == git.RefBranch) {
-			r.Latest = r.Wanted
-		}
+		r.Latest = latestLabel(info, r.Wanted)
 
 		_, _, updatable := info.Target(false)
 		_, _, newerTag := info.Target(true)
@@ -154,14 +154,14 @@ func runOutdated(cmd *cobra.Command, _ []string) {
 		fmt.Println(n)
 	}
 	if modified > 0 {
-		fmt.Printf("%d skill(s) differ from ask.lock; run 'ask lock-install --force' to discard the changes and restore the locked files.\n", modified)
+		fmt.Printf("%d %s from ask.lock; run 'ask lock-install --force' to discard the changes and restore the locked files.\n", modified, plural(modified, "skill differs", "skills differ"))
 	}
 	if outdated > 0 {
 		updateHint := "ask update"
 		if global {
 			updateHint = "ask update --global"
 		}
-		fmt.Printf("%d skill(s) can be updated. Run '%s' (add --latest for newer release tags).\n", outdated, updateHint)
+		fmt.Printf("%d %s be updated. Run '%s' (add --latest for newer release tags).\n", outdated, plural(outdated, "skill can", "skills can"), updateHint)
 	} else {
 		fmt.Println("All skills are up to date.")
 	}
@@ -177,4 +177,32 @@ func init() {
 	// The root-level alias (`ask outdated`) is declared in root.go; register
 	// its flags here so they exist regardless of file initialization order.
 	registerOutdatedFlags(outdatedRootCmd)
+}
+
+// latestLabel is the LATEST column. A tag is only shown when it is not older
+// than what is installed: for branch and default-branch installs the newest
+// tag must point at the branch head (an older tag would read as a
+// downgrade), otherwise the branch head itself is the latest.
+func latestLabel(info installer.UpdateInfo, wanted string) string {
+	e := info.Entry
+	switch info.Kind {
+	case git.RefDefault, git.RefBranch:
+		if info.Wanted == "" {
+			return "-"
+		}
+		if info.Latest != "" && strings.EqualFold(info.LatestCommit, info.Wanted) {
+			return versionWithCommit(info.Latest, info.LatestCommit)
+		}
+		return wanted
+	case git.RefTag:
+		if info.Latest != "" && !installer.SemverLess(info.Latest, e.Ref) {
+			return versionWithCommit(info.Latest, info.LatestCommit)
+		}
+		return versionWithCommit(e.Ref, e.Commit)
+	default:
+		if info.Latest != "" {
+			return versionWithCommit(info.Latest, info.LatestCommit)
+		}
+		return "-"
+	}
 }

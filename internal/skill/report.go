@@ -3,7 +3,9 @@ package skill
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +31,9 @@ type ReportOptions struct {
 	// PathPrefix is prepended to finding paths in SARIF artifact URIs so they
 	// are relative to the repository root (%SRCROOT%), e.g. "skills/pdf".
 	PathPrefix string
+	// Source identifies the git checkout that was scanned (optional; see
+	// DetectGitSource). It is shown in report headers.
+	Source GitSource
 }
 
 func (o ReportOptions) withDefaults() ReportOptions {
@@ -103,6 +108,114 @@ func GenerateSARIFReport(result *CheckResult, version string) (string, error) {
 	return RenderReport(result, "sarif", ReportOptions{ToolVersion: version})
 }
 
+// CountNoun formats a count with its noun: "1 warning", "1,135 files".
+func CountNoun(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return FormatCount(n) + " " + plural
+}
+
+// FormatCount formats a count with thousands separators: 1135 -> "1,135".
+func FormatCount(n int) string {
+	if n < 0 {
+		return "-" + FormatCount(-n)
+	}
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// StatusDetail explains a pass/fail status relative to the fail threshold:
+// "No critical findings", "3 critical findings", "1 finding at warning or
+// above", "No findings".
+func StatusDetail(result *CheckResult, failOn Severity) string {
+	n := 0
+	for _, f := range result.Findings {
+		if f.Severity.AtLeast(failOn) {
+			n++
+		}
+	}
+	var one, many string
+	switch failOn {
+	case SeverityCritical:
+		one, many = "critical finding", "critical findings"
+	case SeverityWarning:
+		one, many = "finding at warning or above", "findings at warning or above"
+	default:
+		one, many = "finding", "findings"
+	}
+	if n == 0 {
+		return "No " + many
+	}
+	return CountNoun(n, one, many)
+}
+
+// scopeLine summarizes what was scanned: "15 skills · 80 files scanned".
+func scopeLine(result *CheckResult) string {
+	return CountNoun(moduleCount(result), "skill", "skills") + " · " + CountNoun(result.Stats.FilesScanned, "file", "files") + " scanned"
+}
+
+// moduleCount is the number of skills scanned (a single-skill scan counts one).
+func moduleCount(result *CheckResult) int {
+	if n := len(result.ScannedModules); n > 0 || result.SkillName == "" {
+		return n
+	}
+	return 1
+}
+
+// safeSnippet returns the finding's source-line snippet for output, with the
+// same redaction guarantees as safeMatch.
+func safeSnippet(f Finding) string {
+	if f.Snippet == "" {
+		return ""
+	}
+	s := RedactText(f.Snippet)
+	if (f.Category == CategorySecret || strings.HasPrefix(f.RuleID, "SECRET-")) && f.Match != "" && !strings.Contains(f.Match, "…") {
+		s = strings.ReplaceAll(s, f.Match, RedactSecret(f.Match))
+	}
+	return s
+}
+
+// evidence returns the text that shows a finding's context (the source line
+// when known, else the match) and the match to highlight within it.
+func evidence(f Finding) (text, match string) {
+	match = safeMatch(f)
+	if s := safeSnippet(f); s != "" {
+		return s, match
+	}
+	return match, ""
+}
+
+// SplitEvidence splits the finding's evidence text around the first
+// occurrence of its match, for highlighting: before + match + after == the
+// evidence text. When the match does not occur verbatim, all text is in before.
+func SplitEvidence(f Finding) (before, match, after string) {
+	text, m := evidence(f)
+	if m == "" {
+		return text, "", ""
+	}
+	i := strings.Index(text, m)
+	if i < 0 {
+		return text, "", ""
+	}
+	// Regex matches may stop inside a word ("| sudo t"); highlight whole words.
+	start, end := i, i+len(m)
+	for start > 0 && isWordByte(text[start-1]) && isWordByte(text[start]) {
+		start--
+	}
+	for end < len(text) && isWordByte(text[end-1]) && isWordByte(text[end]) {
+		end++
+	}
+	return text[:start], text[start:end], text[end:]
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
 // safeMatch returns the match text for output, guaranteeing that secret
 // matches are redacted even if a caller built the finding by hand.
 func safeMatch(f Finding) string {
@@ -169,6 +282,7 @@ func location(f Finding) string {
 //	  "tool": {"name": "ask", "version": "1.11.0", "information_uri": "..."},
 //	  "generated_at": "RFC 3339 timestamp",
 //	  "target": "scanned skill or project",
+//	  "source": {"repository": "owner/repo", "commit": "full SHA"},  // git checkout, when known
 //	  "status": "pass" | "fail",          // vs fail_on
 //	  "fail_on": "CRITICAL",
 //	  "min_severity": "WARNING",          // findings below this were filtered out
@@ -183,8 +297,13 @@ func location(f Finding) string {
 //	}
 //
 //	Finding: {"rule_id", "severity", "category", "description", "remediation",
-//	          "module", "file", "line", "match" (secrets redacted),
-//	          "fingerprint", "help_uri", "suppression"}
+//	          "module", "file", "line", "match" (the matched text, secrets
+//	          redacted), "snippet" (the trimmed source line around the match,
+//	          at most 200 characters, secrets redacted; omitted when equal to
+//	          match), "fingerprint", "help_uri", "suppression"}
+//
+//	Fields may be added within schema version "1" ("source" and "snippet"
+//	were); consumers must ignore unknown fields.
 
 type jsonTool struct {
 	Name           string `json:"name"`
@@ -215,6 +334,7 @@ type jsonReport struct {
 	Tool        jsonTool      `json:"tool"`
 	GeneratedAt string        `json:"generated_at"`
 	Target      string        `json:"target"`
+	Source      *GitSource    `json:"source,omitempty"`
 	Status      string        `json:"status"`
 	FailOn      Severity      `json:"fail_on"`
 	MinSeverity Severity      `json:"min_severity"`
@@ -229,7 +349,7 @@ type jsonReport struct {
 func toJSONFindings(in []Finding) []jsonFinding {
 	out := make([]jsonFinding, 0, len(in))
 	for _, f := range sortedFindings(in) {
-		f.Match = safeMatch(f)
+		f.Match, f.Snippet = safeMatch(f), safeSnippet(f)
 		jf := jsonFinding{Finding: f, Fingerprint: f.Fingerprint()}
 		if _, ok := LookupRule(f.RuleID); ok {
 			jf.HelpURI = RuleHelpURI(f.RuleID)
@@ -271,11 +391,19 @@ func generateJSON(result *CheckResult, opts ReportOptions) (string, error) {
 		Errors:     result.Errors,
 		Incomplete: result.Incomplete,
 	}
-	data, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
+	if opts.Source != (GitSource{}) {
+		src := opts.Source
+		report.Source = &src
+	}
+	// Evidence is shown verbatim: do not escape <, > and & as \u003c etc.
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
 		return "", err
 	}
-	return string(data), nil
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 // -------------------------------------------------------------- Markdown
@@ -290,6 +418,41 @@ func mdText(s string) string {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// mdURLRe matches http(s) URLs in remediation text.
+var mdURLRe = regexp.MustCompile(`https?://[A-Za-z0-9._~:/?#@!$&*+,;=%\-]+`)
+
+// linkSpans splits s into alternating text and http(s) URL spans (URLs at
+// odd indexes); trailing sentence punctuation is kept out of URLs.
+func linkSpans(s string) []string {
+	var spans []string
+	last := 0
+	for _, m := range mdURLRe.FindAllStringIndex(s, -1) {
+		end := m[1]
+		for end > m[0] && strings.ContainsRune(".,;:!?", rune(s[end-1])) {
+			end--
+		}
+		if end-m[0] <= len("https://") {
+			continue
+		}
+		spans = append(spans, s[last:m[0]], s[m[0]:end])
+		last = end
+	}
+	return append(spans, s[last:])
+}
+
+// mdLinkify escapes s as Markdown text, turning http(s) URLs into autolinks.
+func mdLinkify(s string) string {
+	var b strings.Builder
+	for i, span := range linkSpans(ui.Sanitize(s)) {
+		if i%2 == 1 && !strings.ContainsAny(span, "<>") {
+			b.WriteString("<" + span + ">")
+			continue
+		}
+		b.WriteString(mdText(span))
 	}
 	return b.String()
 }
@@ -354,22 +517,37 @@ func generateMarkdown(result *CheckResult, opts ReportOptions) string {
 	c, w, i := countSeverities(result.Findings)
 
 	fmt.Fprintf(&sb, "# Security Report: %s\n\n", mdText(result.SkillName))
-	status := "✅ **PASS**"
+	status := "✅ **Passed**"
 	if !Passed(result, opts.FailOn) {
-		status = "❌ **FAIL**"
+		status = "❌ **Failed**"
 	}
-	fmt.Fprintf(&sb, "%s (fails on %s and above) · Generated %s by ASK %s\n\n",
-		status, opts.FailOn, opts.GeneratedAt.Format("2006-01-02 15:04:05 MST"), mdText(opts.ToolVersion))
+	fmt.Fprintf(&sb, "%s · %s\n\n", status, mdText(StatusDetail(result, opts.FailOn)))
+	if src := opts.Source.String(); src != "" {
+		fmt.Fprintf(&sb, "Source: %s  \n", mdCode(src))
+	}
+	fmt.Fprintf(&sb, "Generated %s by ASK %s · Showing %s and above\n\n",
+		opts.GeneratedAt.Format("2006-01-02 15:04:05 MST"), mdText(opts.ToolVersion), strings.ToLower(string(opts.MinSeverity)))
 
+	scope := scopeLine(result)
+	if n := len(result.Suppressed); n > 0 && len(result.Findings) == 0 {
+		scope += " · " + FormatCount(n) + " suppressed"
+	}
+	if result.Stats.FilesNotScanned > 0 {
+		scope += " · " + CountNoun(result.Stats.FilesNotScanned, "file", "files") + " not content-scanned"
+	}
 	sb.WriteString("## Summary\n\n")
-	sb.WriteString("| Severity | Count |\n")
-	sb.WriteString("| :--- | ---: |\n")
-	fmt.Fprintf(&sb, "| 🔴 Critical | %d |\n", c)
-	fmt.Fprintf(&sb, "| 🟡 Warning | %d |\n", w)
-	fmt.Fprintf(&sb, "| 🔵 Info | %d |\n", i)
-	fmt.Fprintf(&sb, "| Suppressed | %d |\n\n", len(result.Suppressed))
-	fmt.Fprintf(&sb, "Modules scanned: %d · Files scanned: %d · Files not scanned: %d\n\n",
-		len(result.ScannedModules), result.Stats.FilesScanned, result.Stats.FilesNotScanned)
+	if len(result.Findings) == 0 {
+		// One success line instead of a table of zeros.
+		sb.WriteString("✅ **No issues found** · " + scope + "\n\n")
+	} else {
+		sb.WriteString("| Severity | Count |\n")
+		sb.WriteString("| :--- | ---: |\n")
+		fmt.Fprintf(&sb, "| 🔴 Critical | %s |\n", FormatCount(c))
+		fmt.Fprintf(&sb, "| 🟡 Warning | %s |\n", FormatCount(w))
+		fmt.Fprintf(&sb, "| 🔵 Info | %s |\n", FormatCount(i))
+		fmt.Fprintf(&sb, "| Suppressed | %s |\n\n", FormatCount(len(result.Suppressed)))
+		sb.WriteString(scope + "\n\n")
+	}
 
 	if len(result.Errors) > 0 {
 		sb.WriteString("## Scan errors\n\n")
@@ -379,9 +557,7 @@ func generateMarkdown(result *CheckResult, opts ReportOptions) string {
 		sb.WriteString("\n")
 	}
 
-	if len(result.Findings) == 0 {
-		sb.WriteString("✅ **No issues found.**\n")
-	} else {
+	if len(result.Findings) > 0 {
 		sb.WriteString("## Findings\n\n")
 		for _, f := range sortedFindings(result.Findings) {
 			fmt.Fprintf(&sb, "### %s %s\n\n", severityIcon(f.Severity), mdText(f.Description))
@@ -391,11 +567,15 @@ func generateMarkdown(result *CheckResult, opts ReportOptions) string {
 			}
 			fmt.Fprintf(&sb, "- **Location:** %s\n", mdCode(location(f)))
 			if f.Remediation != "" {
-				fmt.Fprintf(&sb, "- **Fix:** %s\n", mdText(f.Remediation))
+				fmt.Fprintf(&sb, "- **Fix:** %s\n", mdLinkify(f.Remediation))
 			}
-			if m := safeMatch(f); m != "" {
+			text, match := evidence(f)
+			if match != "" && text != match {
+				fmt.Fprintf(&sb, "- **Match:** %s\n", mdCode(match))
+			}
+			if text != "" {
 				sb.WriteString("\n")
-				sb.WriteString(mdFence(m))
+				sb.WriteString(mdFence(text))
 			}
 			sb.WriteString("\n")
 		}

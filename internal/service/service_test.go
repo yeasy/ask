@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 )
@@ -120,6 +121,11 @@ func TestIsRunning_Signal(t *testing.T) {
 
 func TestManager_GetStatus_ReusedPID(t *testing.T) {
 	m := NewManager(t.TempDir())
+	if runtime.GOOS == "windows" {
+		// Windows recognizes the service by executable image only, and the
+		// test binary is that image; stub the check to a foreign process.
+		m.isServe = func(int) bool { return false }
+	}
 	// The current process is alive but is not `ask serve`: a PID file
 	// pointing at it must be treated as stale, never as the service.
 	if err := m.WritePID(os.Getpid()); err != nil {
@@ -158,9 +164,39 @@ func TestIsServeCommandLine(t *testing.T) {
 }
 
 func TestManager_IsService_DefaultCheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows identifies the service by executable image, which the test binary shares with itself")
+	}
 	m := NewManager(t.TempDir())
 	// The test binary is running but is not the ASK service.
 	if m.IsService(os.Getpid()) {
 		t.Error("IsService(test process) = true; want false")
+	}
+}
+
+func TestManager_LoginURL(t *testing.T) {
+	m := NewManager(t.TempDir())
+	if _, err := m.ReadLoginURL(); !os.IsNotExist(err) {
+		t.Errorf("ReadLoginURL without file: err = %v, want not-exist", err)
+	}
+	want := "http://127.0.0.1:8125/?token=abc"
+	if err := os.WriteFile(m.GetURLFilePath(), []byte(want+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.ReadLoginURL()
+	if err != nil || got != want {
+		t.Errorf("ReadLoginURL = %q, %v; want %q", got, err, want)
+	}
+	if err := os.WriteFile(m.GetURLFilePath(), []byte("https://evil.example/"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ReadLoginURL(); err == nil {
+		t.Error("ReadLoginURL accepted a foreign URL")
+	}
+	if err := m.ClearLoginURL(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(m.GetURLFilePath()); !os.IsNotExist(err) {
+		t.Error("ClearLoginURL left the file behind")
 	}
 }

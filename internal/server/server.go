@@ -74,7 +74,16 @@ var wailsOrigins = []string{
 type Server struct {
 	port    int
 	version string
-	token   string
+	// token is the API token embedded in index.html and required as
+	// X-Ask-Token on every /api/ request.
+	token string
+	// loginToken is the launch token carried by the URL `ask serve` prints
+	// (/?token=...). Presenting it creates a browser session.
+	loginToken string
+	// session is the value of the session cookie issued for a valid
+	// loginToken. The standalone server serves index.html (and with it the
+	// API token) only to requests that carry it.
+	session string
 
 	mu       sync.Mutex
 	server   *http.Server
@@ -98,10 +107,12 @@ func New(port int, version string) *Server {
 		root = abs
 	}
 	return &Server{
-		port:    port,
-		version: version,
-		token:   newToken(),
-		root:    root,
+		port:       port,
+		version:    version,
+		token:      newToken(),
+		loginToken: newToken(),
+		session:    newToken(),
+		root:       root,
 	}
 }
 
@@ -137,9 +148,17 @@ func (s *Server) Port() int {
 	return s.port
 }
 
-// URL returns the address of the web UI.
+// URL returns the address of the web UI, without credentials. Opening it
+// without a session shows how to obtain the login link (see LoginURL).
 func (s *Server) URL() string {
 	return fmt.Sprintf("http://127.0.0.1:%d/", s.Port())
+}
+
+// LoginURL returns the address of the web UI including the per-launch login
+// token. Opening it signs the browser in (see handleIndex). Treat it like a
+// password: anyone who has it can use the UI while the server runs.
+func (s *Server) LoginURL() string {
+	return fmt.Sprintf("http://127.0.0.1:%d/?%s=%s", s.Port(), loginTokenParam, s.loginToken)
 }
 
 // Serve serves HTTP on ln until Stop is called. It returns
@@ -199,8 +218,13 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 // routes returns the mux with API routes and static assets.
-func (s *Server) routes() (*http.ServeMux, error) {
-	static, err := s.staticHandler()
+//
+// requireSession selects the standalone behavior: index.html (which embeds
+// the API token) is served only to browsers holding the session cookie. The
+// Wails handler passes false; it is reachable only from the in-process
+// webview, never over TCP.
+func (s *Server) routes(requireSession bool) (*http.ServeMux, error) {
+	static, err := s.staticHandler(requireSession)
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +234,7 @@ func (s *Server) routes() (*http.ServeMux, error) {
 	mux.HandleFunc("/api/skills/search", s.handleSkillSearch)
 	mux.HandleFunc("/api/skills/install", s.handleSkillInstall)
 	mux.HandleFunc("/api/skills/uninstall", s.handleSkillUninstall)
+	mux.HandleFunc("/api/skills/link", s.handleSkillLink)
 	mux.HandleFunc("/api/skills/scan", s.handleSkillScan)
 	mux.HandleFunc("/api/skills/import", s.handleSkillImport)
 	mux.HandleFunc("/api/skills/files", s.handleSkillFiles)
@@ -231,8 +256,12 @@ func (s *Server) routes() (*http.ServeMux, error) {
 }
 
 // standaloneHandler is the handler used by `ask serve` on a real TCP socket.
+//
+// It always requires the session cookie for index.html; nothing in a request
+// can switch that off (the Wails behavior exists only in Handler, which is
+// never attached to a socket).
 func (s *Server) standaloneHandler() (http.Handler, error) {
-	mux, err := s.routes()
+	mux, err := s.routes(true)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +281,7 @@ func (s *Server) standaloneHandler() (http.Handler, error) {
 // the UI assets (with the API token injected into index.html) and the API,
 // so the desktop app must not configure separate static Assets.
 func (s *Server) Handler() http.Handler {
-	mux, err := s.routes()
+	mux, err := s.routes(false)
 	if err != nil {
 		// The embedded assets are part of the binary; failing here is a
 		// build defect, not a runtime condition.
@@ -262,8 +291,9 @@ func (s *Server) Handler() http.Handler {
 }
 
 // staticHandler serves the embedded web UI. index.html is rendered once with
-// the API token substituted.
-func (s *Server) staticHandler() (http.Handler, error) {
+// the API token substituted. When requireSession is set, index.html is gated
+// by the login flow (see serveIndex).
+func (s *Server) staticHandler(requireSession bool) (http.Handler, error) {
 	raw, err := fs.ReadFile(web.Assets, "index.html")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded index.html: %w", err)
@@ -272,6 +302,10 @@ func (s *Server) staticHandler() (http.Handler, error) {
 		return nil, errors.New("embedded index.html is missing the API token placeholder")
 	}
 	index := bytes.ReplaceAll(raw, []byte(tokenPlaceholder), []byte(s.token))
+	login, err := fs.ReadFile(web.Assets, "login.html")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded login.html: %w", err)
+	}
 	files := http.FileServer(http.FS(web.Assets))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -281,12 +315,11 @@ func (s *Server) staticHandler() (http.Handler, error) {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Content-Length", strconv.Itoa(len(index)))
-			if r.Method == http.MethodHead {
+			if requireSession {
+				s.serveIndex(w, r, index, login)
 				return
 			}
-			_, _ = w.Write(index)
+			writeHTML(w, r, http.StatusOK, index)
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/") {

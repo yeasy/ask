@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>ASK - Open the link from your terminal</title>
+    <link rel="stylesheet" href="/css/style.css">
+    <link rel="icon" type="image/png" href="/img/logo.png">
+</head>
+
+<body class="login-page">
+    <main class="login-card">
+        <div class="login-brand">
+            <img src="/img/logo.png" alt="" class="logo-img">
+            <span>ASK</span>
+        </div>
+        <h1>Open the link printed by ASK</h1>
+        <p>
+            For your security, the ASK web UI only opens through the private link
+            that was printed when the server started. It looks like
+            <code>http://127.0.0.1:8125/?token=…</code>
+        </p>
+        <ul class="login-steps">
+            <li>Started with <code>ask serve</code>? Copy the link from that terminal.</li>
+            <li>Running as a background service? Run <code>ask service status</code> to print it.</li>
+        </ul>
+        <p class="login-note">
+            If you just opened such a link and still see this page, the server has been
+            restarted since and that link is no longer valid. Use the new link instead.
+        </p>
+    </main>
+</body>
+
+</html>

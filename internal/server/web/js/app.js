@@ -1359,23 +1359,33 @@
                 type: 'button',
                 class: 'sync-badge',
                 dataset: { action: 'agent-sync', skill: name, agent: target.name },
-                title: `Install for ${target.name}`,
-                'aria-label': `Install ${name} for ${target.name}`,
+                title: `Add to ${target.name} (${target.skills_dir})`,
+                'aria-label': `Add ${name} to ${target.name}`,
             }, h('span', { 'aria-hidden': 'true', text: '+' }), target.name);
         }));
     }
 
+    // installForAgent makes a skill available to one more agent. A skill
+    // that is already installed in the project is linked from the project's
+    // skill store (no download, works for locally imported skills too); only
+    // a skill that is not installed at all is installed from its exact
+    // recorded source.
     async function installForAgent(name, agent, btn) {
         const skill = state.skills.find((s) => s.name === name);
-        const ref = skill && skill.url && /^https:\/\/github\.com\//i.test(skill.url) ? skill.url : name;
+        const installed = Boolean(skill && (skill.agents || []).length);
         await withBusy(btn, null, async () => {
             try {
-                await installSkill({ name: ref, agent });
-                toast(`Installed ${name} for ${agent}`, { type: 'success' });
+                if (installed) {
+                    const res = await api('/api/skills/link', { method: 'POST', body: { name, agent } });
+                    toast((res && res.message) || `Added ${name} to ${agent}`, { type: 'success' });
+                } else {
+                    await installSkill({ name: (skill && skill.install) || name, agent });
+                    toast(`Installed ${name} for ${agent}`, { type: 'success' });
+                }
                 await refreshAfterSkillChange();
                 if (state.detailSkill === name) renderSyncBadges(name);
             } catch (err) {
-                toastError(err, `Failed to install for ${agent}`);
+                toastError(err, `Failed to add ${name} to ${agent}`);
             }
         });
     }
@@ -1387,7 +1397,9 @@
         const out = [];
         // Groups: 1-2 code, 3-4 bold, 5-6 link, 7-8 *em*, 9-10 _em_ (7 and 9
         // capture the preceding whitespace; no lookbehind for older WebKit).
-        const re = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(^|\s)\*([^*\s][^*]*?)\*|(^|\s)_([^_\s][^_]*?)_/g;
+        // Link destinations may contain balanced parentheses (two levels, as
+        // in https://en.wikipedia.org/wiki/Foo_(bar)), like CommonMark.
+        const re = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+)(?:\s+"[^"]*")?\)|(^|\s)\*([^*\s][^*]*?)\*|(^|\s)_([^_\s][^_]*?)_/g;
         let last = 0;
         let m;
         while ((m = re.exec(text)) !== null) {

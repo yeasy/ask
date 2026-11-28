@@ -87,14 +87,10 @@ func importLocalSkill(root, src string) (string, error) {
 		if realPath(dir) == centralReal {
 			continue
 		}
-		link := filepath.Join(dir, name)
-		if _, err := os.Lstat(link); err == nil {
-			continue // something is already there; leave it alone
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return name, fmt.Errorf("create %s: %w", dir, err)
-		}
-		if err := filesystem.CreateSymlinkOrCopy(dest, link); err != nil {
+		if _, err := linkSkillInto(dest, filepath.Join(dir, name)); err != nil {
+			if errors.Is(err, errLinkConflict) {
+				continue // something is already there; leave it alone
+			}
 			return name, fmt.Errorf("link into %s: %w", t.SkillsDir, err)
 		}
 	}

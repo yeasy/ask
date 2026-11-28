@@ -15,6 +15,13 @@ import (
 const (
 	pidFileName = "ask.pid"
 	logFileName = "ask.log"
+	// urlFileName holds the web UI login URL (with its per-launch token) of
+	// the running service. It is written by the service itself with mode
+	// 0600, so only the owner can read the token.
+	urlFileName = "ask.url"
+
+	// maxURLFileSize bounds what ReadLoginURL accepts.
+	maxURLFileSize = 4096
 )
 
 // ServeArgs are the arguments `ask service start` passes to the background
@@ -66,6 +73,43 @@ func (m *Manager) GetPIDFilePath() string {
 // GetLogFilePath returns the path to the log file
 func (m *Manager) GetLogFilePath() string {
 	return filepath.Join(m.homeDir, logFileName)
+}
+
+// GetURLFilePath returns the path of the file holding the service's web UI
+// login URL. The service writes it (see `ask serve --login-url-file`).
+func (m *Manager) GetURLFilePath() string {
+	return filepath.Join(m.homeDir, urlFileName)
+}
+
+// ReadLoginURL returns the login URL recorded by the running service.
+func (m *Manager) ReadLoginURL() (string, error) {
+	path := m.GetURLFilePath()
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("URL file is not a regular file: %s", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxURLFileSize))
+	if err != nil {
+		return "", err
+	}
+	u := strings.TrimSpace(string(data))
+	if !strings.HasPrefix(u, "http://127.0.0.1:") {
+		return "", fmt.Errorf("URL file %s does not contain a web UI address", path)
+	}
+	return u, nil
+}
+
+// ClearLoginURL removes the login URL file.
+func (m *Manager) ClearLoginURL() error {
+	return os.Remove(m.GetURLFilePath())
 }
 
 // WritePID writes the current process ID to the PID file

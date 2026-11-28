@@ -65,6 +65,10 @@ type SkillInfo struct {
 	Agents      []string `json:"agents,omitempty"`
 	Repo        string   `json:"repo,omitempty"`
 	IconURL     string   `json:"icon_url,omitempty"`
+	// Install is a reference that reinstalls exactly this skill (same
+	// repository, directory and version) through POST /api/skills/install,
+	// or "" when it was not installed from a remote source.
+	Install string `json:"install,omitempty"`
 }
 
 func getRepoFromGitConfig(path string) string {
@@ -116,9 +120,11 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 	}
 
 	lockURLs := make(map[string]string)
+	lockRefs := make(map[string]string)
 	if lock := loadProjectLock(root); lock != nil {
 		for _, entry := range lock.Skills {
 			lockURLs[entry.Name] = lockBrowseURL(entry)
+			lockRefs[entry.Name] = lockInstallRef(entry)
 		}
 	}
 
@@ -127,6 +133,7 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 		info := getOrCreate(si.Name)
 		info.Description = si.Description
 		info.URL = si.URL
+		info.Install = skillInstallRef(si.URL, si.Path, si.Ref, "")
 		if slug, ok := githubRepoSlug(si.URL); ok && strings.Contains(strings.ToLower(si.URL), "github.com") {
 			info.Repo = slug
 		}
@@ -191,7 +198,11 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 	}
 
 	skills := make([]SkillInfo, 0, len(skillMap))
-	for _, info := range skillMap {
+	for name, info := range skillMap {
+		// ask.lock pins the installed commit; prefer it over ask.yaml.
+		if ref := lockRefs[name]; ref != "" {
+			info.Install = ref
+		}
 		info.Repo = canonicalRepoName(cfg, info.Repo)
 		skills = append(skills, *info)
 	}
@@ -516,8 +527,13 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	if err := validateSkillName(req.Name); err != nil {
-		jsonError(w, "Invalid skill name", http.StatusBadRequest)
+	root := s.ProjectRoot()
+	cfg, _, err := loadProjectConfig(root)
+	if err != nil {
+		cfg = nil // only github.com URLs are accepted below
+	}
+	if err := validateInstallRef(req.Name, installHosts(cfg)); err != nil {
+		jsonError(w, "Invalid skill reference: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -535,7 +551,7 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 	args = append(args, "--", req.Name)
 
 	extendWriteDeadline(w)
-	if out, err := runCLI(r, s.ProjectRoot(), args...); err != nil {
+	if out, err := runCLI(r, root, args...); err != nil {
 		if !req.Confirm && needsRegistryConfirmation(out) {
 			writeConfirmationRequired(w, out)
 			return
@@ -571,8 +587,20 @@ func (s *Server) handleSkillUninstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	root := s.ProjectRoot()
+	cfg, _, err := loadProjectConfig(root)
+	if err != nil {
+		log.Printf("failed to load configuration in %s: %v", root, err)
+		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
+		return
+	}
+	if !isSkillInstalled(root, cfg, req.Name) {
+		jsonError(w, fmt.Sprintf("%s is not installed in this project", req.Name), http.StatusNotFound)
+		return
+	}
+
 	extendWriteDeadline(w)
-	if _, err := runCLI(r, s.ProjectRoot(), "skill", "uninstall", "--all", "--", req.Name); err != nil {
+	if _, err := runCLI(r, root, "skill", "uninstall", "--all", "--", req.Name); err != nil {
 		writeCLIError(w, fmt.Sprintf("Failed to uninstall %s", req.Name), err)
 		return
 	}
@@ -580,6 +608,26 @@ func (s *Server) handleSkillUninstall(w http.ResponseWriter, r *http.Request) {
 		"status":  "success",
 		"message": fmt.Sprintf("Uninstalled %s", req.Name),
 	})
+}
+
+// isSkillInstalled reports whether the project knows a skill called name:
+// it is recorded in ask.yaml or ask.lock, present in an enabled agent
+// directory, or in the project's central store.
+func isSkillInstalled(root string, cfg *config.Config, name string) bool {
+	if lock := loadProjectLock(root); lock != nil && lock.GetEntry(name) != nil {
+		return true
+	}
+	for _, info := range collectSkills(root, cfg) {
+		if info.Name == name {
+			return true
+		}
+	}
+	if isSafeSkillDirName(name) {
+		if _, err := os.Lstat(filepath.Join(resolveIn(root, config.DefaultSkillsDir), name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleSkillScan(w http.ResponseWriter, r *http.Request) {

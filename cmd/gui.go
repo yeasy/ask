@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"strings"
+
 	"github.com/spf13/cobra"
 )
 
@@ -23,4 +25,18 @@ var guiCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(guiCmd)
+}
+
+// stripLaunchServicesArgs removes the "-psn_<n>_<n>" process serial number
+// argument that macOS LaunchServices adds when an app bundle is opened from
+// Finder on older macOS versions. Desktop builds call it before parsing flags.
+func stripLaunchServicesArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if strings.HasPrefix(a, "-psn_") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }

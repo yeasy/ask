@@ -1,0 +1,7 @@
+# Normalize line endings so tests and gofmt behave the same on every OS.
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary

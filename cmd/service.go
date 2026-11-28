@@ -110,16 +110,24 @@ func runServiceStart(_ *cobra.Command, _ []string) error {
 	}
 	if running {
 		fmt.Printf("Service is already running (PID: %d)\n", pid)
+		printLoginURL(mgr)
 		return nil
 	}
 
 	fmt.Println("Starting ASK service...")
+	// A leftover file from a service that was killed must not be mistaken
+	// for the new one's.
+	if err := mgr.ClearLoginURL(); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove stale login URL file: %w", err)
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("failed to find executable: %w", err)
 	}
-	launchArgs := append(append([]string{}, service.ServeArgs...), "--port", strconv.Itoa(servicePort))
+	launchArgs := append(append([]string{}, service.ServeArgs...),
+		"--port", strconv.Itoa(servicePort),
+		"--login-url-file", mgr.GetURLFilePath())
 	bgCmd := exec.Command(exe, launchArgs...)
 
 	logPath := mgr.GetLogFilePath()
@@ -165,9 +173,21 @@ func runServiceStart(_ *cobra.Command, _ []string) error {
 	}
 
 	fmt.Printf("Service started (PID: %d)\n", bgCmd.Process.Pid)
-	fmt.Printf("Web UI: http://127.0.0.1:%d/\n", servicePort)
+	printLoginURL(mgr)
 	fmt.Printf("Logs:   %s\n", logPath)
 	return nil
+}
+
+// printLoginURL prints the running service's private login link.
+func printLoginURL(mgr *service.Manager) {
+	u, err := mgr.ReadLoginURL()
+	if err != nil {
+		ui.Debug("Login URL unavailable", "error", err)
+		fmt.Println("Web UI: login link unavailable; restart the service with `ask service restart`")
+		return
+	}
+	fmt.Printf("Web UI: %s\n", u)
+	fmt.Println("        (private sign-in link, valid until the service stops; don't share it)")
 }
 
 // waitForService polls the server's health endpoint until the process with
@@ -268,6 +288,9 @@ func runServiceStop(_ *cobra.Command, _ []string) error {
 	if err := mgr.ClearPID(); err != nil && !os.IsNotExist(err) {
 		ui.Warn("Failed to clear PID file: %s", err)
 	}
+	if err := mgr.ClearLoginURL(); err != nil && !os.IsNotExist(err) {
+		ui.Warn("Failed to remove login URL file: %s", err)
+	}
 	fmt.Println("Service stopped.")
 	return nil
 }
@@ -283,6 +306,7 @@ func runServiceStatus(_ *cobra.Command, _ []string) error {
 	}
 	if running {
 		fmt.Printf("Service is running (PID: %d)\n", pid)
+		printLoginURL(mgr)
 		fmt.Printf("Log file: %s\n", mgr.GetLogFilePath())
 	} else {
 		fmt.Println("Service is not running.")

@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/yeasy/ask/internal/cache"
@@ -183,7 +184,7 @@ func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Invalid skills directory: it must be inside your home or project directory", http.StatusBadRequest)
 			return
 		}
-		req.SkillsDir = cleanSkillsDir
+		req.SkillsDir = projectRelativeDir(targetRoot, cleanSkillsDir)
 	}
 
 	// 3. Load the target config and validate the agent against it.
@@ -238,6 +239,18 @@ func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 		"message":      "Configuration updated",
 		"project_root": s.ProjectRoot(),
 	})
+}
+
+// projectRelativeDir returns dir relative to the project root (with forward
+// slashes, as ask.yaml is shared across platforms) when it lies inside the
+// project, so the configuration keeps working when the project is moved or
+// checked out elsewhere. Directories outside the project stay absolute.
+func projectRelativeDir(root, dir string) string {
+	rel, err := filepath.Rel(realPath(root), dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return dir
+	}
+	return filepath.ToSlash(rel)
 }
 
 // isKnownAgent reports whether name is an existing tool target or a supported

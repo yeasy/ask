@@ -2205,3 +2205,68 @@ button.sync-badge:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Sign-in help page (served without a session; see login.html) */
+body.login-page {
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 24px;
+  min-height: 100vh;
+  height: auto;
+}
+
+.login-card {
+  max-width: 560px;
+  width: 100%;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: 32px;
+  line-height: 1.6;
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 18px;
+  margin-bottom: 20px;
+}
+
+.login-card h1 {
+  font-size: 20px;
+  margin-bottom: 12px;
+}
+
+.login-card p,
+.login-card li {
+  color: var(--text-secondary);
+}
+
+.login-card p + p,
+.login-card .login-steps {
+  margin-top: 12px;
+}
+
+.login-steps {
+  padding-left: 20px;
+}
+
+.login-card code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+  color: var(--text-primary);
+  user-select: all;
+}
+
+.login-card .login-note {
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--text-muted);
+}

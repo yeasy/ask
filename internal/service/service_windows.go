@@ -23,7 +23,7 @@ func (m *Manager) IsRunning(pid int) bool {
 	if err != nil {
 		return false
 	}
-	defer syscall.CloseHandle(handle)
+	defer func() { _ = syscall.CloseHandle(handle) }()
 
 	var exitCode uint32
 	err = syscall.GetExitCodeProcess(handle, &exitCode)

@@ -354,14 +354,14 @@ func TestJsonError(t *testing.T) {
 }
 
 func TestSanitizeAndRestrictPath(t *testing.T) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("cannot get home dir: %v", err)
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("cannot get cwd: %v", err)
-	}
+	// Use a fake home and project root, and a sibling temporary directory
+	// that lies outside both. Hard-coded paths such as "/etc/passwd" are not
+	// absolute on Windows (they would resolve inside the project).
+	homeDir := isolatedHome(t)
+	cwd := realPath(t.TempDir())
+	outside := realPath(t.TempDir())
+	sep := string(filepath.Separator)
+	fsRoot := filepath.VolumeName(outside) + sep
 
 	tests := []struct {
 		name    string
@@ -393,17 +393,17 @@ func TestSanitizeAndRestrictPath(t *testing.T) {
 		},
 		{
 			name:    "dot-dot traversal to root",
-			input:   "/tmp/../../../etc/passwd",
+			input:   outside + sep + ".." + sep + ".." + sep + ".." + sep + "etc" + sep + "passwd",
 			wantErr: true,
 		},
 		{
 			name:    "absolute path outside home and cwd",
-			input:   "/etc/passwd",
+			input:   filepath.Join(outside, "passwd"),
 			wantErr: true,
 		},
 		{
 			name:    "root path",
-			input:   "/",
+			input:   fsRoot,
 			wantErr: true,
 		},
 		{
@@ -422,13 +422,13 @@ func TestSanitizeAndRestrictPath(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "tmp directory",
-			input:   "/tmp",
+			name:    "sibling temporary directory",
+			input:   outside,
 			wantErr: true,
 		},
 		{
-			name:    "usr directory",
-			input:   "/usr/local/bin",
+			name:    "nested directory outside home and cwd",
+			input:   filepath.Join(outside, "usr", "local", "bin"),
 			wantErr: true,
 		},
 		{
@@ -712,9 +712,7 @@ func TestReadFileNoSymlink(t *testing.T) {
 			t.Fatal(err)
 		}
 		linkPath := filepath.Join(dir, "link.txt")
-		if err := os.Symlink(realPath, linkPath); err != nil {
-			t.Fatal(err)
-		}
+		mustSymlink(t, realPath, linkPath)
 
 		_, err := readFileNoSymlink(linkPath, 1024)
 		if err == nil {
@@ -863,9 +861,7 @@ func TestBuildFileTree(t *testing.T) {
 		}
 		// Create a symlink to the directory
 		linkPath := filepath.Join(dir, "link")
-		if err := os.Symlink(realDir, linkPath); err != nil {
-			t.Fatal(err)
-		}
+		mustSymlink(t, realDir, linkPath)
 
 		root, err := buildFileTree(dir, "", 0)
 		if err != nil {

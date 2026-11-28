@@ -5,5 +5,5 @@ import "embed"
 
 // Assets contains the embedded web frontend.
 //
-//go:embed all:index.html css js img
+//go:embed all:index.html login.html css js img
 var Assets embed.FS

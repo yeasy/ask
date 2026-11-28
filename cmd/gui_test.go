@@ -36,3 +36,16 @@ func TestGuiCommandSuggestsServe(t *testing.T) {
 		t.Errorf("gui help should point users to `ask serve`; got Short=%q Long=%q", guiCmd.Short, guiCmd.Long)
 	}
 }
+
+func TestStripLaunchServicesArgs(t *testing.T) {
+	got := stripLaunchServicesArgs([]string{"-psn_0_123456", "serve", "--port", "9000"})
+	if strings.Join(got, " ") != "serve --port 9000" {
+		t.Errorf("got %q", got)
+	}
+	if got := stripLaunchServicesArgs([]string{"-psn_0_1"}); len(got) != 0 {
+		t.Errorf("got %q, want no arguments", got)
+	}
+	if got := stripLaunchServicesArgs(nil); len(got) != 0 {
+		t.Errorf("got %q", got)
+	}
+}

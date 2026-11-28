@@ -72,6 +72,16 @@ func postJSON(t *testing.T, h http.HandlerFunc, path, body string) *httptest.Res
 	return rr
 }
 
+// jsonString returns s as a JSON string literal. Paths must be encoded rather
+// than spliced into JSON: Windows paths contain backslashes.
+func jsonString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
 func getJSON(t *testing.T, h http.HandlerFunc, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	rr := httptest.NewRecorder()
@@ -98,7 +108,7 @@ func TestConfigUpdate_ValidatesBeforeMutating(t *testing.T) {
 	mkdirAll(t, rootB)
 	s := newProjectServer(t, rootA)
 
-	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"project_root":"`+rootB+`","agent":"bogus","enabled":true}`)
+	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"project_root":`+jsonString(rootB)+`,"agent":"bogus","enabled":true}`)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (%s)", rr.Code, rr.Body.String())
 	}
@@ -121,7 +131,7 @@ func TestConfigUpdate_SwitchRootDoesNotCreateConfig(t *testing.T) {
 	mkdirAll(t, rootB)
 	s := newProjectServer(t, rootA)
 
-	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"project_root":"`+rootB+`"}`)
+	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"project_root":`+jsonString(rootB)+`}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
 	}
@@ -143,11 +153,14 @@ func TestConfigUpdate_SwitchRootDoesNotCreateConfig(t *testing.T) {
 
 func TestConfigUpdate_RejectsOutsidePaths(t *testing.T) {
 	home := isolatedHome(t)
+	// A sibling temporary directory is outside both the (fake) home and the
+	// project on every platform; "/etc" would be relative on Windows.
+	outside := realPath(t.TempDir())
 	s := newProjectServer(t, home)
 	for _, body := range []string{
-		`{"project_root":"/etc"}`,
-		`{"project_root":"` + filepath.Join(home, "missing") + `"}`,
-		`{"skills_dir":"/etc/skills"}`,
+		`{"project_root":` + jsonString(outside) + `}`,
+		`{"project_root":` + jsonString(filepath.Join(home, "missing")) + `}`,
+		`{"skills_dir":` + jsonString(filepath.Join(outside, "skills")) + `}`,
 	} {
 		rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", body)
 		if rr.Code != http.StatusBadRequest {
@@ -502,7 +515,7 @@ func TestLocalIndexCachesAndInvalidates(t *testing.T) {
 func TestSkillImport_RejectsRename(t *testing.T) {
 	home := isolatedHome(t)
 	s := newProjectServer(t, home)
-	rr := postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+home+`","name":"renamed"}`)
+	rr := postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":`+jsonString(home)+`,"name":"renamed"}`)
 	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "not supported") {
 		t.Errorf("status = %d body = %s; want 400 explaining rename is unsupported", rr.Code, rr.Body.String())
 	}
@@ -597,7 +610,7 @@ func TestSkillImport_LocalFolder(t *testing.T) {
 	writeFile(t, filepath.Join(src, "scripts", "run.sh"), "echo hi")
 	s := newProjectServer(t, root)
 
-	rr := postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+src+`"}`)
+	rr := postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":`+jsonString(src)+`}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", rr.Code, rr.Body.String())
 	}
@@ -618,11 +631,11 @@ func TestSkillImport_LocalFolder(t *testing.T) {
 		}
 	}
 
-	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+src+`"}`)
+	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":`+jsonString(src)+`}`)
 	if rr.Code != http.StatusConflict {
 		t.Errorf("re-import: status = %d, want 409", rr.Code)
 	}
-	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":"`+filepath.Join(home, "drafts")+`"}`)
+	rr = postJSON(t, s.handleSkillImport, "/api/skills/import", `{"src_path":`+jsonString(filepath.Join(home, "drafts"))+`}`)
 	if rr.Code != http.StatusUnprocessableEntity {
 		t.Errorf("folder without SKILL.md: status = %d, want 422", rr.Code)
 	}

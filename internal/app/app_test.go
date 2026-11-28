@@ -20,6 +20,15 @@ func (r *recordingSetter) SetProjectRoot(dir string) error {
 	return r.err
 }
 
+// setHome points the user's home directory at dir for the duration of the
+// test. os.UserHomeDir reads HOME on Unix and USERPROFILE on Windows, so both
+// are set to keep the real ~/.ask untouched on every platform.
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}
+
 func sameDir(t *testing.T, a, b string) bool {
 	t.Helper()
 	ra, err1 := filepath.EvalSymlinks(a)
@@ -44,7 +53,7 @@ func TestNewApp_ReturnsDistinctInstances(t *testing.T) {
 }
 
 func TestApp_Startup(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	app := NewApp(nil)
 	ctx := context.TODO()
 	app.Startup(ctx)
@@ -60,7 +69,7 @@ func TestApp_Startup_WithLastProjectRoot(t *testing.T) {
 	}
 
 	// Redirect HOME so we never touch the real ~/.ask/config.yaml
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	projectDir := t.TempDir()
 	_ = config.EnsureGlobalDirExists()
 
@@ -89,7 +98,7 @@ func TestApp_Startup_WithLastProjectRoot(t *testing.T) {
 
 func TestApp_Startup_WithInvalidLastProjectRoot(t *testing.T) {
 	fakeHome := t.TempDir()
-	t.Setenv("HOME", fakeHome)
+	setHome(t, fakeHome)
 	_ = config.EnsureGlobalDirExists()
 
 	cfg := config.DefaultConfig()
@@ -107,7 +116,7 @@ func TestApp_Startup_WithInvalidLastProjectRoot(t *testing.T) {
 }
 
 func TestApp_Startup_SetterErrorIsNotFatal(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	setter := &recordingSetter{err: errors.New("boom")}
 	NewApp(setter).Startup(context.Background()) // must not panic
 	if len(setter.dirs) != 1 {
@@ -116,7 +125,7 @@ func TestApp_Startup_SetterErrorIsNotFatal(t *testing.T) {
 }
 
 func TestApp_Startup_CreatesGlobalConfig(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	NewApp(nil).Startup(context.Background())
 	path, err := config.GetGlobalConfigPath()
 	if err != nil {

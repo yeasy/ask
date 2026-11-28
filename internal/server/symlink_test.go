@@ -3,8 +3,22 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+// mustSymlink creates a symlink or fails the test. On Windows, creating
+// symlinks needs a privilege (or Developer Mode) that the test account may
+// lack; the test is skipped in that case instead of failing.
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot create symlinks on this Windows account: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
 
 func TestIsSymlink(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -17,9 +31,7 @@ func TestIsSymlink(t *testing.T) {
 
 	// Create a symlink
 	symlinkFile := filepath.Join(tmpDir, "link.txt")
-	if err := os.Symlink(regularFile, symlinkFile); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, regularFile, symlinkFile)
 
 	// Create a directory
 	dir := filepath.Join(tmpDir, "subdir")
@@ -29,9 +41,7 @@ func TestIsSymlink(t *testing.T) {
 
 	// Create a symlink to a directory
 	symlinkDir := filepath.Join(tmpDir, "linkdir")
-	if err := os.Symlink(dir, symlinkDir); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, dir, symlinkDir)
 
 	tests := []struct {
 		name     string

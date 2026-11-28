@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -82,7 +83,7 @@ func TestTokenEnforcement(t *testing.T) {
 			map[string]string{tokenHeader: s.token, "Content-Type": "application/json", "Origin": "http://127.0.0.1:8125"}, `{"agent":"not-an-agent"}`, http.StatusBadRequest},
 		{"dns rebinding host rejected", "GET", "/api/config", map[string]string{tokenHeader: s.token, "Host": "evil.example:8125"}, "", http.StatusForbidden},
 		{"health needs no token", "GET", "/healthz", nil, "", http.StatusOK},
-		{"index needs no token", "GET", "/", nil, "", http.StatusOK},
+		{"index without session shows the login page", "GET", "/", nil, "", http.StatusUnauthorized},
 		{"static asset", "GET", "/js/app.js", nil, "", http.StatusOK},
 		{"no directory listing", "GET", "/js/", nil, "", http.StatusNotFound},
 	}
@@ -98,8 +99,9 @@ func TestTokenEnforcement(t *testing.T) {
 
 func TestIndexCarriesTokenAndStrictCSP(t *testing.T) {
 	s, h := newTestServer(t)
+	cookie := s.sessionCookieName() + "=" + s.session
 	for _, path := range []string{"/", "/index.html"} {
-		rr := doRequest(h, "GET", path, nil, "")
+		rr := doRequest(h, "GET", path, map[string]string{"Cookie": cookie}, "")
 		if rr.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d", path, rr.Code)
 		}
@@ -120,6 +122,129 @@ func TestIndexCarriesTokenAndStrictCSP(t *testing.T) {
 		if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
 			t.Errorf("CSP must not allow unsafe-inline/unsafe-eval: %q", csp)
 		}
+	}
+}
+
+func TestLoginFlow(t *testing.T) {
+	s, h := newTestServer(t)
+
+	// No session: the static help page, which must not leak any secret.
+	for _, path := range []string{"/", "/index.html"} {
+		rr := doRequest(h, "GET", path, nil, "")
+		body := rr.Body.String()
+		if rr.Code != http.StatusUnauthorized || !strings.Contains(body, "ask service status") {
+			t.Errorf("GET %s without session: status %d, body %.80q", path, rr.Code, body)
+		}
+		for name, secret := range map[string]string{"API token": s.token, "login token": s.loginToken, "session": s.session} {
+			if strings.Contains(body, secret) {
+				t.Errorf("GET %s without session leaks the %s", path, name)
+			}
+		}
+		if strings.Contains(body, "ask-api-token") || rr.Header().Get("Set-Cookie") != "" {
+			t.Errorf("GET %s without session served the app or set a cookie", path)
+		}
+	}
+
+	// Wrong token or wrong cookie: still the help page.
+	for _, hdr := range []map[string]string{
+		nil,
+		{"Cookie": s.sessionCookieName() + "=" + s.loginToken},
+		{"Cookie": "ask_session_9999=" + s.session},
+	} {
+		rr := doRequest(h, "GET", "/?token=bad", hdr, "")
+		if rr.Code != http.StatusUnauthorized || strings.Contains(rr.Body.String(), s.token) || rr.Header().Get("Set-Cookie") != "" {
+			t.Errorf("bad token (%v): status %d, Set-Cookie %q", hdr, rr.Code, rr.Header().Get("Set-Cookie"))
+		}
+	}
+	rr := doRequest(h, "GET", "/", map[string]string{"Cookie": s.sessionCookieName() + "=wrong"}, "")
+	if rr.Code != http.StatusUnauthorized || strings.Contains(rr.Body.String(), s.token) {
+		t.Errorf("wrong session cookie: status %d", rr.Code)
+	}
+
+	// The printed login URL signs the browser in and strips the token.
+	u, err := url.Parse(s.LoginURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "127.0.0.1:8125" || u.Query().Get("token") != s.loginToken {
+		t.Fatalf("LoginURL = %s", s.LoginURL())
+	}
+	rr = doRequest(h, "GET", u.RequestURI(), nil, "")
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/" {
+		t.Fatalf("login: status %d, Location %q; want 303 to /", rr.Code, rr.Header().Get("Location"))
+	}
+	if strings.Contains(rr.Body.String(), s.token) {
+		t.Error("login redirect must not contain the API token")
+	}
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("login set %d cookies, want 1", len(cookies))
+	}
+	c := cookies[0]
+	if c.Name != "ask_session_8125" || c.Value != s.session || c.Value == s.loginToken || !c.HttpOnly ||
+		c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
+		t.Errorf("session cookie = %+v; want HttpOnly, SameSite=Strict, Path=/", c)
+	}
+
+	// With the cookie: the app, carrying the API token.
+	rr = doRequest(h, "GET", "/", map[string]string{"Cookie": c.Name + "=" + c.Value}, "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `content="`+s.token+`"`) {
+		t.Errorf("with session: status %d, token present %v", rr.Code, strings.Contains(rr.Body.String(), s.token))
+	}
+
+	// The session cookie alone does not authorize the API.
+	rr = doRequest(h, "GET", "/api/config", map[string]string{"Cookie": c.Name + "=" + c.Value}, "")
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("API with cookie but without X-Ask-Token: status %d, want 401", rr.Code)
+	}
+	rr = doRequest(h, "GET", "/api/config", map[string]string{"Cookie": c.Name + "=" + c.Value, tokenHeader: s.token}, "")
+	if rr.Code != http.StatusOK {
+		t.Errorf("API with token: status %d", rr.Code)
+	}
+
+	// The login token is not an API token, nor the other way round.
+	rr = doRequest(h, "GET", "/api/config", map[string]string{tokenHeader: s.loginToken}, "")
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("login token accepted as API token: status %d", rr.Code)
+	}
+	rr = doRequest(h, "GET", "/?token="+s.token, nil, "")
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("API token accepted as login token: status %d", rr.Code)
+	}
+
+	// HEAD of the login page sends no body.
+	rr = doRequest(h, "HEAD", "/", nil, "")
+	if rr.Code != http.StatusUnauthorized || rr.Body.Len() != 0 {
+		t.Errorf("HEAD /: status %d, %d body bytes", rr.Code, rr.Body.Len())
+	}
+}
+
+// TestStandaloneHandlerCannotBeTreatedAsWails makes sure nothing a TCP client
+// sends (Wails host names or origins) skips the session requirement.
+func TestStandaloneHandlerCannotBeTreatedAsWails(t *testing.T) {
+	s, h := newTestServer(t)
+	for _, hdr := range []map[string]string{
+		{"Host": "wails.localhost"},
+		{"Host": "wails"},
+		{"Origin": "wails://wails"},
+		{"Origin": "http://wails.localhost"},
+		{"User-Agent": "wails.io"},
+	} {
+		rr := doRequest(h, "GET", "/", hdr, "")
+		if rr.Code == http.StatusOK || strings.Contains(rr.Body.String(), s.token) {
+			t.Errorf("%v: status %d; the app must not be served without a session", hdr, rr.Code)
+		}
+	}
+}
+
+func TestSessionCookieIsPerPort(t *testing.T) {
+	a, b := New(0, "x"), New(0, "x")
+	a.port, b.port = 8125, 8126
+	if a.sessionCookieName() == b.sessionCookieName() {
+		t.Error("servers on different ports must use different cookie names")
+	}
+	if a.loginToken == a.token || a.loginToken == a.session || a.session == a.token {
+		t.Error("login token, session secret and API token must be independent")
 	}
 }
 
@@ -146,6 +271,19 @@ func TestWebAssetsHaveNoInlineCode(t *testing.T) {
 	for name, re := range checks {
 		if loc := re.FindIndex(index); loc != nil {
 			t.Errorf("index.html contains %s: %q", name, index[loc[0]:min(loc[1]+40, len(index))])
+		}
+	}
+
+	login, err := fs.ReadFile(web.Assets, "login.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(login, []byte(tokenPlaceholder)) || bytes.Contains(login, []byte("<script")) {
+		t.Error("login.html must be static: no token placeholder and no script")
+	}
+	for name, re := range checks {
+		if loc := re.FindIndex(login); loc != nil {
+			t.Errorf("login.html contains %s", name)
 		}
 	}
 

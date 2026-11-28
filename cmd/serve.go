@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/yeasy/ask/internal/filesystem"
 	"github.com/yeasy/ask/internal/server"
 	"github.com/yeasy/ask/internal/ui"
 )
@@ -19,8 +21,9 @@ import (
 const serverShutdownTimeout = 5 * time.Second
 
 var (
-	servePort int
-	noOpen    bool
+	servePort    int
+	noOpen       bool
+	loginURLFile string
 )
 
 // serveCmd represents the serve command
@@ -38,9 +41,16 @@ The web interface allows you to:
 If a path is provided, the server manages the project in that directory.
 Otherwise, it defaults to the current directory.
 
-The server only listens on 127.0.0.1. API requests must come from the UI
-itself: each launch generates a random API token that is embedded in the page
-and checked on every request, and cross-origin requests are rejected.
+The server only listens on 127.0.0.1 and is protected by a per-launch login
+link of the form http://127.0.0.1:8125/?token=<random>. The link is printed
+when the server starts (and opened in your browser unless --no-open is given);
+opening it signs the browser in with a session cookie. Without it, the page
+only explains how to get the link, so other users of the machine cannot use
+the UI. Keep the link private. When ASK runs as a background service,
+"ask service status" prints the link.
+
+API requests must also come from the UI itself: they carry a separate
+per-launch API token, and cross-origin requests are rejected.
 
 Examples:
   ask serve              # Start server in current directory
@@ -83,11 +93,22 @@ func runServe(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	url := srv.LoginURL()
+	if loginURLFile != "" {
+		// Written before serving starts, so `ask service start` finds it
+		// as soon as the health check answers.
+		if err := filesystem.AtomicWriteFile(loginURLFile, []byte(url+"\n"), 0o600); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("cannot write login URL file: %w", err)
+		}
+		defer removeLoginURLFile(loginURLFile, url)
+	}
+
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
-	url := srv.URL()
-	fmt.Printf("\n🌐 ASK Web UI is ready at %s\n", url)
+	fmt.Printf("\n🌐 ASK Web UI is ready. Open this private link to sign in:\n\n   %s\n\n", url)
+	fmt.Println("   The link is valid until the server stops; don't share it.")
 	fmt.Println("   Press Ctrl+C to stop the server")
 
 	if !noOpen {
@@ -119,9 +140,23 @@ func runServe(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// removeLoginURLFile deletes the login URL file on shutdown, unless another
+// server instance has replaced it in the meantime.
+func removeLoginURLFile(path, url string) {
+	data, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(data)) != url {
+		return
+	}
+	_ = os.Remove(path)
+}
+
 func init() {
 	rootCmd.AddCommand(serveCmd)
 
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8125, "Port to run the server on")
 	serveCmd.Flags().BoolVar(&noOpen, "no-open", false, "Don't open browser automatically")
+	// Used by `ask service start` to learn the login URL of the background
+	// server; the file is created with mode 0600.
+	serveCmd.Flags().StringVar(&loginURLFile, "login-url-file", "", "write the login URL to this file (used by 'ask service')")
+	_ = serveCmd.Flags().MarkHidden("login-url-file")
 }

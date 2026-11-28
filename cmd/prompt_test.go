@@ -89,15 +89,3 @@ func parseSkillMDForTest(skillPath string) (*testMeta, error) {
 
 	return meta, nil
 }
-
-func TestContainsPath(t *testing.T) {
-	paths := []string{"/a/b/c", "/d/e/f"}
-
-	if !containsPath(paths, "/a/b/c") {
-		t.Error("Expected to find /a/b/c")
-	}
-
-	if containsPath(paths, "/x/y/z") {
-		t.Error("Did not expect to find /x/y/z")
-	}
-}

@@ -128,8 +128,9 @@ func discoverInstalledSkills() []string {
 		filepath.Join(cwd, "skills"),
 	}
 
-	// Add agent-specific directories
-	for _, agentConfig := range config.SupportedAgents {
+	// Add agent-specific directories in a stable order (SupportedAgents is a map)
+	for _, name := range config.GetSupportedAgentNames() {
+		agentConfig := config.SupportedAgents[config.AgentType(name)]
 		searchDirs = append(searchDirs, filepath.Join(cwd, agentConfig.ProjectDir))
 		if homeErr == nil && home != "" {
 			searchDirs = append(searchDirs, filepath.Join(home, agentConfig.GlobalDir))
@@ -143,6 +144,7 @@ func discoverInstalledSkills() []string {
 
 	// Deduplicate and scan
 	seen := make(map[string]bool)
+	seenSkill := make(map[string]bool)
 	for _, dir := range searchDirs {
 		if seen[dir] {
 			continue
@@ -155,31 +157,26 @@ func discoverInstalledSkills() []string {
 		}
 
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			skillPath := filepath.Join(dir, entry.Name())
+			// Installed skills are often symlinks; follow them.
+			if !skill.IsDirFollow(skillPath) || !skill.FindSkillMD(skillPath) {
 				continue
 			}
-			skillPath := filepath.Join(dir, entry.Name())
-			if skill.FindSkillMD(skillPath) {
-				// Use absolute path for deduplication
-				absPath, absErr := filepath.Abs(skillPath)
-				if absErr != nil {
-					continue
-				}
-				if !containsPath(paths, absPath) {
-					paths = append(paths, absPath)
-				}
+			absPath, absErr := filepath.Abs(skillPath)
+			if absErr != nil {
+				continue
+			}
+			// Deduplicate by resolved path (the same skill linked into several agent dirs).
+			key := absPath
+			if resolved, evErr := filepath.EvalSymlinks(absPath); evErr == nil {
+				key = resolved
+			}
+			if !seenSkill[key] {
+				seenSkill[key] = true
+				paths = append(paths, absPath)
 			}
 		}
 	}
 
 	return paths
-}
-
-func containsPath(paths []string, target string) bool {
-	for _, p := range paths {
-		if p == target {
-			return true
-		}
-	}
-	return false
 }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
@@ -32,8 +31,6 @@ Checks include:
 	Run:  runTest,
 }
 
-var semverRegex = regexp.MustCompile(`^v?\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$`)
-
 func runTest(_ *cobra.Command, args []string) {
 	var targetPath string
 	var err error
@@ -58,7 +55,6 @@ func runTest(_ *cobra.Command, args []string) {
 	fmt.Print("  SKILL.md exists............. ")
 	if !skill.FindSkillMD(targetPath) {
 		color.Red("FAIL")
-		failed++
 		fmt.Println("\n  Cannot continue without SKILL.md")
 		os.Exit(1)
 	}
@@ -102,7 +98,7 @@ func runTest(_ *cobra.Command, args []string) {
 	// Test 5: Version follows semver
 	fmt.Print("  Version follows semver...... ")
 	if meta != nil && meta.Version != "" {
-		if semverRegex.MatchString(meta.Version) {
+		if skill.IsValidSemver(meta.Version) {
 			color.Green("PASS")
 			passed++
 		} else {
@@ -116,7 +112,7 @@ func runTest(_ *cobra.Command, args []string) {
 
 	// Test 6: Security scan
 	fmt.Print("  Security scan passed........ ")
-	result, err := skill.CheckSafety(targetPath)
+	result, err := skill.CheckSafetyWithOptions(targetPath, skill.ScanOptions{HonorInline: true})
 	if err != nil {
 		color.Red("FAIL")
 		fmt.Fprintf(os.Stderr, "    %v\n", err)
@@ -125,6 +121,9 @@ func runTest(_ *cobra.Command, args []string) {
 		criticals := 0
 		warnings := 0
 		for _, f := range result.Findings {
+			if !f.IsSecurity() {
+				continue // SKILL.md format is covered by the checks above
+			}
 			switch f.Severity {
 			case skill.SeverityCritical:
 				criticals++

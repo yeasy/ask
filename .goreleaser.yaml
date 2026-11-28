@@ -15,8 +15,13 @@ builds:
     goarch:
       - amd64
       - arm64
+    # Keep in sync with GO_BUILD_FLAGS / GO_LDFLAGS in the Makefile.
+    flags:
+      - -trimpath
     ldflags:
       - -s -w
+    # Reproducible builds: stamp files with the commit time, not the build time.
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
@@ -45,11 +50,12 @@ homebrew_casks:
     repository:
       owner: yeasy
       name: homebrew-tap
+      # The tap lives in another repository, so it needs its own token; the
+      # release itself is published with the workflow's GITHUB_TOKEN.
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Casks
     homepage: "https://github.com/yeasy/ask"
     description: "Agent Skills Kit - The Package Manager for Agent Skills"
-    url:
-      verified: "github.com/yeasy/ask/"
 
 nfpms:
   - file_name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"

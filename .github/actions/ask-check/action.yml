@@ -15,35 +15,37 @@ inputs:
     required: false
     default: 'warning'
   format:
-    description: 'Output format: console, sarif, json, html, markdown'
+    description: 'Report format: console, sarif, json, html, markdown'
     required: false
     default: 'sarif'
   output:
-    description: 'Output file path for the report'
+    description: >-
+      Report file path. Defaults to ask-check-results.<ext> for the chosen
+      format; ignored for the console format, which prints to the job log.
     required: false
-    default: 'ask-check-results.sarif'
+    default: ''
   version:
-    description: 'ASK version to install (e.g., v1.7.5, latest)'
+    description: 'ASK version to install (e.g. v1.11.0), or latest'
     required: false
     default: 'latest'
   upload-sarif:
-    description: 'Upload SARIF results to GitHub Code Scanning (requires sarif format)'
+    description: 'Upload SARIF results to GitHub Code Scanning (sarif format only)'
     required: false
     default: 'true'
   fail-on-findings:
-    description: 'Fail the action if any findings at or above severity threshold'
+    description: 'Fail the action if any findings are at or above the severity threshold'
     required: false
     default: 'true'
 
 outputs:
   findings-count:
-    description: 'Total number of findings'
+    description: 'Number of findings at or above the severity threshold'
     value: ${{ steps.check.outputs.findings-count }}
   critical-count:
     description: 'Number of critical findings'
     value: ${{ steps.check.outputs.critical-count }}
   report-path:
-    description: 'Path to the generated report file'
+    description: 'Path to the generated report file (empty for the console format)'
     value: ${{ steps.check.outputs.report-path }}
 
 runs:
@@ -51,86 +53,151 @@ runs:
   steps:
     - name: Install ASK
       shell: bash
+      env:
+        ASK_VERSION: ${{ inputs.version }}
       run: |
-        ASK_VERSION="${{ inputs.version }}"
+        set -euo pipefail
+
+        case "$RUNNER_OS" in
+          Linux) os=linux ;;
+          macOS) os=darwin ;;
+          *) echo "::error::ask-check supports Linux and macOS runners, not $RUNNER_OS"; exit 1 ;;
+        esac
+        case "$RUNNER_ARCH" in
+          X64) arch=amd64 ;;
+          ARM64) arch=arm64 ;;
+          *) echo "::error::ask-check supports X64 and ARM64 runners, not $RUNNER_ARCH"; exit 1 ;;
+        esac
+
         if [ "$ASK_VERSION" = "latest" ]; then
-          DOWNLOAD_URL=$(curl -s https://api.github.com/repos/yeasy/ask/releases/latest \
-            | grep "browser_download_url.*linux_amd64.tar.gz" \
-            | head -1 \
-            | cut -d '"' -f 4)
+          # The /releases/latest page redirects to /releases/tag/<tag>; this
+          # avoids the rate-limited REST API and needs no token.
+          latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/yeasy/ask/releases/latest)"
+          tag="${latest_url##*/}"
         else
-          # Strip leading 'v' if present for URL construction
-          VERSION_NUM="${ASK_VERSION#v}"
-          DOWNLOAD_URL="https://github.com/yeasy/ask/releases/download/v${VERSION_NUM}/ask_${VERSION_NUM}_linux_amd64.tar.gz"
+          tag="v${ASK_VERSION#v}"
+        fi
+        if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Invalid ASK version '$tag' (expected 'latest' or a release tag such as v1.11.0)"
+          exit 1
         fi
 
-        echo "Downloading ASK from: $DOWNLOAD_URL"
-        curl -fsSL "$DOWNLOAD_URL" -o /tmp/ask.tar.gz
-        tar xzf /tmp/ask.tar.gz -C /tmp
-        chmod +x /tmp/ask
-        echo "/tmp" >> "$GITHUB_PATH"
-        echo "ASK version: $(/tmp/ask version 2>/dev/null || echo 'installed')"
+        # Archive naming follows .goreleaser.yaml:
+        # {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}.tar.gz
+        archive="ask_${tag#v}_${os}_${arch}.tar.gz"
+        base_url="https://github.com/yeasy/ask/releases/download/${tag}"
+        work_dir="$RUNNER_TEMP/ask-check"
+        bin_dir="$work_dir/bin"
+        mkdir -p "$bin_dir"
+        cd "$work_dir"
+
+        echo "Downloading ${base_url}/${archive}"
+        curl -fsSL --retry 3 -o "$archive" "${base_url}/${archive}"
+        curl -fsSL --retry 3 -o checksums.txt "${base_url}/checksums.txt"
+
+        awk -v f="$archive" '$2 == f' checksums.txt > "${archive}.sha256"
+        if [ ! -s "${archive}.sha256" ]; then
+          echo "::error::${archive} is not listed in the release checksums.txt"
+          exit 1
+        fi
+        if command -v sha256sum > /dev/null; then
+          sha256sum -c "${archive}.sha256"
+        else
+          shasum -a 256 -c "${archive}.sha256"
+        fi
+
+        tar -xzf "$archive" -C "$bin_dir" ask
+        echo "$bin_dir" >> "$GITHUB_PATH"
+        "$bin_dir/ask" version
 
     - name: Run ASK security check
       id: check
       shell: bash
+      env:
+        TARGET_PATH: ${{ inputs.path }}
+        SEVERITY: ${{ inputs.severity }}
+        FORMAT: ${{ inputs.format }}
+        OUTPUT: ${{ inputs.output }}
       run: |
-        TARGET_PATH="${{ inputs.path }}"
-        SEVERITY="${{ inputs.severity }}"
-        FORMAT="${{ inputs.format }}"
-        OUTPUT="${{ inputs.output }}"
-        FAIL_ON="${{ inputs.fail-on-findings }}"
+        set -euo pipefail
 
-        # Build command
-        CMD="ask check \"$TARGET_PATH\" --ci --severity \"$SEVERITY\""
+        case "$SEVERITY" in
+          info|warning|critical) ;;
+          *) echo "::error::Invalid severity '$SEVERITY' (expected info, warning or critical)"; exit 1 ;;
+        esac
+        case "$FORMAT" in
+          console) OUTPUT="" ;;
+          sarif|json|html) OUTPUT="${OUTPUT:-ask-check-results.$FORMAT}" ;;
+          markdown) OUTPUT="${OUTPUT:-ask-check-results.md}" ;;
+          *) echo "::error::Invalid format '$FORMAT' (expected console, sarif, json, html or markdown)"; exit 1 ;;
+        esac
 
-        if [ -n "$FORMAT" ] && [ "$FORMAT" != "console" ]; then
-          CMD="$CMD --format $FORMAT"
+        # Flags first and `--` before the path, so a path can never be parsed as a flag.
+        args=(check --ci --severity "$SEVERITY")
+        if [ "$FORMAT" != "console" ]; then
+          args+=(--format "$FORMAT" --output "$OUTPUT")
+          rm -f -- "$OUTPUT" # never count or upload a stale report
         fi
+        args+=(-- "$TARGET_PATH")
 
-        if [ -n "$OUTPUT" ]; then
-          CMD="$CMD --output \"$OUTPUT\""
-        fi
-
-        echo "Running: $CMD"
-
-        # Run check and capture exit code
+        echo "Running: ask ${args[*]}"
         set +e
-        eval $CMD
-        EXIT_CODE=$?
+        ask "${args[@]}"
+        exit_code=$?
         set -e
 
-        # Parse results for outputs
-        if [ -f "$OUTPUT" ]; then
-          echo "report-path=$OUTPUT" >> "$GITHUB_OUTPUT"
-
-          # Count findings from SARIF if available
-          if [ "$FORMAT" = "sarif" ]; then
-            TOTAL=$(grep -c '"ruleId"' "$OUTPUT" 2>/dev/null || echo "0")
-            CRITICAL=$(grep -c '"level": "error"' "$OUTPUT" 2>/dev/null || echo "0")
-          else
-            TOTAL="$EXIT_CODE"
-            CRITICAL="0"
-          fi
-
-          echo "findings-count=$TOTAL" >> "$GITHUB_OUTPUT"
-          echo "critical-count=$CRITICAL" >> "$GITHUB_OUTPUT"
+        # Count findings from a SARIF report: the requested one, or a separate
+        # SARIF pass when another format was requested.
+        if [ "$FORMAT" = "sarif" ]; then
+          sarif="$OUTPUT"
         else
-          echo "findings-count=0" >> "$GITHUB_OUTPUT"
-          echo "critical-count=0" >> "$GITHUB_OUTPUT"
-          echo "report-path=" >> "$GITHUB_OUTPUT"
+          sarif="$RUNNER_TEMP/ask-check-count.sarif"
+          rm -f "$sarif"
+          ask check --severity "$SEVERITY" --format sarif --output "$sarif" -- "$TARGET_PATH" > /dev/null || true
+        fi
+        if [ ! -s "$sarif" ] || ! jq -e . "$sarif" > /dev/null 2>&1; then
+          echo "::error::ask check did not produce a report (exit code $exit_code)"
+          exit "$(( exit_code == 0 ? 1 : exit_code ))"
+        fi
+        total="$(jq '[.runs[]?.results[]?] | length' "$sarif")"
+        critical="$(jq '[.runs[]?.results[]? | select(.level == "error")] | length' "$sarif")"
+
+        # --ci exits non-zero only for findings; any other failure (e.g. a
+        # missing path) is an error regardless of fail-on-findings.
+        if [ "$exit_code" -ne 0 ] && [ "$total" -eq 0 ]; then
+          echo "::error::ask check failed (exit code $exit_code)"
+          exit "$exit_code"
         fi
 
-        # Handle failure
-        if [ "$FAIL_ON" = "true" ] && [ "$EXIT_CODE" -ne 0 ]; then
-          echo "::error::ASK security check found issues at or above '$SEVERITY' severity"
-          exit 1
-        fi
+        {
+          echo "findings-count=$total"
+          echo "critical-count=$critical"
+          echo "report-path=$OUTPUT"
+        } >> "$GITHUB_OUTPUT"
+        {
+          echo "### ASK security check"
+          echo ""
+          echo "| Severity threshold | Findings | Critical |"
+          echo "|---|---|---|"
+          echo "| \`$SEVERITY\` | $total | $critical |"
+        } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload SARIF to GitHub Code Scanning
-      if: inputs.upload-sarif == 'true' && inputs.format == 'sarif' && inputs.output != '' && always()
-      uses: github/codeql-action/upload-sarif@v3
+      if: ${{ !cancelled() && inputs.upload-sarif == 'true' && inputs.format == 'sarif' && steps.check.outputs.report-path != '' }}
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
-        sarif_file: ${{ inputs.output }}
+        sarif_file: ${{ steps.check.outputs.report-path }}
         category: ask-security-check
+      # Uploading needs `security-events: write`, which pull requests from
+      # forks never get; the scan result itself is enforced in the next step.
       continue-on-error: true
+
+    - name: Enforce severity threshold
+      if: ${{ inputs.fail-on-findings == 'true' && steps.check.outputs.findings-count != '0' }}
+      shell: bash
+      env:
+        FINDINGS: ${{ steps.check.outputs.findings-count }}
+        SEVERITY: ${{ inputs.severity }}
+      run: |
+        echo "::error::ASK security check found $FINDINGS issue(s) at or above '$SEVERITY' severity"
+        exit 1

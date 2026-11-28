@@ -10,7 +10,9 @@ Detects hardcoded secrets, dangerous commands, network activity, and other secur
 - uses: yeasy/ask/.github/actions/ask-check@main
 ```
 
-This will scan the repository root, output SARIF, and upload results to GitHub Code Scanning.
+This will scan the repository root, write `ask-check-results.sarif`, upload it to GitHub Code Scanning, and fail the job if any finding is at or above `warning` severity.
+
+The action runs on Linux and macOS runners (x64 and ARM64). It downloads the ASK release archive for the runner's platform and verifies it against the release's `checksums.txt` before use.
 
 ## Usage Examples
 
@@ -26,7 +28,7 @@ jobs:
     permissions:
       security-events: write  # Required for Code Scanning upload
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: yeasy/ask/.github/actions/ask-check@main
 ```
 
@@ -74,19 +76,21 @@ jobs:
 |-------|-------------|---------|
 | `path` | Path to skill or project directory | `.` |
 | `severity` | Minimum severity: `info`, `warning`, `critical` | `warning` |
-| `format` | Output format: `console`, `sarif`, `json`, `html`, `markdown` | `sarif` |
-| `output` | Report file path | `ask-check-results.sarif` |
-| `version` | ASK version to install | `latest` |
-| `upload-sarif` | Upload SARIF to GitHub Code Scanning | `true` |
-| `fail-on-findings` | Fail if findings at or above severity | `true` |
+| `format` | Report format: `console`, `sarif`, `json`, `html`, `markdown` | `sarif` |
+| `output` | Report file path (ignored for `console`, which prints to the job log) | `ask-check-results.<ext>` |
+| `version` | ASK release to install, e.g. `v1.11.0` | `latest` |
+| `upload-sarif` | Upload SARIF to GitHub Code Scanning (`sarif` format only) | `true` |
+| `fail-on-findings` | Fail if any finding is at or above `severity` | `true` |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
-| `findings-count` | Total number of findings |
+| `findings-count` | Number of findings at or above `severity` |
 | `critical-count` | Number of critical findings |
-| `report-path` | Path to the generated report |
+| `report-path` | Path to the generated report (empty for `console`) |
+
+The counts are always computed from a SARIF report, whatever `format` is chosen. The action fails regardless of `fail-on-findings` if `ask check` itself errors, for example when `path` does not exist.
 
 ## Permissions
 
@@ -94,9 +98,12 @@ To upload SARIF results to GitHub Code Scanning, add:
 
 ```yaml
 permissions:
+  contents: read
   security-events: write
 ```
 
+Pull requests from forks never receive `security-events: write`; the upload is then skipped with a warning, and the scan result is still enforced.
+
 ## License
 
-Same as [ASK](https://github.com/yeasy/ask) — Apache 2.0.
+Same as [ASK](https://github.com/yeasy/ask): MIT.

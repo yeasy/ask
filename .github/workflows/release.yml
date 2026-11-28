@@ -5,94 +5,134 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
+# Every job declares the least privilege it needs.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  goreleaser:
+  verify:
+    name: Verify
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      
-      - name: Set up Go
-        uses: actions/setup-go@v5
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.5'
-      
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          distribution: goreleaser
-          version: latest
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          go-version-file: go.mod
 
-  build-desktop:
-    name: Build Desktop App
-    needs: goreleaser
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.5'
-
-      - name: Install Wails
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
-
-      - name: Install Linux Dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
-
-      - name: Build Desktop App
-        if: matrix.os == 'macos-latest'
-        run: wails build -platform darwin/universal
-        
-      - name: Check Version Consistency
-        if: matrix.os == 'ubuntu-latest'
+      # Fail before anything is published if the tag and the version compiled
+      # into the binary disagree.
+      - name: Check tag matches code version
         run: |
-          TAG_VERSION=${GITHUB_REF#refs/tags/v}
-          CODE_VERSION=$(grep 'const Version =' cmd/root.go | cut -d '"' -f 2)
-          if [ "$TAG_VERSION" != "$CODE_VERSION" ]; then
-            echo "Error: Tag version ($TAG_VERSION) does not match code version ($CODE_VERSION)"
+          tag_version="${GITHUB_REF_NAME#v}"
+          code_version="$(go run . version | awk '{print $NF}')"
+          if [ "$tag_version" != "$code_version" ]; then
+            echo "::error::Tag version ($tag_version) does not match code version ($code_version)"
             exit 1
           fi
+          echo "Releasing version $code_version"
 
-      - name: Build Desktop App
-        if: matrix.os != 'macos-latest'
-        run: wails build -tags webkit2_41
+      - name: Test
+        run: go test -race ./...
 
-      - name: Rename Artifacts (Unix)
-        if: matrix.os != 'windows-latest'
-        run: |
-          mkdir release-artifacts
-          if [ "${{ matrix.os }}" = "macos-latest" ]; then
-             # Wails builds ask-desktop.app on macOS
-             cd build/bin
-             zip -r ../../release-artifacts/ask-desktop-macos-universal.zip ask-desktop.app
-          else
-             cp build/bin/ask-desktop release-artifacts/ask-desktop-linux-amd64
-          fi
-
-      - name: Rename Artifacts (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          mkdir release-artifacts
-          Copy-Item build/bin/ask-desktop.exe release-artifacts/ask-desktop-windows-amd64.exe
-
-      - name: Upload Release Assets
-        uses: softprops/action-gh-release@v3
-        if: startsWith(github.ref, 'refs/tags/')
+  goreleaser:
+    name: GoReleaser
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          files: release-artifacts/*
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.3
+          args: release --clean
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          # The release in this repository is published with the job's
+          # GITHUB_TOKEN; the personal access token is used only to push the
+          # cask to the yeasy/homebrew-tap repository (see .goreleaser.yaml).
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+
+  build-desktop:
+    name: Desktop (${{ matrix.os }})
+    needs: goreleaser
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            build-args: -tags webkit2_41
+          - os: windows-latest
+            build-args: ''
+          - os: macos-latest
+            build-args: -platform darwin/universal
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # Install the wails CLI at the same version as the wails/v2 module in
+      # go.mod, so the CLI and the library it builds never drift apart.
+      - name: Install Wails
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Build desktop app
+        env:
+          BUILD_ARGS: ${{ matrix.build-args }}
+        run: |
+          read -ra args <<< "$BUILD_ARGS"
+          wails build "${args[@]}"
+
+      - name: Package
+        run: |
+          mkdir -p release-artifacts
+          case "$RUNNER_OS" in
+            macOS)
+              ditto -c -k --sequesterRsrc --keepParent build/bin/ask-desktop.app \
+                release-artifacts/ask-desktop-macos-universal.zip ;;
+            Linux)
+              cp build/bin/ask-desktop release-artifacts/ask-desktop-linux-amd64 ;;
+            Windows)
+              cp build/bin/ask-desktop.exe release-artifacts/ask-desktop-windows-amd64.exe ;;
+          esac
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" release-artifacts/* --clobber --repo "$GITHUB_REPOSITORY"

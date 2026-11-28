@@ -8,49 +8,49 @@ on:
   schedule:
     # Weekly, so newly-disclosed vulnerabilities are caught without a commit.
     - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   govulncheck:
     name: govulncheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: '1.26.5'
+          persist-credentials: false
 
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
 
+      # Scans the default (non-desktop) build, the code path shipped in the CLI,
+      # with the same toolchain that builds the release binaries (go.mod).
+      # The govulncheck version is pinned in the Makefile.
       - name: Run govulncheck
-        # Scans the default (non-desktop) build — the code path shipped in the CLI.
-        run: govulncheck ./...
+        run: make vuln
 
   gosec:
     name: gosec
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: '1.26.5'
+          persist-credentials: false
 
-      - name: Install gosec
-        run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
 
+      # The gosec version and the audited rule exclusions (with their
+      # rationale) live in the Makefile `sec` target.
       - name: Run gosec
-        # The excluded rules fire only on patterns already hardened and audited
-        # in this repo, so they are noise here (keeping them would make the gate
-        # permanently red). All other gosec rules remain active.
-        #   G204 - subprocess: argv form only, no shell, `--` separators, HTTPS/ref validation
-        #   G301 - MkdirAll 0755: conventional for a per-user CLI's config/skill dirs
-        #   G304 - file open from variable: guarded by sanitizeAndRestrictPath + symlink checks
-        #   G703 - path taint: same path-sandboxing guards as G304
-        #   G306 - WriteFile 0644/0755: intentionally readable scaffolding/example files
-        #   G706 - log of skillName: already newline-validated by validateSkillName
-        run: gosec -exclude=G204,G301,G304,G306,G703,G706 ./...
+        run: make sec

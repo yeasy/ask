@@ -16,6 +16,11 @@ on:
         description: Release to install (e.g. 1.12.2)
         required: true
         type: string
+      verify-attestation:
+        description: Also verify the release's build provenance attestations
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,6 +62,22 @@ jobs:
             exit 1
           fi
           "$BIN" --help > /dev/null
+
+      - name: Verify build provenance
+        if: inputs.verify-attestation && runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          v="${VERSION#v}"
+          dir="$RUNNER_TEMP/attest"
+          mkdir -p "$dir"
+          gh release download "v$v" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern "ask_${v}_linux_amd64.tar.gz" --pattern "ask-desktop-linux-amd64"
+          for f in "$dir"/*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+          done
 
   windows:
     name: install.ps1 (${{ matrix.shell }})

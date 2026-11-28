@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.4] - 2026-11-28
+
+### Added
+- Signed build provenance attestations (SLSA, via GitHub artifact attestations) for every release archive, Linux package and desktop app. Verify a download with `gh attestation verify <file> --repo yeasy/ask`; the release workflow checks them after publishing.
+
 ## [1.12.3] - 2026-11-28
 
 ### Added
@@ -840,7 +845,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.3...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.4...HEAD
+[1.12.4]: https://github.com/yeasy/ask/compare/v1.12.3...v1.12.4
 [1.12.3]: https://github.com/yeasy/ask/compare/v1.12.2...v1.12.3
 [1.12.2]: https://github.com/yeasy/ask/compare/v1.12.1...v1.12.2
 [1.12.1]: https://github.com/yeasy/ask/compare/v1.12.0...v1.12.1

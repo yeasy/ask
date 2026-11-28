@@ -54,6 +54,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      # Signed build provenance (SLSA) for every published file.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,21 +80,31 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.GH_PAT }}
 
-  # Desktop builds run in parallel with GoReleaser and only read the
-  # repository: third-party build tooling (wails, apt packages) never runs
-  # with a token that can write to the release. The publish-desktop job
-  # attaches their output once the release exists.
+      # Attest every archive and package listed in checksums.txt, so users can
+      # check a download was built by this workflow from this commit:
+      #   gh attestation verify <file> --repo yeasy/ask
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+
   # Install the published release with install.sh / install.ps1 on every
   # platform, so a broken installer or archive is caught right away.
   verify-installers:
     name: Verify installers
-    needs: goreleaser
+    # After the desktop apps are attached, so their attestations are checked too.
+    needs: [goreleaser, publish-desktop]
     permissions:
       contents: read
     uses: ./.github/workflows/installers.yml
     with:
       version: ${{ github.ref_name }}
+      verify-attestation: true
 
+  # Desktop builds run in parallel with GoReleaser and only read the
+  # repository: third-party build tooling (wails, apt packages) never runs
+  # with a token that can write to the release. The publish-desktop job
+  # attaches their output once the release exists.
   build-desktop:
     name: Desktop (${{ matrix.os }})
     needs: verify
@@ -235,6 +248,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download build output
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -248,6 +263,11 @@ jobs:
       - name: Compute checksums
         working-directory: release-artifacts
         run: sha256sum ask-desktop-* > ask-desktop-checksums.txt && cat ask-desktop-checksums.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release-artifacts/ask-desktop-checksums.txt
 
       - name: Attach to the release
         env:

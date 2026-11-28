@@ -67,7 +67,7 @@ When using ASK:
 - **Hardened git and credentials**: git never prompts, repository hooks are disabled, tokens are resolved at runtime and redacted from output.
 - **Secret redaction** in every report format (console, JSON, SARIF, HTML, Markdown); terminal output of skill-controlled text is sanitized.
 - **Web UI**: loopback-only server reachable only through a private per-launch login link, with a separate API token, exact same-origin checks, DNS-rebinding protection and a strict Content Security Policy.
-- **Supply chain**: release tags are verified against the binary's version and tested before publishing; workflow actions are pinned by commit SHA; `govulncheck` and `gosec` run on every push and weekly; the `ask-check` action verifies release checksums.
+- **Supply chain**: release tags are verified against the binary's version and tested before publishing; every published archive, package and desktop app has a signed [build provenance attestation](docs/installation.md#verify-a-download) (SLSA); workflow actions are pinned by commit SHA; `govulncheck` and `gosec` run on every push and weekly; the `ask-check` action verifies release checksums.
 
 ## Acknowledgments
 

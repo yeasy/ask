@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/yeasy/ask/main/install.ps1 | iex
 
 | | 默认位置 | 选项 |
 |---|---|---|
-| `install.sh` | `/usr/local/bin`（可写时），否则 `~/.local/bin` | `ASK_VERSION=1.12.3`、`ASK_INSTALL_DIR=<目录>` |
+| `install.sh` | `/usr/local/bin`（可写时），否则 `~/.local/bin` | `ASK_VERSION=1.12.4`、`ASK_INSTALL_DIR=<目录>` |
 | `install.ps1` | `%LOCALAPPDATA%\Programs\ask`（自动加入用户 `PATH`） | `$env:ASK_VERSION`、`$env:ASK_INSTALL_DIR` |
 
 再次运行同一条命令即可升级。
@@ -60,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 发布包命名为 `ask_<version>_<os>_<arch>.tar.gz`，并列在 `checksums.txt` 中。安装前请先校验下载内容：
 
 ```bash
-VERSION=1.12.3
+VERSION=1.12.4
 ARCH=amd64   # 或 arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
@@ -104,7 +104,25 @@ ASK 的二进制目前还没有代码签名。操作系统只检查被浏览器�
   也可以先打开一次，再到 **系统设置 > 隐私与安全性** 点击 **仍要打开**。
 - **Windows**（“Windows 已保护你的电脑”）：点击 **更多信息 > 仍要运行**；或者在运行前右键下载的 zip，选择 **属性**，勾选 **解除锁定** 后重新解压。
 
-手动下载的文件请先用 `checksums.txt` 校验。
+手动下载的文件请先[校验](#校验下载文件)。
+
+---
+
+## 校验下载文件
+
+每个版本都在 `checksums.txt`（桌面应用为 `ask-desktop-checksums.txt`）中列出 SHA-256 校验值：
+
+```bash
+sha256sum --ignore-missing -c checksums.txt   # macOS：shasum -a 256 --ignore-missing -c checksums.txt
+```
+
+从 1.12.4 起，每个压缩包、安装包和桌面应用还带有签名的**构建来源证明（build provenance attestation）**，证明该文件由 ASK 的发布流水线从 `yeasy/ask` 的某个具体提交构建。用 [GitHub CLI](https://cli.github.com/) 校验：
+
+```bash
+gh attestation verify ask_1.12.4_darwin_arm64.tar.gz --repo yeasy/ask
+```
+
+安装脚本会自动校验 checksum。
 
 ---
 

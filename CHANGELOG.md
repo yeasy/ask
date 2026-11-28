@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-11-28
+
+### Fixed
+- Desktop apps: build with the `desktop` tag so the downloads contain the GUI rather than the plain CLI (broken since 1.11.0), and upgrade Wails to v2.17.1, whose build tooling works with Go 1.27. The 1.12.0 release shipped without desktop apps because of this.
+
+### Changed
+- CI builds the desktop app on every push, with the same tooling and flags as the release.
+
 ## [1.12.0] - 2026-11-28
 
 A security and reliability overhaul: a bypass-resistant scanner with 61 documented rules, a reproducible install pipeline built on `ask.lock` v2, and a hardened web UI. Read the upgrade notes below before upgrading CI pipelines.
@@ -780,7 +788,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.1...HEAD
+[1.12.1]: https://github.com/yeasy/ask/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/yeasy/ask/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/yeasy/ask/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/yeasy/ask/compare/v1.9.9...v1.10.0

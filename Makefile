@@ -43,7 +43,7 @@ WAILS_VERSION = $(shell go list -m -f '{{.Version}}' github.com/wailsapp/wails/v
 
 build-desktop: check-wails
 	@echo "Building desktop application..."
-	wails build
+	wails build -tags desktop
 
 install-wails:
 	@echo "Installing Wails $(WAILS_VERSION)..."

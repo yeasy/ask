@@ -73,7 +73,7 @@ Codex, etc.) with a familiar CLI experience, just like Homebrew or npm.`,
 }
 
 // Version is the current version of the application
-const Version = "1.12.0"
+const Version = "1.12.1"
 
 // Top-level aliases (Docker-style)
 var installRootCmd = &cobra.Command{

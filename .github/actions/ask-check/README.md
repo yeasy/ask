@@ -78,7 +78,7 @@ jobs:
 | `severity` | Minimum severity: `info`, `warning`, `critical` | `warning` |
 | `format` | Report format: `console`, `sarif`, `json`, `html`, `markdown` | `sarif` |
 | `output` | Report file path (ignored for `console`, which prints to the job log) | `ask-check-results.<ext>` |
-| `version` | ASK release to install, e.g. `v1.12.0` (needs v1.12.0 or newer) | `latest` |
+| `version` | ASK release to install, e.g. `v1.12.1` (needs v1.12.0 or newer) | `latest` |
 | `upload-sarif` | Upload SARIF to GitHub Code Scanning (`sarif` format only) | `true` |
 | `fail-on-findings` | Fail if any finding is at or above `severity` | `true` |
 | `config` | Trusted `.askcheck.yaml` passed as `--config` (may suppress CRITICAL findings) | `""` |

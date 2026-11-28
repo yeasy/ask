@@ -88,12 +88,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The GUI lives behind the `desktop` build tag (cmd/gui_desktop.go);
+          # without it the "desktop app" would be the plain CLI.
           - os: ubuntu-latest
-            build-args: -tags webkit2_41
+            build-args: -tags desktop,webkit2_41
           - os: windows-latest
-            build-args: ''
+            build-args: -tags desktop
           - os: macos-latest
-            build-args: -platform darwin/universal
+            build-args: -platform darwin/universal -tags desktop
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -169,3 +171,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" release-artifacts/* --clobber --repo "$GITHUB_REPOSITORY"
+
+      # Keep `brew install --cask yeasy/tap/ask-desktop` on the released
+      # version. The tap is another repository, so this step (only) gets the
+      # tap token.
+      - name: Update Homebrew cask
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          TAP_REPO: yeasy/homebrew-tap
+          CASK_PATH: Casks/ask-desktop.rb
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          sha="$(sha256sum release-artifacts/ask-desktop-macos-universal.zip | cut -d' ' -f1)"
+          current="$(gh api "repos/$TAP_REPO/contents/$CASK_PATH")"
+          blob_sha="$(jq -r .sha <<< "$current")"
+          jq -r .content <<< "$current" | base64 -d \
+            | sed -E "s/^  version \".*\"/  version \"$version\"/; s/^  sha256 \".*\"/  sha256 \"$sha\"/" > cask.rb
+          grep -q "version \"$version\"" cask.rb && grep -q "sha256 \"$sha\"" cask.rb
+          gh api -X PUT "repos/$TAP_REPO/contents/$CASK_PATH" \
+            -f message="ask-desktop $version" \
+            -f content="$(base64 -w0 cask.rb)" \
+            -f sha="$blob_sha" > /dev/null
+          echo "Updated $CASK_PATH to $version"

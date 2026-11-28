@@ -33,7 +33,7 @@ brew upgrade --cask yeasy/tap/ask
 Release archives are named `ask_<version>_<os>_<arch>.tar.gz` and listed in `checksums.txt`. Verify the download before installing:
 
 ```bash
-VERSION=1.12.0
+VERSION=1.12.1
 ARCH=amd64   # or arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
@@ -68,7 +68,7 @@ ask version
 ### Using PowerShell
 
 ```powershell
-$Version = "1.12.0"
+$Version = "1.12.1"
 Invoke-WebRequest -Uri "https://github.com/yeasy/ask/releases/download/v$Version/ask_${Version}_windows_amd64.zip" -OutFile "ask.zip"
 Expand-Archive -Path "ask.zip" -DestinationPath "C:\tools\ask"
 

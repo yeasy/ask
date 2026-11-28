@@ -162,8 +162,9 @@ func runInteractiveInit(cmd *cobra.Command, _ []string) {
 		selectedPack = "skip"
 	}
 
+	packOK := true
 	if selectedPack != "skip" {
-		installStarterPack(selectedPack, selectedAgents)
+		packOK = installStarterPack(selectedPack, selectedAgents)
 	}
 
 	// --- Step 4: Next steps ---
@@ -174,6 +175,9 @@ func runInteractiveInit(cmd *cobra.Command, _ []string) {
 	fmt.Println("  ask list            View installed skills")
 	fmt.Println("  ask doctor          Check your setup")
 	fmt.Println()
+	if !packOK {
+		os.Exit(1)
+	}
 }
 
 func runNonInteractiveInit() {
@@ -215,52 +219,38 @@ func runNonInteractiveInit() {
 	fmt.Println("  ask doctor          Check your setup")
 }
 
-func installStarterPack(packName string, agents []string) {
-	var pack *struct {
-		Name        string
-		Description string
-		Skills      []string
-	}
-	for i := range skillPacks {
-		if skillPacks[i].Name == packName {
-			pack = &skillPacks[i]
-			break
+// installStarterPack installs one of the quickstart packs into the new
+// project and reports whether every skill installed.
+func installStarterPack(packName string, agents []string) bool {
+	for _, pack := range skillPacks {
+		if pack.Name != packName {
+			continue
 		}
-	}
-	if pack == nil {
-		return
-	}
-
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		def := config.DefaultConfig()
-		cfg = &def
-	}
-
-	opts := installer.InstallOptions{
-		Agents: agents,
-		Config: cfg,
-	}
-
-	fmt.Printf("\nInstalling %s pack (%d skills)...\n\n", pack.Name, len(pack.Skills))
-
-	var succeeded, failed int
-	for _, skillInput := range pack.Skills {
-		err := installer.Install(skillInput, opts)
+		cfg, err := config.LoadConfig()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  ✗ %s: %v\n", skillInput, err)
-			failed++
-		} else {
-			color.Green("  ✓ %s", skillInput)
-			succeeded++
+			def := config.DefaultConfig()
+			cfg = &def
 		}
-	}
+		ctx, stop := signalContext()
+		defer stop()
+		opts := installer.InstallOptions{
+			Agents:  agents,
+			Config:  cfg,
+			Context: ctx,
+			Confirm: confirmFunc(),
+		}
 
-	fmt.Printf("\nDone! %d installed", succeeded)
-	if failed > 0 {
-		fmt.Printf(", %d failed", failed)
+		fmt.Printf("\nInstalling %s pack (%d skills)...\n\n", pack.Name, len(pack.Skills))
+		failed := installPackSkills(ctx, pack.Skills, opts)
+		exitIfInterrupted(ctx)
+		if failed > 0 {
+			fmt.Fprintf(os.Stderr, "%d of %d skills in the %s pack failed to install; retry later with: ask quickstart %s\n",
+				failed, len(pack.Skills), pack.Name, pack.Name)
+			return false
+		}
+		return true
 	}
-	fmt.Println(".")
+	return true
 }
 
 func init() {

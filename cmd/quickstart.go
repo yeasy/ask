@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -106,21 +107,7 @@ If no pack is specified, lists all available packs.`,
 		trustOptions(cmd, &opts)
 
 		fmt.Printf("Installing %s pack (%d skills)...\n\n", selectedPack.Name, len(selectedPack.Skills))
-
-		resolver := repository.NewResolver(cfg)
-		var reqs []installer.Request
-		failed := 0
-		for _, input := range selectedPack.Skills {
-			src, err := resolver.Resolve(ctx, input)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", input, err)
-				failed++
-				continue
-			}
-			reqs = append(reqs, installer.Request{Source: src, Input: input})
-		}
-		// Skills from the same repository are fetched with a single clone.
-		failed += printOutcomes(installer.InstallMany(reqs, opts), nil, true)
+		failed := installPackSkills(ctx, selectedPack.Skills, opts)
 		exitIfInterrupted(ctx)
 		if failed > 0 {
 			fmt.Fprintf(os.Stderr, "%d of %d skills in the %s pack failed to install.\n", failed, len(selectedPack.Skills), selectedPack.Name)
@@ -128,6 +115,25 @@ If no pack is specified, lists all available packs.`,
 		}
 		fmt.Println("\nUse 'ask list' to see installed skills.")
 	},
+}
+
+// installPackSkills resolves and installs a pack's skills, fetching skills
+// that share a repository with a single clone. It prints one line per skill
+// and returns the number of failures.
+func installPackSkills(ctx context.Context, inputs []string, opts installer.InstallOptions) int {
+	resolver := repository.NewResolver(opts.Config)
+	var reqs []installer.Request
+	failed := 0
+	for _, input := range inputs {
+		src, err := resolver.Resolve(ctx, input)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "✗ %s: %v\n", input, err)
+			failed++
+			continue
+		}
+		reqs = append(reqs, installer.Request{Source: src, Input: input})
+	}
+	return failed + printOutcomes(installer.InstallMany(reqs, opts), nil, true)
 }
 
 func init() {

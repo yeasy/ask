@@ -28,15 +28,19 @@ func TestTrustGate(t *testing.T) {
 		t.Fatalf("--allow-untrusted should install after warning: %v", err)
 	}
 
-	// A stricter minimum blocks otherwise acceptable skills.
+	// A stricter minimum blocks otherwise acceptable skills: a WARNING
+	// finding (sudo) lowers the grade below A without blocking by default.
 	strict := opts
 	strict.AllowUntrusted = false
 	strict.MinScore = "A"
-	remote, _ := skillRepo(t)
-	if _, err := installOne(t, strict, request(t, remote.URL(), "skills/pdf", "")); err == nil || !strings.Contains(err.Error(), "below the minimum grade A") {
+	r.Skill("skills/meh", "meh", "installs a system package")
+	r.Write("skills/meh/setup.sh", "#!/bin/sh\nsudo apt-get install -y jq\n")
+	r.Commit("meh")
+	if _, err := installOne(t, strict, request(t, r.URL(), "skills/meh", "")); err == nil || !strings.Contains(err.Error(), "below the minimum grade A") {
 		t.Fatalf("expected --min-score A to block a lower grade, got %v", err)
 	}
 	strict.MinScore = "Z"
+	remote, _ := skillRepo(t)
 	if _, err := installOne(t, strict, request(t, remote.URL(), "skills/docx", "")); err == nil || !strings.Contains(err.Error(), "invalid --min-score") {
 		t.Fatalf("expected invalid --min-score error, got %v", err)
 	}

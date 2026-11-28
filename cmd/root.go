@@ -178,8 +178,7 @@ func init() {
 	rootCmd.AddCommand(updateRootCmd)
 
 	registerUninstallFlags(uninstallRootCmd)
-	checkRootCmd.Flags().AddFlagSet(checkCmd.Flags())
-	// syncCmd doesn't have specific flags, but it might in future.
+	registerCheckFlags(checkRootCmd)
 	syncRootCmd.ValidArgsFunction = completeRepoNames
 }
 

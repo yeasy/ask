@@ -68,13 +68,19 @@ SUPPRESSIONS
 var outputFile string
 
 func init() {
-	checkCmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write report to file (format from --format or extension: .md, .html, .json, .sarif)")
-	checkCmd.Flags().Bool("ci", false, "CI mode: exit 1 on any finding at or above --severity (default: only CRITICAL fails)")
-	checkCmd.Flags().String("severity", "warning", "Minimum severity to report: info, warning, critical")
-	checkCmd.Flags().String("format", "", "Output format: console (default), json, html, markdown, sarif")
-	checkCmd.Flags().String("config", "", "Trusted .askcheck.yaml with suppressions and custom rules")
-	checkCmd.Flags().Bool("strict", false, "Ignore inline ask:ignore comments (recommended for third-party skills)")
-	checkCmd.Flags().Bool("watch", false, "Watch mode: re-check on file changes")
+	registerCheckFlags(checkCmd)
+}
+
+// registerCheckFlags defines the check flags on cmd; it is shared by
+// `ask skill check` and the root-level `ask check` alias.
+func registerCheckFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write report to file (format from --format or extension: .md, .html, .json, .sarif)")
+	cmd.Flags().Bool("ci", false, "CI mode: exit 1 on any finding at or above --severity (default: only CRITICAL fails)")
+	cmd.Flags().String("severity", "warning", "Minimum severity to report: info, warning, critical")
+	cmd.Flags().String("format", "", "Output format: console (default), json, html, markdown, sarif")
+	cmd.Flags().String("config", "", "Trusted .askcheck.yaml with suppressions and custom rules")
+	cmd.Flags().Bool("strict", false, "Ignore inline ask:ignore comments (recommended for third-party skills)")
+	cmd.Flags().Bool("watch", false, "Watch mode: re-check on file changes")
 }
 
 type checkOptions struct {

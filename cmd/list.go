@@ -153,6 +153,11 @@ func showAgentSkills(agentName, dir, scope string, jsonOutput bool) []SkillListI
 	var rows []agentRow
 
 	for _, entry := range entries {
+		// Hidden entries are ASK's staging/backup folders (e.g. ".pdf.old-*"
+		// during a replace) or tool metadata, never installed skills.
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
 		skillPath := filepath.Join(dir, entry.Name())
 		// Installed skills are usually symlinks into the ASK skills store, so
 		// follow links when deciding whether an entry is a directory.

@@ -215,59 +215,6 @@ func runSync(cmd *cobra.Command, args []string) {
 	}
 }
 
-// buildRepoURL constructs a git clone URL from a repo config URL.
-//
-// Deprecated: legacy helper kept for its existing tests. Production code uses
-// repository.RepoSpec(repo).CloneURL(), which also canonicalizes full URLs.
-func buildRepoURL(repoURL string) string {
-	// Handle owner/repo format
-	if !strings.HasPrefix(repoURL, "http://") && !strings.HasPrefix(repoURL, "https://") && !strings.HasPrefix(repoURL, "git@") {
-		// Extract owner/repo from path like "anthropics/skills/skills"
-		parts := strings.Split(repoURL, "/")
-		if len(parts) >= 2 {
-			owner, repo := parts[0], parts[1]
-			// Reject path traversal or empty segments
-			if owner == ".." || repo == ".." || owner == "." || repo == "." || owner == "" || repo == "" {
-				return ""
-			}
-			return fmt.Sprintf("https://github.com/%s/%s.git", owner, repo)
-		}
-		if repoURL == ".." || repoURL == "." || repoURL == "" {
-			return ""
-		}
-		return "https://github.com/" + repoURL + ".git"
-	}
-	return repoURL
-}
-
-// buildRepoName constructs a filesystem-safe name from repo URL.
-//
-// Deprecated: legacy helper kept for its existing tests. Production code uses
-// repository.CacheName(repo).
-func buildRepoName(repoURL string) string {
-	// Handle owner/repo/path format
-	parts := strings.Split(repoURL, "/")
-	if len(parts) >= 2 {
-		owner := parts[0]
-		repo := parts[1]
-		if strings.Contains(owner, "..") || strings.Contains(repo, "..") {
-			return "unknown-repo"
-		}
-		if owner == "" || repo == "" || owner == "." || repo == "." {
-			return "unknown-repo"
-		}
-		return owner + "-" + repo
-	}
-	if strings.Contains(repoURL, "..") {
-		return "unknown-repo"
-	}
-	name := strings.ReplaceAll(repoURL, "/", "-")
-	if name == "" || name == "." {
-		return "unknown-repo"
-	}
-	return name
-}
-
 func registerSyncFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("background", false, "internal: quiet, best-effort refresh (skipped if another sync is running)")
 	_ = cmd.Flags().MarkHidden("background")

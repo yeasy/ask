@@ -8,12 +8,19 @@
 
 set -e
 
+# Git exports GIT_DIR, GIT_INDEX_FILE, etc. to hooks. Tests create their own
+# repositories, so clear these to keep them from touching this repository.
+while IFS='=' read -r name _; do
+    case "$name" in GIT_*) unset "$name" ;; esac
+done < <(env)
+
 echo "=== Pre-commit checks ==="
 
 # 1. Check go fmt
 echo ""
 echo "[1/4] Checking formatting (go fmt)..."
-UNFORMATTED=$(gofmt -l . 2>&1 | grep -v vendor | grep -v '\.agent/' || true)
+# Only tracked Go files: skips vendored code, .agent/ skills and worktrees.
+UNFORMATTED=$(git ls-files -z -- '*.go' ':!:.agent/**' ':!:vendor/**' | xargs -0 gofmt -l 2>&1 || true)
 if [ -n "$UNFORMATTED" ]; then
     echo "FAIL: The following files are not formatted:"
     echo "$UNFORMATTED"

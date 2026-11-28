@@ -81,6 +81,17 @@ jobs:
   # repository: third-party build tooling (wails, apt packages) never runs
   # with a token that can write to the release. The publish-desktop job
   # attaches their output once the release exists.
+  # Install the published release with install.sh / install.ps1 on every
+  # platform, so a broken installer or archive is caught right away.
+  verify-installers:
+    name: Verify installers
+    needs: goreleaser
+    permissions:
+      contents: read
+    uses: ./.github/workflows/installers.yml
+    with:
+      version: ${{ github.ref_name }}
+
   build-desktop:
     name: Desktop (${{ matrix.os }})
     needs: verify

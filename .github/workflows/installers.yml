@@ -1,0 +1,99 @@
+name: Installers
+
+# Installs a published release with install.sh / install.ps1 on every
+# supported platform and checks that the binary runs. Called by the release
+# workflow after publishing; can also be run by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to install (e.g. 1.12.2); empty = latest
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      version:
+        description: Release to install (e.g. 1.12.2)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: install.sh (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install
+        env:
+          ASK_VERSION: ${{ inputs.version }}
+          ASK_INSTALL_DIR: ${{ runner.temp }}/ask-bin
+        run: sh install.sh
+
+      - name: Verify
+        env:
+          WANT: ${{ inputs.version }}
+          BIN: ${{ runner.temp }}/ask-bin/ask
+        run: |
+          set -eu
+          got="$("$BIN" version)"
+          echo "$got"
+          if [ -n "$WANT" ] && [ "$got" != "ask version ${WANT#v}" ]; then
+            echo "::error::expected ask version ${WANT#v}, got: $got"
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = macOS ] && xattr -l "$BIN" | grep -q com.apple.quarantine; then
+            echo "::error::the installed binary is quarantined"
+            exit 1
+          fi
+          "$BIN" --help > /dev/null
+
+  windows:
+    name: install.ps1 (${{ matrix.shell }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # pwsh = PowerShell 7; powershell = Windows PowerShell 5.1, which many
+        # users still run `irm ... | iex` from.
+        shell: [pwsh, powershell]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install
+        env:
+          ASK_VERSION: ${{ inputs.version }}
+        run: ./install.ps1
+
+      - name: Verify
+        env:
+          WANT: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\ask'
+          $exe = Join-Path $dir 'ask.exe'
+          $got = (& $exe version | Out-String).Trim()
+          Write-Host $got
+          if ($env:WANT -and $got -ne "ask version $($env:WANT.TrimStart('v'))") {
+            throw "expected ask version $($env:WANT.TrimStart('v')), got: $got"
+          }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (-not (($userPath -split ';') -contains $dir)) { throw "$dir was not added to the user PATH" }
+          & $exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "ask --help failed" }

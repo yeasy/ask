@@ -60,20 +60,27 @@ func ParseSkillMD(skillPath string) (*Meta, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), int(maxSkillFileSize))
 	var frontmatter []string
 	inFrontmatter := false
+	closed := false
+	openLine := 0
 	lineCount := 0
 	const maxFrontmatterLines = 500 // Prevent unbounded reads from unclosed frontmatter
 
 	for scanner.Scan() {
 		line := scanner.Text()
 		lineCount++
+		if lineCount == 1 {
+			line = strings.TrimPrefix(line, "\ufeff") // UTF-8 byte-order mark
+		}
+		line = strings.TrimSuffix(line, "\r") // CRLF line endings
 
 		// Check for frontmatter delimiters
 		if strings.TrimSpace(line) == "---" {
 			if !inFrontmatter && lineCount <= 2 {
 				inFrontmatter = true
+				openLine = lineCount
 				continue
 			} else if inFrontmatter {
-				// End of frontmatter
+				closed = true
 				break
 			}
 		}
@@ -90,15 +97,22 @@ func ParseSkillMD(skillPath string) (*Meta, error) {
 		return nil, err
 	}
 
+	if inFrontmatter && !closed && len(frontmatter) > maxFrontmatterLines {
+		return nil, fmt.Errorf("frontmatter opened with '---' on line %d exceeds %d lines (missing closing '---'?)", openLine, maxFrontmatterLines)
+	}
+	if inFrontmatter && !closed {
+		return nil, fmt.Errorf("frontmatter opened with '---' on line %d is not closed (expected a closing '---' line within %d lines)", openLine, maxFrontmatterLines)
+	}
+
 	if len(frontmatter) == 0 {
-		// No frontmatter found, try to extract info from file content
+		// No (or empty) frontmatter found, try to extract info from file content
 		return parseFromContent(skillMDPath)
 	}
 
 	var meta Meta
 	yamlContent := strings.Join(frontmatter, "\n")
 	if err := yaml.Unmarshal([]byte(yamlContent), &meta); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid YAML in frontmatter: %w", err)
 	}
 
 	return &meta, nil

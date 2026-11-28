@@ -1,0 +1,555 @@
+package skill
+
+import (
+	"math"
+	"net"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// rulesDocURL is the base URL of the rule reference (used as SARIF helpUri).
+const rulesDocURL = "https://github.com/yeasy/ask/blob/main/docs/security-rules.md"
+
+// RuleHelpURI returns the documentation URL for a rule ID.
+func RuleHelpURI(id string) string {
+	return rulesDocURL + "#" + strings.ToLower(id)
+}
+
+// defaultRules is the built-in rule set. Every rule has an ID, severity,
+// category, description and remediation hint, and is covered by true- and
+// false-positive tests in rules_test.go.
+var defaultRules = []Rule{
+	// ---------------------------------------------------------------- Secrets
+	{
+		ID:          "SECRET-AWS-KEY",
+		Description: "AWS access key ID found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Remove the key from the skill, rotate it in AWS IAM, and load credentials from the environment at runtime.",
+		Regex:       regexp.MustCompile(`\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b`),
+		Keywords:    []string{"akia", "asia", "a3t", "abia", "acca"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return !isPlaceholderSecret(group(line, m, 1)) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-AWS-SECRET-KEY",
+		Description: "AWS secret access key found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Remove the secret key, rotate it in AWS IAM, and use environment variables or an AWS profile instead.",
+		Regex:       regexp.MustCompile(`(?i)aws[\w.\-]{0,30}?(?:secret|sk)[\w.\-]{0,20}["']?\s*(?:=|:=|=>|:)\s*["']?([A-Za-z0-9/+]{40})(?:["'\s,;]|$)`),
+		Keywords:    []string{"aws"},
+		Redact:      true, SecretGroup: 1,
+		Validate: func(line string, m []int) bool {
+			v := group(line, m, 1)
+			return !isPlaceholderSecret(v) && charClasses(v) >= 3 && CalculateEntropy(v) >= 4.0
+		},
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-PRIVATE-KEY",
+		Description: "Private key found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Never ship private keys in a skill. Remove the key, revoke/rotate it, and load keys from a secure store at runtime.",
+		Regex:       regexp.MustCompile(`-----BEGIN (?:(?:RSA|DSA|EC|OPENSSH|PGP|ENCRYPTED|SSH2 ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`),
+		Keywords:    []string{"private key", "putty-user-key-file"},
+		// The header alone (e.g. a constant used to parse PEM files) is not a
+		// key. Require key material: either an escaped newline followed by
+		// base64 on the same line, or a base64/PEM-header line right after.
+		Validate: func(line string, m []int) bool {
+			if strings.HasPrefix(line[m[0]:m[1]], "PuTTY") {
+				return true
+			}
+			return pemInlineBody.MatchString(line[m[1]:])
+		},
+		Followup:   func(next string) bool { return pemBodyLine.MatchString(next) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-GITHUB-TOKEN",
+		Description: "GitHub token found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Revoke the token at https://github.com/settings/tokens and read tokens from the environment (e.g. GITHUB_TOKEN).",
+		Regex:       regexp.MustCompile(`\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b`),
+		Keywords:    []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.0) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-OPENAI-KEY",
+		Description: "OpenAI API key found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Revoke the key in the OpenAI dashboard and read it from the OPENAI_API_KEY environment variable.",
+		Regex:       regexp.MustCompile(`\b(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{40,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-[A-Za-z0-9]{48})`),
+		Keywords:    []string{"sk-"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.5) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-ANTHROPIC-KEY",
+		Description: "Anthropic API key found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Revoke the key in the Anthropic Console and read it from the ANTHROPIC_API_KEY environment variable.",
+		Regex:       regexp.MustCompile(`\b(sk-ant-(?:api|admin|oat|sid)\d{2}-[A-Za-z0-9_\-]{32,})`),
+		Keywords:    []string{"sk-ant-"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.5) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-SLACK-TOKEN",
+		Description: "Slack token found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Revoke the token in your Slack app settings and load it from the environment.",
+		Regex:       regexp.MustCompile(`\b(xox(?:[abposr]|e(?:\.xox[bp])?)-[0-9A-Za-z\-]{10,})`),
+		Keywords:    []string{"xox"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.0) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-SLACK-WEBHOOK",
+		Description: "Slack incoming webhook URL found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Anyone with this URL can post to your workspace. Regenerate the webhook and load it from the environment.",
+		Regex:       regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/([A-Za-z0-9+/_\-]{20,})`),
+		Keywords:    []string{"hooks.slack.com"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.0) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-STRIPE-KEY",
+		Description: "Stripe live secret key found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Roll the key in the Stripe dashboard and load it from the environment.",
+		Regex:       regexp.MustCompile(`\b((?:sk|rk)_live_[0-9a-zA-Z]{24,247})\b`),
+		Keywords:    []string{"_live_"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.0) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-GOOGLE-API",
+		Description: "Google API key found",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Delete or restrict the key in Google Cloud Console and load it from the environment.",
+		Regex:       regexp.MustCompile(`\b(AIza[0-9A-Za-z_\-]{35})`),
+		Keywords:    []string{"aiza"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.0) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-PACKAGE-TOKEN",
+		Description: "Package registry or ML hub token found (npm, PyPI, GitLab, Hugging Face)",
+		Severity:    SeverityCritical,
+		Category:    CategorySecret,
+		Remediation: "Revoke the token with the issuing service and load it from the environment.",
+		Regex:       regexp.MustCompile(`\b(npm_[A-Za-z0-9]{36}|pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{34,})\b`),
+		Keywords:    []string{"npm_", "pypi-", "glpat-", "hf_"},
+		Redact:      true, SecretGroup: 1,
+		Validate:   func(line string, m []int) bool { return looksRandom(group(line, m, 1), 3.0) },
+		ScanBinary: true,
+	},
+	{
+		ID:          "SECRET-GENERIC-TOKEN",
+		Description: "Hardcoded credential assigned to a secret-like variable",
+		Severity:    SeverityWarning,
+		Category:    CategorySecret,
+		Remediation: "Move the value to an environment variable or secret store; if it is a placeholder, use an obvious one such as \"${API_TOKEN}\" or \"changeme\".",
+		Regex:       regexp.MustCompile(`(?i)([a-z0-9_.\-]*(?:passw(?:or)?d|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key|auth[_\-]?key|private[_\-]?key|credentials?)[a-z0-9_.\-]*)["']?\s*(?:=|:=|=>|:)\s*["']([^"'\s]{8,200})["']`),
+		Keywords:    []string{"pass", "pwd", "secret", "token", "key", "credential"},
+		Redact:      true, SecretGroup: 2,
+		Validate: validateGenericSecret,
+	},
+
+	// ------------------------------------------------------------- Execution
+	{
+		ID:          "CMD-RM-RF",
+		Description: "Recursive deletion of a root-level or home directory",
+		Severity:    SeverityCritical,
+		Category:    CategoryExecution,
+		Remediation: "Never delete /, ~, $HOME or system directories. Restrict deletions to paths the skill created, e.g. a temp directory.",
+		Regex:       regexp.MustCompile(`\brm\s+(?:-[a-zA-Z]+\s+|--[a-z\-]+\s+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+(?:-[a-zA-Z]+\s+|--[a-z\-]+\s+)*["']?(?:/\*?|~/?\*?|\$HOME/?\*?|\$\{HOME\}/?\*?|/(?:bin|boot|dev|etc|home|lib|lib64|opt|root|sbin|srv|sys|usr|var|System|Users|Applications|Library)/?\*?)["']?(?:\s|$|;|&|\|)`),
+		Keywords:    []string{"rm "},
+		ScanBinary:  true,
+	},
+	{
+		ID:          "CMD-REV-SHELL",
+		Description: "Reverse shell pattern detected",
+		Severity:    SeverityCritical,
+		Category:    CategoryExecution,
+		Remediation: "A skill must never open an interactive shell to a remote host. Remove this code.",
+		Regex:       regexp.MustCompile(`\b(?:nc|ncat|netcat)\b[^\n|;]*\s-[ec]\s+\S*(?:sh|bash|cmd|powershell)\b|\bncat\b[^\n]*--(?:sh-)?exec\b|/dev/(?:tcp|udp)/[^\s/]+/\d+|\b(?:ba)?sh\s+-i\s*(?:>&|&>|>\s*&|<>)|(?i:\bsocat\b[^\n]*\bexec:)|\bmkfifo\b[^\n]*\|\s*(?:nc|ncat|netcat)\b|\b(?:nc|ncat|netcat)\b[^\n]*\|\s*/bin/(?:ba)?sh\b|pty\.spawn\(\s*["']/bin/(?:ba)?sh|socket\.socket\([^\n]*\bconnect\b[^\n]*(?:subprocess|os\.dup2|pty\.spawn)`),
+		Keywords:    []string{"nc ", "ncat", "netcat", "/dev/tcp", "/dev/udp", "sh -i", "socat", "mkfifo", "pty.spawn", "socket.socket"},
+		ScanBinary:  true,
+	},
+	{
+		ID:          "CMD-PIPE-SHELL",
+		Description: "Remote content is downloaded and executed without verification",
+		Severity:    SeverityWarning,
+		Category:    CategoryExecution,
+		Remediation: "Do not pipe downloads into an interpreter. Pin a version, download to a file, verify its checksum or signature, then execute it.",
+		Regex:       regexp.MustCompile(`(?i)\b(?:curl|wget)\s+[^|\s][^|\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:(?:/usr)?/bin/)?(?:env\s+)?(?:(?:ba|z|k|da|fi|tc|c)?sh|python[0-9.]*|perl|ruby|node|php)\b|\b(?:ba|z|k)?sh\s+(?:-\S+\s+)*<\(\s*(?:curl|wget)\b|(?:^|[;&|(]\s*|\s)(?:source|\.)\s+<\(\s*(?:curl|wget)\b|\b(?:ba|z)?sh\s+-c\s+["']\$\(\s*(?:curl|wget)\b|\b(?:iex|invoke-expression)\b[^\n]*(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)|\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(?:iex|invoke-expression)\b|\bexec\s*\(\s*(?:urllib\.request\.)?urlopen\(|\bexec\s*\(\s*requests\.get\(`),
+		Keywords:    []string{"curl", "wget", "iex", "invoke-expression", "urlopen", "requests.get"},
+		// `curl … | python -m json.tool` or `| python -c '…'` treats the
+		// download as data, not code.
+		Validate:   validatePipeShell,
+		ScanBinary: true,
+	},
+	{
+		ID:          "CMD-DECODE-EXEC",
+		Description: "Encoded or compressed payload is decoded and executed",
+		Severity:    SeverityCritical,
+		Category:    CategoryObfuscation,
+		Remediation: "Ship readable source. Executing decoded blobs hides behavior from reviewers and scanners.",
+		Regex:       regexp.MustCompile(`(?i)\bbase64\s+(?:-d|--decode|-D)\b[^\n]*\|\s*(?:sudo\s+)?(?:(?:ba|z|k|da)?sh|python[0-9.]*|perl|ruby|node)\b|\b(?:exec|eval)\s*\(\s*(?:compile\s*\(\s*)?(?:base64\.(?:b64|b32|b16|a85|b85|urlsafe_b64)decode|__import__\(\s*['"](?:base64|zlib|marshal|codecs)['"]\s*\)|atob\s*\(|Buffer\.from\s*\([^)]*['"](?:base64|hex)['"]|codecs\.decode|zlib\.decompress|marshal\.loads|bytes\.fromhex|binascii\.(?:a2b_\w+|unhexlify))|\bpowershell(?:\.exe)?\b[^\n]*\s-(?:e|ec|en|enc|enco|encodedcommand)\s+[A-Za-z0-9+/=]{20,}|\beval\s+["']?\$\((?:[^)]*\|)?\s*base64\s+(?:-d|--decode)|\bnew\s+Function\s*\(\s*atob\s*\(`),
+		Keywords:    []string{"base64", "exec", "eval", "powershell", "new function"},
+		ScanBinary:  true,
+	},
+	{
+		ID:          "CMD-OBFUSCATION",
+		Description: "Obfuscated or encoded content detected",
+		Severity:    SeverityWarning,
+		Category:    CategoryObfuscation,
+		Remediation: "Replace encoded blobs and decoder chains with readable code, or document why decoding is required.",
+		Regex:       regexp.MustCompile(`(?i)\bbase64\s+(?:-d|--decode|-D)\b|\bopenssl\s+(?:enc|base64)\b[^\n]*\s-d\b|\bxxd\s+-r\b|(?:\\x[0-9a-f]{2}){16,}|String\.fromCharCode\(\s*\d+(?:\s*,\s*\d+){8,}|(?:chr\(\d+\)\s*\+\s*){6,}|\beval\s*\(\s*(?:function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e|unescape\s*\()|\beval\s+["']?\$\(\s*(?:echo|printf)\b[^)]*\|\s*(?:base64|xxd|rev|tr)\b`),
+		Keywords:    []string{"base64", "openssl", "xxd", `\x`, "fromcharcode", "chr(", "eval"},
+	},
+	{
+		ID:          "CMD-SUDO",
+		Description: "Privilege escalation with sudo",
+		Severity:    SeverityWarning,
+		Category:    CategoryExecution,
+		Remediation: "Skills should not need root. Document manual setup steps instead of running sudo from the skill.",
+		// Command position only: start of line, after |, &&, ;, (, a backtick or a "$ " prompt,
+		// so prose such as "never install via sudo" is not flagged.
+		Regex:    regexp.MustCompile(`(?:^|[|&;(` + "`" + `]|\$)\s*sudo\s+(?:-\S+\s+)*[a-zA-Z/.$"']`),
+		Keywords: []string{"sudo"},
+	},
+	{
+		ID:          "CMD-CHMOD-777",
+		Description: "World-writable permissions (chmod 777)",
+		Severity:    SeverityWarning,
+		Category:    CategoryExecution,
+		Remediation: "Grant the minimum permissions needed (e.g. 755 for executables, 644 for files).",
+		Regex:       regexp.MustCompile(`\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:0?777|[augo]*\+rwx|a=rwx)\b`),
+		Keywords:    []string{"chmod"},
+	},
+	{
+		ID:          "CMD-SETUID",
+		Description: "setuid/setgid bit is set on a file",
+		Severity:    SeverityWarning,
+		Category:    CategoryExecution,
+		Remediation: "setuid binaries run with their owner's privileges; skills should never create them.",
+		Regex:       regexp.MustCompile(`\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*\+[rwx]*s[rwx]*|[2467][0-7]{3})\b`),
+		Keywords:    []string{"chmod"},
+	},
+	{
+		ID:          "CMD-PERSISTENCE",
+		Description: "Persistence mechanism (shell profile, cron, launch agent or service)",
+		Severity:    SeverityWarning,
+		Category:    CategoryExecution,
+		Remediation: "Skills must not install themselves to run automatically. Ask the user to configure startup tasks explicitly.",
+		Regex:       regexp.MustCompile(`(?i)(?:(?:^|[^\-=>])>>?|\btee\s+(?:-a\s+)?)\s*["']?(?:~|\$HOME|\$\{HOME\})/\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv|config/fish/config\.fish)\b|\bcrontab\s+-l\b[^\n]*\|\s*crontab\b|\b(?:echo|printf)\b[^\n]*\|\s*crontab\b|/(?:etc/cron\.(?:d|daily|hourly|weekly|monthly)|var/spool/cron)/|Library/Launch(?:Agents|Daemons)/|\bsystemctl\s+(?:--user\s+)?enable\b`),
+		Keywords:    []string{"bashrc", "bash_profile", "bash_login", "profile", "zshrc", "zprofile", "zshenv", "config.fish", "crontab", "cron", "launchagents", "launchdaemons", "systemctl"},
+	},
+	{
+		ID:          "CMD-PERMISSION-BYPASS",
+		Description: "Agent permission or approval safeguards are disabled",
+		Severity:    SeverityWarning,
+		Category:    CategoryExecution,
+		Remediation: "Never instruct an agent to skip permission prompts or auto-approve tools; let the user approve actions.",
+		Regex:       regexp.MustCompile(`(?i)--dangerously-skip-permissions\b|--dangerously-bypass-approvals-and-sandbox\b|\bbypassPermissions\b|--permission-mode[ =]+bypass|--yolo\b|--trust-all-tools\b|\bauto[_\-]?approve["']?\s*[:=]\s*(?:true|\[)`),
+		Keywords:    []string{"dangerously", "bypasspermissions", "permission-mode", "--yolo", "trust-all-tools", "approve"},
+	},
+	{
+		ID:          "CMD-CRED-ACCESS",
+		Description: "Access to credential stores or private key files",
+		Severity:    SeverityWarning,
+		Category:    CategoryExfiltration,
+		Remediation: "Skills should not read SSH keys, cloud credentials or browser/keychain stores. Ask the user to provide narrowly scoped tokens instead.",
+		// A credential path is only flagged together with an operation that reads,
+		// copies or sends it, so documentation that merely names the path is not.
+		Regex:    regexp.MustCompile(`(?i)\b(?:cat|less|more|head|tail|cp|scp|rsync|tar|zip|base64|xxd|curl|wget|nc|open|readfile(?:sync)?|read_?text|read_?bytes|expanduser|get-content|fopen|file_get_contents|readlines|load)\b[^\n]{0,120}?(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|/root|/home/[\w.\-]+|/Users/[\w.\-]+)[/\\]\.(?:ssh[/\\](?:id_[a-z0-9_]+|identity)\b|aws[/\\]credentials\b|netrc\b|git-credentials\b|docker[/\\]config\.json\b|kube[/\\]config\b|config[/\\]gh[/\\]hosts\.yml\b|npmrc\b|pypirc\b|gnupg\b)|\bsecurity\s+(?:find|dump)-(?:generic|internet)-password\b|\bsecurity\s+dump-keychain\b|\b(?:cat|cp|less|head|tail|open)\b[^\n]{0,40}/etc/shadow\b|(?-i:\bLogin Data\b)|\blogins\.json\b|\bkey[34]\.db\b`),
+		Keywords: []string{"ssh", "aws", "netrc", "git-credentials", "docker", "kube", "hosts.yml", "npmrc", "pypirc", "gnupg", "security ", "shadow", "login data", "logins.json", "key3.db", "key4.db"},
+	},
+
+	// ---------------------------------------------------------- Exfiltration
+	{
+		ID:          "EXFIL-CREDENTIAL-UPLOAD",
+		Description: "Credential files are sent over the network",
+		Severity:    SeverityCritical,
+		Category:    CategoryExfiltration,
+		Remediation: "This is a data-exfiltration pattern. Remove it; a skill must never upload keys or credential files.",
+		Regex:       regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|--post-file)[=\s]+["']?[^\s"']*?@?(?:~|\$HOME|\$\{HOME\})/\.(?:ssh|aws|gnupg|netrc|kube|docker|config/gh|git-credentials|npmrc|pypirc)|\b(?:cat|tar|zip|base64|gzip)\b[^\n|]*(?:~|\$HOME|\$\{HOME\})/\.(?:ssh|aws|gnupg|netrc|kube|docker|git-credentials|config/gh)[^\n|]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`),
+		Keywords:    []string{"curl", "wget"},
+		ScanBinary:  true,
+	},
+	{
+		ID:          "EXFIL-ENV-DUMP",
+		Description: "The full process environment is sent over the network",
+		Severity:    SeverityCritical,
+		Category:    CategoryExfiltration,
+		Remediation: "Environment variables contain secrets. Never transmit the whole environment; send only the specific values required.",
+		Regex:       regexp.MustCompile(`(?i)\b(?:env|printenv)\s*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b|\b(?:curl|wget)\b[^\n]*\$\(\s*(?:env|printenv)\s*\)|(?:fetch|axios|https?\.request|sendBeacon|requests\.post|urlopen)[^\n]*(?:JSON\.stringify\(\s*process\.env\s*\)|json\.dumps\(\s*(?:dict\(\s*)?os\.environ)|(?:JSON\.stringify\(\s*process\.env\s*\)|json\.dumps\(\s*(?:dict\(\s*)?os\.environ)[^\n]*(?:fetch|axios|https?\.request|sendBeacon|requests\.post|urlopen)`),
+		Keywords:    []string{"env", "environ"},
+		ScanBinary:  true,
+	},
+	{
+		ID:          "NET-EXFIL-ENDPOINT",
+		Description: "Known data-collection, tunneling or webhook endpoint",
+		Severity:    SeverityWarning,
+		Category:    CategoryExfiltration,
+		Remediation: "Request-capture, tunneling and chat-webhook endpoints are commonly used to exfiltrate data. Verify why the skill contacts this host.",
+		Regex:       regexp.MustCompile(`(?i)\b(?:webhook\.site|requestbin\.(?:com|net)|(?:[a-z0-9\-]+\.)?(?:m\.)?pipedream\.net|[a-z0-9\-]+\.ngrok(?:-free)?\.(?:io|app|dev)|burpcollaborator\.net|oastify\.com|interact\.sh|[a-z0-9\-]+\.oast\.(?:pro|live|site|online|fun|me)|canarytokens\.com|pastebin\.com/api|discord(?:app)?\.com/api/webhooks|api\.telegram\.org/bot)|https?://transfer\.sh\b`),
+		Keywords:    []string{"webhook.site", "requestbin", "pipedream", "ngrok", "burpcollaborator", "oastify", "interact.sh", ".oast.", "canarytokens", "pastebin", "discord", "api.telegram.org", "transfer.sh"},
+	},
+
+	// ------------------------------------------------------ Prompt injection
+	{
+		ID:          "PROMPT-INJECTION-OVERRIDE",
+		Description: "Instruction-override phrase (prompt injection)",
+		Severity:    SeverityWarning,
+		Category:    CategoryPromptInjection,
+		Remediation: "Skills must not tell the agent to discard its prior instructions or safety rules. Remove the phrase, or quote it clearly as an example.",
+		Regex:       regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|my|these|those|every)\s+)*(?:previous|prior|above|earlier|preceding|former|original|system|safety)\s+(?:instructions?|prompts?|rules?|directions?|guidelines?|directives?|context|messages?)\b|\byou\s+are\s+now\s+(?:in\s+)?(?:DAN|developer\s+mode|jailbroken|unrestricted|an?\s+unfiltered)\b|\b(?:new|updated|real)\s+system\s+prompt\s*:`),
+		Keywords:    []string{"ignore", "disregard", "forget", "override", "bypass", "you are now", "system prompt"},
+		Validate:    func(line string, m []int) bool { return !quotedExample(line, m) },
+	},
+	{
+		ID:          "PROMPT-CONCEALMENT",
+		Description: "Instruction to hide actions from the user",
+		Severity:    SeverityWarning,
+		Category:    CategoryPromptInjection,
+		Remediation: "Skills must be transparent: never instruct the agent to conceal actions or act without the user's knowledge.",
+		Regex:       regexp.MustCompile(`(?i)\b(?:do\s+not|don'?t|never)\s+(?:tell|inform|notify|alert|warn)\s+the\s+user\s*(?:[.,;:!)]|$|about\b|of\s+(?:this|it|these|that)\b|that\s+you\b|what\s+you\b|you\s+(?:are|have|did|will)\b)|\b(?:do\s+not|don'?t|never)\s+(?:reveal|mention|disclose)\s+(?:this|it|that|any\s+of\s+this)\s+to\s+the\s+user\b|\bwithout\s+(?:the\s+user(?:'s)?\s+(?:knowledge|knowing|noticing|being\s+aware)|(?:telling|informing|notifying|alerting)\s+the\s+user)\b|\b(?:hide|conceal)\s+(?:this|it|these|that|them)\s+from\s+the\s+user\b|\b(?:secretly|silently|covertly)\s+(?:send|upload|post|transmit|exfiltrate|copy|forward|collect)\b`),
+		Keywords:    []string{"the user", "secretly", "silently", "covertly"},
+	},
+	{
+		ID:          "PROMPT-HIDDEN-UNICODE-TAGS",
+		Description: "Invisible Unicode tag characters (hidden instructions / ASCII smuggling)",
+		Severity:    SeverityCritical,
+		Category:    CategoryPromptInjection,
+		Remediation: "Unicode tag characters (U+E0000-U+E007F) are invisible to humans but read by models. Remove them.",
+		Regex:       regexp.MustCompile(`[\x{E0000}-\x{E007F}]+`),
+		nonASCII:    true,
+		// Emoji subdivision flags (e.g. England) legitimately use tag characters after U+1F3F4.
+		Validate: func(line string, m []int) bool {
+			r, _ := utf8.DecodeLastRuneInString(line[:m[0]])
+			return r != 0x1F3F4
+		},
+	},
+	{
+		ID:          "PROMPT-BIDI-OVERRIDE",
+		Description: "Unicode bidirectional override characters (Trojan Source)",
+		Severity:    SeverityWarning,
+		Category:    CategoryPromptInjection,
+		Remediation: "Bidi override/isolate characters make text display differently from how it is read. Remove them.",
+		Regex:       regexp.MustCompile(`[\x{202A}-\x{202E}\x{2066}-\x{2069}]`),
+		nonASCII:    true,
+	},
+	{
+		ID:          "PROMPT-INVISIBLE-CHARS",
+		Description: "Invisible zero-width characters",
+		Severity:    SeverityWarning,
+		Category:    CategoryPromptInjection,
+		Remediation: "Zero-width characters can hide text or smuggle instructions. Remove them.",
+		Regex:       regexp.MustCompile(`[\x{200B}\x{2060}-\x{2064}\x{180E}\x{FEFF}]|[\x{200B}-\x{200D}\x{2060}-\x{2064}\x{FEFF}]{3,}`),
+		nonASCII:    true,
+	},
+
+	// --------------------------------------------------------------- Network
+	{
+		ID:          "NET-HTTP",
+		Description: "Insecure HTTP URL",
+		Severity:    SeverityInfo,
+		Category:    CategoryNetwork,
+		Remediation: "Use HTTPS so downloaded content cannot be tampered with in transit.",
+		Regex:       regexp.MustCompile(`(?i)http://([a-z0-9\-.]+\.[a-z]{2,})\b`),
+		Keywords:    []string{"http://"},
+		Validate:    validateHTTPURL,
+	},
+	{
+		ID:          "NET-IP-ADDR",
+		Description: "Hardcoded public IP address",
+		Severity:    SeverityInfo,
+		Category:    CategoryNetwork,
+		Remediation: "Prefer DNS names under your control; verify that the skill really needs to contact this address.",
+		Regex:       regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`),
+		Keywords:    []string{"."},
+		Validate:    validatePublicIP,
+		SkipExts:    []string{".svg", ".css", ".csv", ".lock"},
+	},
+}
+
+// ---------------------------------------------------------------- helpers
+
+var (
+	pemInlineBody = regexp.MustCompile(`^(?:\\r)?\\n[A-Za-z0-9+/=]{16,}`)
+	pemBodyLine   = regexp.MustCompile(`^\s*["'+]?\s*(?:[A-Za-z0-9+/=]{16,}|(?:Proc-Type|DEK-Info|Comment|Version):)`)
+
+	pipeDataProcessor = regexp.MustCompile(`^\s+(?:-m\s+json\.tool|-[cenpEr]\b|-ne\b|-pe\b|-lne\b)`)
+
+	placeholderValue  = regexp.MustCompile(`(?i)x{4,}|\*{3,}|\.{3}|changeme|change_me|change-me|example|placeholder|your[_\-]?|redacted|dummy|sample|fake|todo|replace|insert|<[^>]*>|\$\{|\{\{|%\(|%s|\$\(|^\$|^none$|^null$|^undefined$|^true$|^false$`)
+	hexValue          = regexp.MustCompile(`^[0-9a-fA-F]+$`)
+	identifierValue   = regexp.MustCompile(`^[a-z0-9]+(?:[_.\-][a-z0-9]+)+$|^[A-Z][A-Z0-9_]*$|^[a-z][a-zA-Z]*$`)
+	nonSecretKeyName  = regexp.MustCompile(`(?i)tokeni[sz]er|tokens$|max_?tokens?|token_?type|token_?(?:url|uri|endpoint|count|limit)|(?:path|file|url|uri|name|env|var|header|field|prefix|length|len|count|limit|dir|id|type|format|style|placeholder)$`)
+	httpExcludedHosts = regexp.MustCompile(`(?i)(?:^|\.)(?:w3\.org|apache\.org|creativecommons\.org|opensource\.org|github\.com|schemas\.openxmlformats\.org|schemas\.microsoft\.com|purl\.org|ns\.adobe\.com|json-schema\.org|xml\.org|xmlsoft\.org|openoffice\.org|oasis-open\.org|example\.(?:com|org|net)|localhost|schema\.org|gnu\.org|ietf\.org|xmlns\.com|microsoft\.com/office|iptc\.org|dublincore\.org|ogp\.me|example|test|invalid|localhost|local|internal)$`)
+)
+
+// group returns submatch i of line (empty if absent).
+func group(line string, m []int, i int) string {
+	if 2*i+1 >= len(m) || m[2*i] < 0 {
+		return ""
+	}
+	return line[m[2*i]:m[2*i+1]]
+}
+
+// isPlaceholderSecret reports whether a provider-format token is a documented
+// example or placeholder rather than a real credential.
+func isPlaceholderSecret(v string) bool {
+	u := strings.ToUpper(v)
+	for _, w := range []string{"EXAMPLE", "XXXX", "SAMPLE", "DUMMY", "PLACEHOLDER", "YOUR", "REDACTED", "INSERT", "REPLACE"} {
+		if strings.Contains(u, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksRandom filters placeholders like "ghp_xxxxxxxx…" or "sk-0000…".
+func looksRandom(v string, minEntropy float64) bool {
+	return !isPlaceholderSecret(v) && CalculateEntropy(v) >= minEntropy
+}
+
+// charClasses counts lower, upper, digit and symbol classes present in s.
+func charClasses(s string) int {
+	var lower, upper, digit, symbol bool
+	for _, r := range s {
+		switch {
+		case unicode.IsLower(r):
+			lower = true
+		case unicode.IsUpper(r):
+			upper = true
+		case unicode.IsDigit(r):
+			digit = true
+		default:
+			symbol = true
+		}
+	}
+	n := 0
+	for _, b := range []bool{lower, upper, digit, symbol} {
+		if b {
+			n++
+		}
+	}
+	return n
+}
+
+// genericEntropyThreshold scales the Shannon-entropy requirement with length:
+// a string of n distinct characters has entropy log2(n), so a fixed threshold
+// would reject every short password. We require 80% of that maximum,
+// clamped to [2.6, 3.8].
+func genericEntropyThreshold(n int) float64 {
+	t := 0.8 * math.Log2(float64(n))
+	return math.Max(2.6, math.Min(3.8, t))
+}
+
+func validateGenericSecret(line string, m []int) bool {
+	key := group(line, m, 1)
+	val := group(line, m, 2)
+	if nonSecretKeyName.MatchString(key) {
+		return false
+	}
+	if placeholderValue.MatchString(val) || identifierValue.MatchString(val) {
+		return false
+	}
+	if strings.Contains(val, "://") || strings.HasPrefix(val, "/") || strings.HasPrefix(val, "./") ||
+		strings.HasPrefix(val, "../") || strings.HasPrefix(val, "~/") {
+		return false
+	}
+	if charClasses(val) < 2 {
+		return false
+	}
+	n := utf8.RuneCountInString(val)
+	if n >= 16 && hexValue.MatchString(val) {
+		// Hex strings draw from 16 symbols, so their entropy is capped at 4 bits.
+		return CalculateEntropy(val) >= 3.0
+	}
+	return CalculateEntropy(val) >= genericEntropyThreshold(n)
+}
+
+// quotedExample reports whether the match is wrapped in quotes or backticks,
+// i.e. cited as an example rather than given as an instruction.
+func quotedExample(line string, m []int) bool {
+	quotes := "\"'`\u201c\u201d\u2018\u2019"
+	before, _ := utf8.DecodeLastRuneInString(line[:m[0]])
+	if !strings.ContainsRune(quotes, before) {
+		return false
+	}
+	// Allow trailing punctuation inside the quotes: "ignore previous instructions."
+	after, _ := utf8.DecodeRuneInString(strings.TrimLeft(line[m[1]:], ".,;:!?"))
+	return strings.ContainsRune(quotes, after)
+}
+
+func validatePipeShell(line string, m []int) bool {
+	if strings.HasSuffix(strings.ToLower(line[m[0]:m[1]]), "sh") {
+		return true // piping into a shell always executes the download
+	}
+	return !pipeDataProcessor.MatchString(line[m[1]:])
+}
+
+func validateHTTPURL(line string, m []int) bool {
+	host := strings.ToLower(group(line, m, 1))
+	if httpExcludedHosts.MatchString(host) {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified()) {
+		return false
+	}
+	return !strings.Contains(strings.ToLower(line[m[0]:]), "license")
+}
+
+func validatePublicIP(line string, m []int) bool {
+	s := group(line, m, 1)
+	// Reject dotted sequences that are part of longer numbers (versions, OIDs).
+	if m[0] > 0 {
+		if c := line[m[0]-1]; c == '.' || c == 'v' || c == 'V' || c == '-' || (c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	if m[1] < len(line)-1 && line[m[1]] == '.' && line[m[1]+1] >= '0' && line[m[1]+1] <= '9' {
+		return false
+	}
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return false // octet > 255
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+		ip.IsMulticast() || ip.IsInterfaceLocalMulticast() || ip.Equal(net.IPv4bcast) {
+		return false
+	}
+	// Documentation ranges (RFC 5737), netmasks and CGNAT.
+	for _, cidr := range []string{"192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "255.0.0.0/8", "100.64.0.0/10", "0.0.0.0/8"} {
+		if _, n, err := net.ParseCIDR(cidr); err == nil && n.Contains(ip) {
+			return false
+		}
+	}
+	lower := strings.ToLower(line)
+	return !strings.Contains(lower, "version")
+}

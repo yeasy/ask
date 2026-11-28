@@ -20,6 +20,14 @@ type ValidationError struct {
 // - no leading/trailing/consecutive hyphens
 var nameRegex = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
+// semverRegex matches semantic versions (https://semver.org), with an optional "v" prefix.
+var semverRegex = regexp.MustCompile(`^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
+// IsValidSemver reports whether v is a semantic version such as 1.2.3, v1.2.3-rc.1 or 1.0.0+build.5.
+func IsValidSemver(v string) bool {
+	return semverRegex.MatchString(v)
+}
+
 // ValidateMeta validates the Meta struct against the Agent Skills specification
 // https://agentskills.io/specification
 func ValidateMeta(meta *Meta, dirName string) []ValidationError {

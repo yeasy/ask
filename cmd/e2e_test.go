@@ -444,7 +444,7 @@ func TestE2E_ListAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	res = e.MustRun(1, "uninstall", "docx")
-	e2eContains(t, "uninstall unmanaged", res.Stderr, "refusing to uninstall docx", ".claude/skills/docx", "--force")
+	e2eContains(t, "uninstall unmanaged", res.Stderr, "refusing to uninstall docx", filepath.FromSlash(".claude/skills/docx"), "--force")
 	if !e2eExists(e.Path(".agent/skills/docx/SKILL.md")) || e.LockEntry("docx") == nil {
 		t.Error("a refused uninstall must not change anything")
 	}

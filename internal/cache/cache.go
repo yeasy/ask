@@ -27,6 +27,8 @@ type Cache struct {
 type Entry struct {
 	Data      json.RawMessage `json:"data"`
 	CreatedAt time.Time       `json:"created_at"`
+	// TTL overrides the cache-wide lifetime for this entry when non-zero.
+	TTL time.Duration `json:"ttl,omitempty"`
 }
 
 // DefaultTTL is the default cache time-to-live
@@ -83,7 +85,11 @@ func (c *Cache) Get(key string, v any) bool {
 	}
 
 	// Check expiration
-	if time.Since(entry.CreatedAt) > c.ttl {
+	ttl := c.ttl
+	if entry.TTL > 0 {
+		ttl = entry.TTL
+	}
+	if time.Since(entry.CreatedAt) > ttl {
 		_ = os.Remove(filename) // Clean up expired entry
 		return false
 	}
@@ -95,8 +101,13 @@ func (c *Cache) Get(key string, v any) bool {
 	return true
 }
 
-// Set stores a value in the cache
+// Set stores a value in the cache using the cache-wide lifetime.
 func (c *Cache) Set(key string, v any) error {
+	return c.SetWithTTL(key, v, 0)
+}
+
+// SetWithTTL stores a value that expires after ttl (0 = cache-wide lifetime).
+func (c *Cache) SetWithTTL(key string, v any, ttl time.Duration) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("failed to marshal value: %w", err)
@@ -105,6 +116,7 @@ func (c *Cache) Set(key string, v any) error {
 	entry := Entry{
 		Data:      data,
 		CreatedAt: time.Now(),
+		TTL:       ttl,
 	}
 
 	entryData, err := json.Marshal(entry)

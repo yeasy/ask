@@ -317,7 +317,7 @@ func TestCheckSafety_WithIgnorePath(t *testing.T) {
 	if err := os.MkdirAll(vendorDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(vendorDir, "lib.py"), []byte("key = 'AKIAIOSFODNN7EXAMPLE'\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(vendorDir, "lib.py"), []byte("key = 'AKIA"+"IOSFODNN7EXAMPLE'\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 

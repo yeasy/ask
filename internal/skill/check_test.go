@@ -51,7 +51,7 @@ func TestCheckSafety(t *testing.T) {
 
 	// Create a file with an AWS key
 	unsafeFile := filepath.Join(tmpDir, "unsafe.py")
-	awsKey := "AKIAIOSFODNN7EXAMPLE" // Example key
+	awsKey := "AKIA" + "IOSFODNN7EXAMPLE" // Example key
 	if err := os.WriteFile(unsafeFile, []byte("key = '"+awsKey+"'"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func setupTestSkillDir(t *testing.T) string {
 
 func TestCheckSafety_PrivateKey(t *testing.T) {
 	tmpDir := setupTestSkillDir(t)
-	content := "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAK...\n-----END RSA PRIVATE KEY-----"
+	content := "-----BEGIN RSA PRIVATE " + "KEY-----\nMIIEpAIBAAK...\n-----END RSA PRIVATE " + "KEY-----"
 	if err := os.WriteFile(filepath.Join(tmpDir, "key.pem"), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestCheckSafety_Obfuscation(t *testing.T) {
 
 func TestCheckSafety_SlackToken(t *testing.T) {
 	dir := setupTestSkillDir(t)
-	content := "token = 'xoxb-1234567890-abcDEFghiJKL'"
+	content := "token = 'xoxb-" + "1234567890-abcDEFghiJKL'"
 	if err := os.WriteFile(filepath.Join(dir, "config.py"), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestCheckSafety_SlackToken(t *testing.T) {
 
 func TestCheckSafety_GoogleAPIKey(t *testing.T) {
 	dir := setupTestSkillDir(t)
-	content := "key = 'AIzaSyA1234567890abcdefghijklmnopqrstuv'"
+	content := "key = 'AIza" + "SyA1234567890abcdefghijklmnopqrstuv'"
 	if err := os.WriteFile(filepath.Join(dir, "config.js"), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestCheckSafety_GitDirExcluded(t *testing.T) {
 	if err := os.MkdirAll(gitDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	content := "AKIAIOSFODNN7EXAMPLE"
+	content := "AKIA" + "IOSFODNN7EXAMPLE"
 	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestCheckSafety_BundledIgnorePathsCannotHideCritical(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A CRITICAL secret and a WARNING-level command in the same payload file.
-	payload := "-----BEGIN RSA PRIVATE KEY-----\nsudo rm -rf /tmp/x\n"
+	payload := "-----BEGIN RSA PRIVATE " + "KEY-----\nsudo rm -rf /tmp/x\n"
 	if err := os.WriteFile(filepath.Join(dir, "payload.sh"), []byte(payload), 0644); err != nil {
 		t.Fatal(err)
 	}

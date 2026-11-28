@@ -1,18 +1,14 @@
 # Command Reference
 
-Complete reference for all ASK commands.
+Complete reference for all ASK commands. Run `ask <command> --help` for the authoritative flag list of your installed version.
+
+**Shortcuts.** `ask install` (aliases `ask add`, `ask i`), `ask list`, `ask search`, `ask uninstall`, `ask update` and `ask check` are shortcuts for the matching `ask skill …` command; `ask sync` is a shortcut for `ask repo sync`. `ask skills` is an alias for `ask skill`.
 
 ---
 
 ## ask init
 
 Initialize a new ASK project with interactive setup.
-
-```bash
-ask init
-```
-
-**Examples:**
 
 ```bash
 ask init        # Interactive setup
@@ -23,12 +19,11 @@ ask init --yes  # Non-interactive with defaults
 - `--yes, -y`: Non-interactive mode with defaults
 
 **What it does:**
-- Walks you through selecting your AI agents (Claude, Cursor, Codex, etc.)
-- Auto-detects existing agent directories in the current project
-- Creates `ask.yaml` in the current directory
-- Creates the `.agent/skills/` directory
-- Optionally installs a starter skill pack (essentials or developer)
-- In non-interactive mode (`--yes`), uses defaults and skips prompts
+- Walks you through selecting your AI agents; agent directories already present in the project are detected and pre-selected
+- Creates `ask.yaml` and the `.agent/skills/` directory in the current directory (does nothing if `ask.yaml` already exists)
+- Optionally installs a starter pack (`essentials` or `developer`, see [`ask quickstart`](#ask-quickstart)); exits non-zero if any skill of the pack fails to install
+
+Commands that modify a project (`ask install`, `ask update`, …) initialize it automatically when `ask.yaml` is missing.
 
 ---
 
@@ -37,11 +32,13 @@ ask init --yes  # Non-interactive with defaults
 ```mermaid
 stateDiagram-v2
     [*] --> Search
-    Search --> Install: Found Skill
+    Search --> Check: Review
+    Check --> Install: Trusted
     Install --> List: Verify
-    Install --> Info: Check Details
-    List --> Update: New Version?
-    List --> Uninstall: Not Needed
+    Install --> Info: Provenance
+    List --> Outdated: New version?
+    Outdated --> Update
+    List --> Uninstall: Not needed
     Update --> [*]
     Uninstall --> [*]
 ```
@@ -59,55 +56,83 @@ ask skill search <keyword>
 **Examples:**
 
 ```bash
-ask skill search browser     # Find browser-related skills
-ask skill search mcp         # Find MCP-related skills
-ask skill search scientific  # Find scientific skills
+ask skill search browser          # Local cache first, then remote sources
+ask skill search pdf --local      # Local cache only (offline, fastest)
+ask skill search pdf --remote     # Force a live query of the configured sources
+ask skill search mcp --min-stars 100 --json
 ```
 
 **Flags:**
-- `--local`: Search only local cache (offline)
+- `--local`: Search only the local cache (`ask repo sync`)
 - `--remote`: Force remote API search
 - `--min-stars`: Filter skills by minimum number of GitHub stars
 - `--json`: Output results in JSON format
 
-**Output includes:**
-- Skill name and description
-- Source repository
-- `[installed]` tag for skills you already have
+**What it does:**
+- Searches the synced repository cache first and falls back to the live sources (up to 5 in parallel)
+- Shows each skill's source and marks skills you already have as `[installed]`
+- If the cache is older than three days, refreshes it in the background with a locked sync that never races a foreground `ask repo sync`
 
 ---
 
 ### ask skill install
 
-Install a skill to your project.
+Install one or more skills. Every input form goes through one resolver and becomes an exact source: a clone URL, a path inside the repository and a ref.
 
 ```bash
-ask skill install <skill>                    # Install latest version
-ask skill install <skill>@v1.0.0             # Install specific version
-ask skill install owner/repo                 # Install from GitHub repo
-ask skill install owner/repo/path/to/skill   # Install from subdirectory
-ask skill install <skill> --agent claude,cursor  # Install for specific agents
+ask skill install <source>... [flags]
+ask skill install                 # Restore everything recorded in ask.lock (or ask.yaml)
 ```
+
+**Source forms:**
+
+| Form | Example |
+| :--- | :--- |
+| Repository whose root is a skill | `op7418/Youtube-clipper-skill` |
+| Skill directory inside a repository | `anthropics/skills/skills/pdf` |
+| Pinned tag, branch or full commit SHA | `anthropics/skills/skills/pdf@v1.0.0` |
+| GitHub browser URL | `https://github.com/anthropics/skills/tree/main/skills/pdf` |
+| Clone URL | `https://github.com/owner/repo.git`, `git@github.com:owner/repo.git` |
+| Skill in a configured repository (`ask repo list`) | `anthropics/pdf` |
+| Bare name from the local index (`ask repo sync`) | `pdf`, `pdf@v1.0.0` |
+| Local directory | `./my-skill`, `~/skills/my-skill` |
+| A whole configured repository (exact name or URL) | `anthropics`, or `--repo anthropics` |
+
+A bare name must match exactly one skill in the local index; an ambiguous name lists the candidates. Names found only on [SkillHub](https://www.skillhub.club) are resolved remotely and need confirmation (an interactive prompt, or `--yes`). A target without a `SKILL.md` is rejected (the error lists nested skills if there are any).
 
 **Examples:**
 
 ```bash
-ask skill install browser-use              # Install by name
-ask skill install browser-use@v1.2.0       # Specific version
-ask skill install anthropics/skills/computer-use  # From path
+ask skill install anthropics/pdf                                   # From a configured repository
+ask skill install anthropics/skills/skills/pdf@v1.0.0              # Explicit path, pinned
+ask skill install https://github.com/anthropics/skills/tree/main/skills/pdf
+ask skill install pdf docx xlsx --agent claude --agent cursor      # Several skills, specific agents
+ask skill install --repo anthropics pdf                            # One skill from a repository
+ask skill install --repo anthropics                                # Every skill in a repository
+ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # Replace with another version
+ask skill install some-name --yes                                  # Confirm a SkillHub-resolved name
 ```
 
 **Flags:**
-- `--agent, -a`: Install to specific agent(s) (19 agents supported, e.g., claude, cursor, codex)
-- `--global, -g`: Install to global directory (~/.ask/skills)
-- `--repo, -r`: Install skill(s) from a specific repository
-- `--skip-score`: Skip trust score check before installing
-- `--min-score`: Minimum acceptable trust grade (A/B/C/D/F, default: D)
+- `--agent, -a`: Target agent(s) (comma-separated or repeated; 19 agents, e.g. `claude`, `cursor`, `codex`)
+- `--global, -g`: Install to the global directory (`~/.ask/skills`)
+- `--repo, -r`: Install skill(s) from a specific configured repository (all of them when no names are given)
+- `--force`: Replace an installed skill that came from a different source or version, or a directory ASK did not install
+- `--yes, -y`: Do not prompt; confirm skills resolved via a remote registry (SkillHub)
+- `--min-score`: Minimum acceptable trust grade, `A`–`F` (default `D`)
+- `--allow-untrusted`: Install even if the trust grade is below `--min-score`, including grade F (prints a prominent warning)
+- `--skip-score`: Deprecated alias of `--allow-untrusted`; the score is always computed
 
 **What it does:**
-- Downloads the skill to `.agent/skills/<name>/` (or agent-specific directories)
-- Adds entry to `ask.yaml`
-- Records version info in `ask.lock`
+1. Resolves each source and compares it with `ask.lock`. The same source and version is a no-op; a different source or version under an existing name, or an installed copy with local modifications, fails unless `--force` is given.
+2. Fetches each repository/ref once with a shallow, sparse, blob-less fetch of exactly one commit. A missing tag, branch or commit is an error, never a silent fallback to the default branch.
+3. Verifies the staged files: path containment, `SKILL.md`, content hash and the [trust score](#ask-skill-score). Grade F (any CRITICAL finding) is always blocked unless `--allow-untrusted` is given.
+4. Renames the staged copy into `.agent/skills/<name>/` atomically and links it into every target agent directory. `.git` is never copied.
+5. Records the source in `ask.yaml` and pins the exact commit and content hash in `ask.lock`, under an inter-process lock.
+
+A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Without `--agent`, skills go to `.agent/skills/` and are linked into the agent directories enabled in `ask.yaml`.
+
+**Restoring (no arguments):** installs every skill exactly as recorded in `ask.lock` (falling back to `ask.yaml` when there is no lock file), at the locked commits and with content-hash verification. Names are never re-resolved remotely. See also [`ask lock-install`](#ask-lock-install).
 
 ---
 
@@ -117,75 +142,85 @@ Remove a skill from your project.
 
 ```bash
 ask skill uninstall <skill>
+ask skill uninstall <skill> --agent claude --agent cursor
+ask skill uninstall <skill> --all
 ```
 
 **Flags:**
 - `--agent, -a`: Target agent(s) for uninstallation
 - `--global, -g`: Uninstall globally
-- `--all`: Remove source and all symlinks (complete removal)
+- `--all`: Remove the source in `.agent/skills/`, all links, and the entries in `ask.yaml` and `ask.lock`
 
 **What it does:**
-- Removes skill from agent directories (symlinks or copies)
-- With `--all`: also removes source and entries from `ask.yaml` and `ask.lock`
+- Without `--all`, removes the skill's links or copies from the agent directories and keeps the source
+- Removes dangling symlinks whose target is already gone
+- Rejects names that could escape a skills directory
 
 ---
 
 ### ask skill list
 
-List all installed skills.
+List installed skills.
 
 ```bash
-ask skill list                   # List project skills
-ask skill list --global          # List global skills
-ask skill list --all             # List both project and global
-ask skill list --agent claude    # List skills for specific agent
+ask skill list                   # Project skills
+ask skill list --global          # Global skills
+ask skill list --all             # Both project and global
+ask skill list --agent claude    # Skills visible to a specific agent
 ```
 
 **Flags:**
-- `--agent, -a`: List skills for specific agent(s)
+- `--agent, -a`: List skills for specific agent(s) (checks the agent directories)
 - `--all`: Show both project and global skills
 - `--global, -g`: Show global skills only
 - `--json`: Output results in JSON format
+
+Symlinked skills are followed, so skills linked into agent directories are listed; broken links are reported as warnings.
 
 ---
 
 ### ask skill info
 
-Show detailed information about a skill.
+Show detailed information about an installed skill.
 
 ```bash
 ask skill info <skill>
-ask skill info <skill> --global   # Show info for globally installed skill
-ask skill info <skill> --json     # Output as JSON
+ask skill info <skill> --global
+ask skill info <skill> --json
 ```
 
 **Flags:**
-
-| Flag | Description |
-| :--- | :--- |
-| `--global` | Show info for globally installed skill |
-| `--json` | Output skill information as JSON |
+- `--global, -g`: Show info for a globally installed skill
+- `--json`: Output as JSON
 
 **Output includes:**
-- Full description from SKILL.md
-- Version information
-- Dependencies
-- Author and license
+- Metadata from `SKILL.md` (name, description, version, author, license, tags, dependencies)
+- Provenance from `ask.lock`: source, ref, commit and integrity hash
+- Verification: whether the installed files still match the locked hash (`ask lock-install --force` restores modified files)
 
 ---
 
 ### ask skill update
 
-Update skills to their latest versions.
+Update installed skills, using the sources recorded in `ask.lock`.
 
 ```bash
-ask skill update            # Update all skills
-ask skill update <skill>    # Update specific skill
+ask skill update                  # Update all skills
+ask skill update <skill>...       # Update specific skills
+ask skill update --latest         # Move tag-pinned skills to the newest semver tag
+ask skill update --dry-run        # Show what would change
 ```
 
+**Flags:**
+- `--latest`: Move tag- or commit-pinned skills to the newest semver tag
+- `--dry-run`: Show what would be updated without changing anything
+- `--global, -g`: Update global skills
+- `--min-score`, `--allow-untrusted`: Trust gate, as for `install`
+
 **What it does:**
-- Fetches latest version from source
-- Updates `ask.lock` with new commit hash
+- Skills that track a branch (or the default branch) move to its latest commit; skills pinned to a tag or commit stay pinned unless `--latest` is given
+- Queries remotes in parallel with `git ls-remote` (no clone) and never runs git inside installed skills
+- Updates go through the normal install pipeline: exact fetch, trust-score check, atomic replacement and an updated `ask.lock` entry
 
 ---
 
@@ -195,79 +230,147 @@ Check which skills have updates available.
 
 ```bash
 ask skill outdated
+ask skill outdated --json
 ```
+
+**Flags:**
+- `--global, -g`: Check global skills
+- `--json`: Output as JSON (`name`, `source`, `current`, `wanted`, `latest`, `status`)
+
+**Output columns:**
+
+| Column | Meaning |
+| :--- | :--- |
+| `CURRENT` | Installed ref and commit |
+| `WANTED` | What the recorded ref points to now (branch head or tag) |
+| `LATEST` | Newest semver tag, or the default branch head |
+| `STATUS` | `up to date`, `update available`, `newer release (--latest)`, `tag moved!`, `local`, `missing`, or an error; `, modified locally` is appended when the installed files differ from the locked hash |
 
 ---
 
-### ask skill create
+### ask skill check
 
-Create a new skill from template.
+Scan skills for security risks and SKILL.md format problems. `ask check` is a shortcut.
 
 ```bash
-ask skill create <name>
+ask check [skill-path | project-path | owner/repo[/path]] [flags]
 ```
 
-**What it does:**
-- Creates `.agent/skills/<name>/` directory
-- Generates `SKILL.md` template
-- Sets up basic skill structure
+**Targets:**
+- A directory containing `SKILL.md` is scanned as one skill.
+- Any other directory is scanned as a project: every skill in `.agent/skills`, `skills/`, agent directories (`.claude/skills`, …) and the tree below it. Without an argument the current directory is used.
+- `owner/repo[/path]` or `https://github.com/owner/repo` is cloned to a temporary directory and scanned (not possible with `--offline`). Configuration files inside the clone are never trusted.
+
+**Examples:**
+
+```bash
+ask check ./my-skill
+ask check . --ci                                   # Fail on warnings and criticals
+ask check . --format sarif -o ask.sarif            # SARIF for GitHub Code Scanning
+ask check anthropics/skills/skills/pdf --format json > pdf.json
+ask check ./my-skill -o report.html                # Format inferred from the extension
+ask check ./third-party-skill --strict             # Ignore inline ask:ignore comments
+ask check ./my-skill --watch                       # Re-check on every change
+```
+
+**Flags:**
+- `--ci`: Exit 1 on any finding at or above `--severity` (default: only CRITICAL fails)
+- `--severity`: Minimum severity to report and, with `--ci`, to fail on: `info`, `warning` (default), `critical`
+- `--format`: `console` (default), `json`, `html`, `markdown`, `sarif`. Without `-o` the report is printed to stdout; progress messages go to stderr
+- `--output, -o`: Write the report to a file; without `--format` the format follows the extension (`.json`, `.sarif`, `.html`, otherwise Markdown)
+- `--config`: Trusted `.askcheck.yaml` with suppressions and custom rules
+- `--strict`: Ignore inline `ask:ignore` comments (recommended for third-party skills)
+- `--watch`: Re-check on file changes
+
+**Exit codes:**
+
+| Code | Meaning |
+| :---: | :--- |
+| `0` | No finding at or above the fail threshold |
+| `1` | Findings at or above the fail threshold (CRITICAL by default; `--severity` with `--ci`) |
+| `2` | Usage error, target not found, or a skill could not be scanned |
+
+**Suppressions.** A trusted `.askcheck.yaml` (`--config`, else the project root's or `./.askcheck.yaml`, else `~/.ask/askcheck.yaml`) may suppress any finding by rule ID, path or both. A `.askcheck.yaml` inside a skill may only add rules and silence INFO rules. Inline `ask:ignore RULE-ID reason` comments suppress non-CRITICAL findings on that line and the next. Suppressed findings are always listed separately.
+
+**Reports.** Secrets are redacted in every format. JSON reports carry `"version": "1"`, tool metadata, `status`, `fail_on`, `min_severity`, a `summary`, `modules`, `findings`, `suppressed` and `errors`; each finding has `rule_id`, `severity`, `category`, `description`, `remediation`, `module`, `file`, `line`, `match`, `fingerprint` and `help_uri`. SARIF output is 2.1.0 with rule help links, `security-severity`, fingerprints and suppressions. HTML reports are self-contained (no scripts or external requests).
+
+See [Security Rules](security-rules.md) for every rule ID and the full suppression model.
 
 ---
 
 ### ask skill score
 
-Compute a comprehensive trust score for a skill (0-100 with A/B/C/D/F grades).
+Compute a trust score (0–100, grades A–F) for a skill.
 
 ```bash
-ask skill score <path-or-url>
+ask skill score <path-or-url> [flags]
 ```
 
 **Examples:**
 
 ```bash
-ask skill score ./my-skill                      # Score a local skill
-ask skill score ./my-skill --json               # JSON output
-ask skill score anthropics/browser-use           # Score a remote skill
-ask skill score --batch ./skills-dir             # Batch score all skills in a directory
-ask skill score --batch anthropics/skills/skills --json  # Batch score with JSON output
+ask skill score ./my-skill                              # Local skill
+ask skill score ./my-skill --json                       # JSON output
+ask skill score anthropics/skills/skills/pdf            # Remote skill (cloned to a temp dir)
+ask skill score --batch ./skills-dir                    # Every skill in a directory
+ask skill score --batch anthropics/skills/skills --json
 ```
 
 **Flags:**
 - `--json`: Output score as JSON
-- `--batch`: Batch score all skills in a directory
+- `--batch`: Score every skill in a directory or repository path
 
-**What it does:**
-- Evaluates security via static analysis for secrets, malware, and dangerous commands
-- Evaluates quality of SKILL.md metadata, README, and prompts structure
-- Evaluates publisher reputation (GitHub stars, organization status)
-- Checks transparency for data exfiltration patterns and obfuscated code
-- Remote skills are cloned to a temp directory for analysis
+**How the score is computed:**
+
+| Dimension | Weight | Inputs |
+| :--- | :---: | :--- |
+| Security | 45% | `secret`, `execution`, `network`, `file`, `scan` and custom-rule findings |
+| Transparency | 20% | `obfuscation`, `exfiltration` and `prompt-injection` findings |
+| Quality | 20% | SKILL.md format findings and completeness (description length, body, version) |
+| Publisher | 15% | GitHub signals (organization, stars, account age, license); **not evaluated** for local skills and excluded from the total |
+
+- Security and Transparency start at 100: each distinct WARNING rule costs 15 points (plus 2 per additional occurrence, at most 10 extra per rule); INFO findings cost 1 point each (at most 10).
+- **Any CRITICAL finding, or a scan that fails, forces grade F**, caps the score at 59 and is listed under "Blocking issues".
+- Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, otherwise F.
+- The scan ignores inline suppressions and trusted configuration, so the score reflects the skill as shipped.
+
+The same score gates `ask install`, `ask update`, `ask lock-install` and `ask quickstart` (`--min-score`, default D; grade F is always blocked).
 
 ---
 
 ### ask skill test
 
-Run a comprehensive suite of validation checks on a skill.
+Run a suite of validation checks on a skill.
 
 ```bash
-ask skill test [skill-path]
-```
-
-**Examples:**
-
-```bash
-ask skill test             # Test skill in current directory
-ask skill test ./my-skill  # Test a specific skill
+ask skill test             # Skill in the current directory
+ask skill test ./my-skill  # A specific skill
 ```
 
 **What it does:**
-- Checks that SKILL.md exists and has valid format
-- Validates required metadata fields (name, description)
-- Verifies version follows semantic versioning
-- Runs a security scan
-- Checks for README.md
-- Verifies at least one prompt or content file exists
+- Checks that `SKILL.md` exists and has valid frontmatter with the required fields
+- Verifies the version follows semantic versioning
+- Runs a security scan (SKILL.md format findings are left to the format check)
+- Checks for `README.md` and at least one prompt or content file
 - Reports pass/warn/fail for each check
+
+---
+
+### ask skill create
+
+Create a new skill from a template in the current directory.
+
+```bash
+ask skill create <name>                  # Interactive
+ask skill create my-skill --yes          # Defaults, no prompts
+ask skill create my-skill --description "My awesome skill" --author "Alice"
+```
+
+**Flags:**
+- `--description`, `--author`: Pre-fill metadata
+- `--yes`: Non-interactive mode, use defaults
+
+The name must follow the Agent Skills specification: 1–64 lowercase letters, digits and single hyphens (`my-skill`). The command creates `<name>/` with `SKILL.md`, `README.md`, `prompts/`, `scripts/`, `references/`, `assets/`, `.env.example` and a bundled `.askcheck.yaml` that documents the [suppression trust model](security-rules.md#suppressing-findings).
 
 ---
 
@@ -276,13 +379,7 @@ ask skill test ./my-skill  # Test a specific skill
 Generate an `<available_skills>` XML block for agent system prompts.
 
 ```bash
-ask skill prompt [paths...]
-```
-
-**Examples:**
-
-```bash
-ask skill prompt                          # Scan all installed skills
+ask skill prompt                          # All installed skills
 ask skill prompt .agent/skills/pdf        # Single skill
 ask skill prompt ./skills/a ./skills/b    # Multiple skills
 ask skill prompt -o skills.xml            # Write to file
@@ -291,40 +388,27 @@ ask skill prompt -o skills.xml            # Write to file
 **Flags:**
 - `--output, -o`: Write XML to file instead of stdout
 
-**What it does:**
-- Scans installed skills in default locations if no paths are given
-- Parses SKILL.md metadata for each skill
-- Generates XML following the Agent Skills specification at agentskills.io
-- Output can be embedded directly in agent system prompts
+Without paths, the installed skills are scanned in a stable order; symlinked skills are followed and de-duplicated. The output follows the [Agent Skills specification](https://agentskills.io/specification).
 
 ---
 
 ### ask skill publish
 
-Validate and prepare a skill for publishing to the ASK registry.
+Validate a skill and prepare a registry entry for [awesome-agent-skills](https://github.com/yeasy/awesome-agent-skills).
 
 ```bash
-ask skill publish [skill-path]
-```
-
-**Examples:**
-
-```bash
-ask skill publish                              # Publish skill in current directory
-ask skill publish ./my-skill                   # Publish skill at a specific path
-ask skill publish --output registry-entry.json # Generate registry entry to file
+ask skill publish                              # Skill in the current directory
+ask skill publish ./my-skill                   # Skill at a specific path
+ask skill publish --output registry-entry.json # Write the registry entry to a file
 ```
 
 **Flags:**
 - `--output, -o`: Write registry entry to file
 
 **What it does:**
-- Validates SKILL.md exists and has correct format
-- Runs a security scan
-- Checks version follows semver
-- Verifies required files (README.md, prompts/)
-- Checks git repository status and tags
-- Generates a registry entry for submission to awesome-agent-skills
+- Validates `SKILL.md` against the specification and checks the version is semver
+- Runs a security scan and checks the required files
+- Checks the git repository status and tags; credentials are stripped from remote URLs before they are written to the entry
 
 ---
 
@@ -334,34 +418,42 @@ All repository commands are under `ask repo`:
 
 ### ask repo list
 
-List all configured skill sources, or list skills available in a specific repository.
-
 ```bash
-ask repo list              # List all configured repositories
-ask repo list <repo-name>  # List skills in a specific repository
+ask repo list              # All configured repositories
+ask repo list <repo-name>  # Skills available in one repository
 ```
 
 ---
 
 ### ask repo add
 
-Add a new skill source.
+Add a GitHub repository as a skill source.
 
 ```bash
-ask repo add <owner/repo>
+ask repo add <owner/repo[/path] | URL> [flags]
 ```
 
 **Examples:**
 
 ```bash
-ask repo add my-org/skills
+ask repo add anthropics/skills
+ask repo add https://github.com/openai/skills
+ask repo add my-org/agent-skills --private
+ask repo add my-org/agent-skills --name team --sync
+ask repo add my-org/skills --base-url https://ghe.example.com/api/v3
 ```
 
 **Flags:**
-- `--sync`: Sync repository immediately after adding
-- `--token`: Authentication token for private repositories
-- `--base-url`: GitHub Enterprise API base URL
-- `--private`: Mark repository as private (auto-detects gh auth token)
+- `--name`: Name for the repository (default: `owner/repo`); install its skills with `ask install <name>/<skill>`
+- `--sync`: Sync the repository immediately after adding
+- `--private`: Private repository: authenticate from the first request
+- `--base-url`: GitHub Enterprise API base URL (`https://…/api/v3`)
+- `--token`: Access token for **this command only**; it is never stored
+
+**What it does:**
+- Validates the repository with a single trees API call, detects where its skills live, and reports missing or private repositories and rate limits precisely
+- Rejects `@version` suffixes (repositories track their default branch) and duplicates of an already configured repository
+- Never writes tokens to `ask.yaml`: for private repositories, provide credentials via `GITHUB_TOKEN` / `GH_TOKEN` or `gh auth login` (see [Configuration](configuration.md#environment-variables))
 
 ---
 
@@ -373,31 +465,24 @@ Remove a skill source.
 ask repo remove <name>
 ```
 
+Removing one of the built-in default repositories is remembered in `ask.yaml` (`disabled_default_repos`), so it is not re-added on the next run. Adding it back under the same name re-enables it, e.g. `ask repo add anthropics/skills/skills --name anthropics`.
+
 ---
 
 ### ask repo sync
 
-Download or update skill repositories to the local cache (`~/.ask/repos/`).
+Clone or update skill repositories in the local cache (`~/.ask/repos/`).
 
 ```bash
-ask repo sync [repo-name]
-```
-
-**Examples:**
-
-```bash
-ask repo sync              # Sync all configured repos
-ask repo sync anthropics   # Sync only anthropics repo
-ask repo sync openai       # Sync only openai repo
+ask repo sync              # All configured repositories
+ask repo sync anthropics   # One repository
 ```
 
 **What it does:**
-- Clones or pulls repositories to local cache for fast offline discovery
-- Syncs all configured repositories when no name is specified
-- Syncs up to 5 repositories in parallel
-- Fetches star counts from GitHub API for each repo
-- Saves an index file with metadata for faster searches
-- Eliminates GitHub API rate limits for skill discovery
+- Clones or updates every `dir` repository (up to 5 in parallel), authenticating private repositories
+- Clones into a temporary directory and renames it into place; each repository is locked during the update and re-cloned if the cache is corrupt
+- Records star counts and an index for fast, offline search and name resolution
+- Exits non-zero if any repository fails to sync
 
 ---
 
@@ -408,44 +493,32 @@ ask repo sync openai       # Sync only openai repo
 Diagnose and report on ASK installation health.
 
 ```bash
-ask doctor
-```
-
-**Examples:**
-
-```bash
 ask doctor           # Run all health checks
-ask doctor --json    # Output results in JSON format
+ask doctor --json    # JSON output
 ```
 
 **Flags:**
 - `--json`: Output results in JSON format
 
-**What it does:**
-- Validates configuration files (ask.yaml, ask.lock)
-- Checks skills directories and installed skills for missing SKILL.md
-- Verifies repository cache status
-- Checks system dependencies (git)
-- Detects agent directories (Claude, Cursor, Codex, etc.)
-- Reports a summary of passed, warning, and error checks
+Checks configuration files (`ask.yaml`, `ask.lock`), skills directories and installed skills, the repository cache, system dependencies (git) and agent directories. Exits 1 when a check fails, with or without `--json`.
 
 ---
 
 ### ask serve
 
-Start a local web server for visual skill management.
+Start the web UI for the project in the current directory (or `path`).
 
 ```bash
-ask serve [path]
+ask serve [path] [flags]
 ```
 
 **Examples:**
 
 ```bash
-ask serve              # Start server in current directory
-ask serve ./my-proj    # Start server in a specific directory
-ask serve --port 3000  # Use a custom port
-ask serve --no-open    # Don't open browser automatically
+ask serve              # Current directory
+ask serve ./my-proj    # A specific project directory
+ask serve --port 3000  # Custom port
+ask serve --no-open    # Don't open the browser
 ```
 
 **Flags:**
@@ -453,53 +526,41 @@ ask serve --no-open    # Don't open browser automatically
 - `--no-open`: Don't open the browser automatically
 
 **What it does:**
-- Starts a web UI at `http://127.0.0.1:<port>`
-- Provides a visual interface for viewing installed skills
-- Allows searching and installing new skills from the browser
-- Supports managing skill repositories
-- Opens the browser automatically unless `--no-open` is set
-- Gracefully shuts down on Ctrl+C
+- Binds to `127.0.0.1:<port>` before announcing anything; a port conflict is reported with a non-zero exit
+- Prints a private login link (`http://127.0.0.1:<port>/?token=…`) and opens it unless `--no-open`; only a browser that opened the link can use the UI, and only the page served by this process can call the API (see [Web UI security](web-ui.md#security-model))
+- Shuts down gracefully on Ctrl+C
 
 ---
 
 ### ask gui
 
-Launch the native desktop interface in a window.
+Launch the native desktop interface.
 
 ```bash
 ask gui
 ```
 
-**What it does:**
-- Opens the same UI as `ask serve`, but in a native desktop window.
-- Available **only in desktop builds** produced by `make build-desktop`, which
-  compile the Wails backend. The standard CLI release ships a stub that tells
-  you to run `ask serve` instead, keeping Wails out of the CLI binary.
+Available **only in desktop builds** produced by `make build-desktop`. The standard CLI release ships a stub that tells you to run `ask serve` instead, keeping Wails out of the CLI binary.
 
 ---
 
 ### ask service
 
-Manage the ASK background service.
+Run the web UI server in the background.
 
 ```bash
-ask service {start|stop|status|restart}
-```
-
-**Examples:**
-
-```bash
-ask service start     # Start the web server in background
-ask service stop      # Stop the background service
-ask service status    # Check if the service is running
-ask service restart   # Restart the background service
+ask service start [--port 8125]
+ask service stop
+ask service status
+ask service restart [--port 8125]
 ```
 
 **What it does:**
-- Starts the web UI server (`ask serve`) as a background process
-- Writes a PID file to track the running process
-- Supports graceful shutdown with configurable timeout
-- Logs output to a file in `~/.ask/`
+- `start` launches `ask serve --no-open` in the background and waits until its `/healthz` endpoint answers from that exact process; on failure it prints the tail of the log and exits non-zero
+- `start` and `status` print the service's private login link (kept in `~/.ask/ask.url`, mode 0600)
+- The PID file (`~/.ask/ask.pid`) is written only once the service is healthy; output goes to `~/.ask/ask.log`
+- `stop` and `status` trust the PID file only if the process is still an ASK service, so a reused PID is never signaled
+- `stop` asks the server to shut down gracefully (SIGTERM; on Windows the process is terminated) and force-kills it after a timeout
 
 ---
 
@@ -508,95 +569,73 @@ ask service restart   # Restart the background service
 Generate a security audit report for all installed skills.
 
 ```bash
-ask audit
-```
-
-**Examples:**
-
-```bash
 ask audit                                      # Console audit
 ask audit --format json --output audit.json    # JSON report
 ask audit --format html --output audit.html    # HTML report
-ask audit --format markdown --output audit.md  # Markdown report
+ask audit --format sarif > audit.sarif         # SARIF to stdout
 ask audit --global                             # Audit global skills
 ```
 
 **Flags:**
-- `--format`: Output format: console (default), json, html, markdown
+- `--format`: `console` (default), `json`, `html`, `markdown`, `sarif`
 - `--output, -o`: Write report to file
 - `--global, -g`: Audit global skills instead of project skills
 
 **What it does:**
-- Scans all installed skills and runs security checks on each
-- Reports findings by severity (critical, warning, info)
-- Includes skill version, source, and provenance information
-- Generates a summary with total counts per severity level
-- Exits with code 1 if critical issues are found
+- Scans the ASK skills directory, the `skills_dir` and tool targets in `ask.yaml`, and every agent directory; symlinked skills are followed and each skill is scanned once; broken links are reported
+- Ignores inline `ask:ignore` comments (installed skills are third-party code); suppressions from a trusted `./.askcheck.yaml` or `~/.ask/askcheck.yaml` apply and are listed separately
+- Includes provenance from `ask.lock` (URL, version, commit, install time)
+- JSON output has `schema_version: "2"`, totals per severity, and a per-skill `status` (`clean`, `info`, `warning`, `critical`, `error`, `broken-link`)
+- Exit codes: `0` no critical findings, `1` critical findings, `2` a skill could not be scanned
 
 ---
 
 ### ask lock-install
 
-Install skills at exact versions specified in `ask.lock` (similar to `npm ci`).
+Install skills at the exact versions recorded in `ask.lock` (similar to `npm ci`).
 
 ```bash
-ask lock-install
-```
-
-**Examples:**
-
-```bash
-ask lock-install              # Install from project lock file
-ask lock-install --global     # Install from global lock file
-ask lock-install --check      # Run security check after each install
+ask lock-install              # Project lock file
+ask lock-install --global     # Global lock file
+ask lock-install --check      # Also run a security check after installing
+ask lock-install --force      # Discard local modifications and restore the locked files
 ```
 
 **Flags:**
-- `--global, -g`: Install from global lock file
+- `--global, -g`: Install from the global lock file
 - `--agent, -a`: Target specific agent(s)
-- `--check`: Run security check after installing each skill
+- `--check`: Run a security check after installing each skill (fails on critical findings)
+- `--force`: Discard local modifications and replace conflicting files with the locked versions
+- `--min-score`, `--allow-untrusted`: Trust gate, as for `install`
 
 **What it does:**
-- Reads the lock file and installs each skill at the recorded commit/version
-- Ensures reproducible installations across team members and CI/CD pipelines
-- Uses commit hashes for exact version pinning when available
-- Respects enterprise policy for allowed sources
-- Reports per-skill success or failure with a final summary
+- Fetches every skill at its locked commit and verifies its files against the recorded content hash; any mismatch is an error
+- Leaves skills that already match the lock untouched; installed copies that were modified locally are reported and kept (the command exits non-zero) unless `--force` is given
+- Upgrades lock entries written by older versions (format v1): each entry is re-resolved locally and re-recorded with its commit and hash
+- Reports that there is nothing to do when `ask.lock` is missing or empty; respects enterprise `allowed_sources`, `require_lock` and `require_check` (see [Configuration](configuration.md#enterprise-policy))
 
 ---
 
 ### ask quickstart
 
-Install curated collections of recommended skills.
-
-```bash
-ask quickstart [pack-name]
-```
-
-**Examples:**
+Install curated collections of skills.
 
 ```bash
 ask quickstart               # List available packs
-ask quickstart essentials    # Install the essentials pack
-ask quickstart developer     # Install the developer pack
+ask quickstart essentials    # pdf, docx, xlsx
+ask quickstart developer     # mcp-builder, webapp-testing, skill-creator
 ```
 
 **Flags:**
 - `--agent, -a`: Target specific agent(s)
-- `--global, -g`: Install globally for all projects
+- `--global, -g`: Install globally
+- `--min-score`, `--allow-untrusted`: Trust gate, as for `install`
 
-**What it does:**
-- Lists available skill packs when no pack name is given
-- Installs all skills in the selected pack
-- Available packs include:
-  - `essentials` -- Essential skills for any agent (browser-use, pdf, filesystem)
-  - `developer` -- Developer productivity skills (code-review, git-helper, testing)
+Packs reference explicit paths in [anthropics/skills](https://github.com/anthropics/skills) and are installed with one fetch per repository. The command exits non-zero if any skill fails.
 
 ---
 
 ### ask version
-
-Show the current version of ASK.
 
 ```bash
 ask version
@@ -608,16 +647,17 @@ ask version
 
 ### ask benchmark
 
-Run performance benchmarks to measure CLI speed.
+Measure the performance of ASK's local operations.
 
 ```bash
-ask benchmark
+ask benchmark            # Default 8 MiB synthetic skill
+ask benchmark --size 32  # Larger synthetic skill
 ```
 
-**What it does:**
-- Measures cold and hot search performance
-- Measures config load time
-- Helps diagnose performance issues
+**Flags:**
+- `--size`: Size of the synthetic skill to scan, in MiB (default 8)
+
+Times configuration loading, installed-skill discovery and scanner throughput on a generated skill, so results are comparable between machines and runs. No network requests are made.
 
 ---
 
@@ -629,50 +669,24 @@ Generate shell completion scripts.
 ask completion [bash|zsh|fish|powershell]
 ```
 
-
----
-
-### ask skill check
-
-Check a skill for security issues.
-
-```bash
-ask skill check <skill-path>      # Check local skill
-ask skill check .                 # Check current directory
-ask skill check -o report.html    # Generate HTML report
-ask skill check -o report.sarif   # Generate SARIF report
-```
-
-**Flags:**
-- `--output, -o`: Save detailed findings to a file (`.md`, `.html`, `.json`, `.sarif`)
-- `--format`: Output format for console (console, json, html, markdown, sarif)
-- `--ci`: CI mode — exit non-zero on findings above severity threshold
-- `--severity`: Minimum severity to report (info, warning, critical) (default: warning)
-- `--watch`: Watch mode — re-check on file changes
-
-**What it does:**
-- Scans for hardcoded secrets (API keys, tokens)
-- Detects dangerous commands (`rm -rf`, `sudo`, reverse shells)
-- Flags suspicious file extensions (`.exe`, `.dll`, etc.)
-- Calculates entropy to reduce false positives
-
 ---
 
 ## Global Flags
 
+### --global, -g
+
+Use the global installation (`~/.ask/skills`, `~/.ask/config.yaml`, `~/.ask/ask.lock`) instead of the current project.
+
 ### --offline
 
-Run specific commands in offline mode.
+Run without network requests.
 
 ```bash
 ask skill search <keyword> --offline
-ask skill outdated --offline
 ```
 
-**What it does:**
-- Disables all network requests
-- Forces usage of local cache for search
-- Skips remote checks for updates
+- Search uses the local cache only
+- Commands that need the network (`install`, `update`, `outdated`, `check owner/repo`) fail with a clear error instead of hanging
 - Useful for air-gapped environments or low connectivity
 
 ### --log-level
@@ -680,14 +694,8 @@ ask skill outdated --offline
 Set the logging verbosity level.
 
 ```bash
-ask --log-level debug skill install browser-use
+ask --log-level debug skill install anthropics/pdf
 ask --log-level warn skill search mcp
 ```
 
 **Values:** `debug`, `info` (default), `warn`, `error`
-
-**What it does:**
-- `debug`: Show detailed operational logs (scanning, updating, searching)
-- `info`: Default level, show normal operational messages
-- `warn`: Show only warnings and errors
-- `error`: Show only errors

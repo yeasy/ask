@@ -1,27 +1,27 @@
 # 安装指南
 
-本指南涵盖了在您的系统上安装 ASK 的所有方法。
+本指南介绍在您的系统上安装 ASK 的各种方法。
 
 ## 系统要求
 
-- **操作系统**: macOS, Linux, 或 Windows
-- **Go** (可选): 1.25+ 如果从源代码构建
+- **操作系统**：macOS、Linux 或 Windows（amd64 或 arm64）
+- **Git**：运行时必需；ASK 用它抓取技能和同步仓库
+- **Go 1.26+**：仅从源码构建时需要（仓库固定使用 go1.27.4 工具链，`go` 会自动下载）
 
 ---
 
-## macOS (Homebrew)
-
-在 macOS 上安装 ASK 最简单的方法：
+## macOS 与 Linux（Homebrew）
 
 ```bash
 brew tap yeasy/tap
-brew install ask
+brew install --cask yeasy/tap/ask          # 命令行工具
+brew install --cask yeasy/tap/ask-desktop  # 桌面应用（仅 macOS）
 ```
 
-更新：
+升级：
 
 ```bash
-brew upgrade ask
+brew upgrade --cask yeasy/tap/ask
 ```
 
 ---
@@ -30,18 +30,25 @@ brew upgrade ask
 
 ### 下载二进制文件
 
-下载适合您架构的最新版本：
+发布包命名为 `ask_<version>_<os>_<arch>.tar.gz`，并列在 `checksums.txt` 中。安装前请先校验下载内容：
 
 ```bash
-# AMD64
-curl -LO https://github.com/yeasy/ask/releases/latest/download/ask_linux_amd64.tar.gz
-tar xzf ask_linux_amd64.tar.gz
+VERSION=1.12.0
+ARCH=amd64   # 或 arm64
+curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
+curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
+sha256sum --ignore-missing -c checksums.txt
+tar xzf ask_${VERSION}_linux_${ARCH}.tar.gz ask
 sudo mv ask /usr/local/bin/
+```
 
-# ARM64
-curl -LO https://github.com/yeasy/ask/releases/latest/download/ask_linux_arm64.tar.gz
-tar xzf ask_linux_arm64.tar.gz
-sudo mv ask /usr/local/bin/
+### Debian / Red Hat 软件包
+
+每个版本都附带 `.deb` 和 `.rpm` 软件包（`ask_<version>_linux_<arch>.deb` / `.rpm`），会把二进制文件安装到 `/usr/bin/ask`：
+
+```bash
+sudo dpkg -i ask_${VERSION}_linux_${ARCH}.deb   # Debian/Ubuntu
+sudo rpm -i ask_${VERSION}_linux_${ARCH}.rpm    # Fedora/RHEL
 ```
 
 ### 验证安装
@@ -54,113 +61,90 @@ ask version
 
 ## Windows
 
-### 下载二进制文件
-
-1. 从 [Releases](https://github.com/yeasy/ask/releases) 下载 `ask_windows_amd64.zip`
+1. 从 [Releases](https://github.com/yeasy/ask/releases) 下载 `ask_<version>_windows_amd64.zip`（或 `_arm64.zip`）
 2. 解压 zip 文件
-3. 将目录添加到您的 PATH
+3. 把解压目录加入 `PATH`
 
 ### 使用 PowerShell
 
 ```powershell
-# 下载并解压
-Invoke-WebRequest -Uri "https://github.com/yeasy/ask/releases/latest/download/ask_windows_amd64.zip" -OutFile "ask.zip"
+$Version = "1.12.0"
+Invoke-WebRequest -Uri "https://github.com/yeasy/ask/releases/download/v$Version/ask_${Version}_windows_amd64.zip" -OutFile "ask.zip"
 Expand-Archive -Path "ask.zip" -DestinationPath "C:\tools\ask"
 
-# 添加到 PATH (以管理员身份运行)
+# 加入 PATH（需以管理员身份运行）
 [Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\tools\ask", "Machine")
 ```
 
 ---
 
-## 从源代码构建
-
-### 前置条件
-
-- **Go**: 版本 1.25 或更高。
-- **Wails**: 构建桌面应用程序所需。
-- **Node.js**: 构建前端组件所需。
-
-### 1. 构建 CLI 工具
-
-构建命令行界面 (CLI) 工具：
-
-```bash
-# 克隆仓库
-git clone https://github.com/yeasy/ask.git
-cd ask
-
-# 安装依赖并构建
-make build
-
-# 移动二进制文件到路径 (macOS/Linux)
-sudo mv ask /usr/local/bin/
-```
-
-或者直接使用 `go install` 安装：
+## Go Install
 
 ```bash
 go install github.com/yeasy/ask@latest
 ```
 
-### 2. 构建桌面应用程序
+需要 Go 1.26 或更高版本。
 
-桌面应用程序使用 [Wails](https://wails.io) 构建。
+---
 
-#### 步骤 1: 安装 Wails
+## 从源码构建
+
+### 前置条件
+
+- **Go** 1.26 或更高版本
+- **Wails** 及平台 WebView 库，仅构建桌面应用时需要
+
+### 1. 构建命令行工具
 
 ```bash
-go install github.com/wailsapp/wails/v2/cmd/wails@latest
+git clone https://github.com/yeasy/ask.git
+cd ask
+make build                 # go build -trimpath -ldflags "-s -w"
+sudo mv ask /usr/local/bin/
 ```
 
-#### 步骤 2: 构建应用
+### 2. 构建桌面应用
 
-在项目根目录下运行以下命令：
+桌面应用基于 [Wails](https://wails.io) 构建。
 
 ```bash
-make build-desktop
+make install-wails    # 安装与 go.mod 中版本一致的 Wails CLI
+make build-desktop    # 产物位于 build/bin/
 ```
 
-这将在 `build/bin/` 目录中生成应用程序。
+**macOS：**
+- 产物为 `build/bin/ask-desktop.app`。
+- 如果出现“无法验证开发者”的警告，请前往 **系统设置 > 隐私与安全性**，点击 **仍要打开**。
 
-#### 平台特定说明
+**Windows：**
+- 产物为 `build/bin/ask-desktop.exe`。
+- 需要 WebView2 运行时（Windows 10/11 已自带）。
 
-**macOS:**
-- 输出将是 `build/bin/ask-desktop.app`。
-- 如果遇到 "unidentified developer" 警告，请转到 **系统设置 > 隐私与安全性** 并允许应用运行。
-- 要构建 `.dmg` (需要 `create-dmg`)：
-  ```bash
-  wails build -platform darwin/universal
-  ```
-
-**Windows:**
-- 输出将是 `build/bin/ask-desktop.exe`。
-- 确保已安装 WebView2 运行时 (Windows 10/11 标配)。
-
-**Linux:**
-- 输出将是 `build/bin/ask-desktop`。
-- 您可能需要安装 GTK3 和 WebKit2GTK 开发头文件：
+**Linux：**
+- 产物为 `build/bin/ask-desktop`。
+- 需要安装 GTK3 和 WebKit2GTK 开发头文件：
   ```bash
   # Debian/Ubuntu
   sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev
-  
+
   # Fedora
-  sudo dnf install gtk3-devel webkit2gtk3-devel
+  sudo dnf install gtk3-devel webkit2gtk4.1-devel
   ```
+- 使用 WebKitGTK 4.1（当前发行版的默认版本）时，请像发布流水线一样执行 `wails build -tags webkit2_41`；直接运行 `make build-desktop` 需要 WebKitGTK 4.0。
 
 ---
 
 ## 验证安装
 
-安装后，验证 ASK 是否正常工作：
-
 ```bash
 ask version
-ask --help
+ask doctor
 ```
 
 ## 下一步
 
-1. [初始化您的第一个项目](commands_zh.md#ask-init)
+1. [初始化第一个项目](commands_zh.md#ask-init)
 2. [搜索技能](commands_zh.md#ask-skill-search)
 3. [安装技能](commands_zh.md#ask-skill-install)
+4. [检查技能的安全问题](commands_zh.md#ask-skill-check)

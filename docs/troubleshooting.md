@@ -1,194 +1,245 @@
 # Troubleshooting Guide
 
-This guide helps you resolve common issues when using ASK (Agent Skills Kit).
+This guide helps you resolve common issues when using ASK (Agent Skills Kit). Most error messages name the fix; this page explains the ones you are likely to meet. Start with:
+
+```bash
+ask doctor                                   # Configuration, skills, cache, git, agents
+ask --log-level debug <command>              # Detailed operational logs
+```
 
 ## Installation Issues
 
 ### Homebrew Installation Fails
 
-**Problem**: `brew install ask` fails or the command is not found.
+**Problem**: `brew install` fails or the command is not found.
 
-**Solutions**:
 ```bash
-# 1. Make sure you've added the tap
 brew tap yeasy/tap
-
-# 2. Update Homebrew
 brew update
-
-# 3. Try installing again
-brew install ask
-
-# 4. If still failing, install from source
-git clone https://github.com/yeasy/ask.git
-cd ask
-make build
-sudo mv ask /usr/local/bin/
+brew install --cask yeasy/tap/ask
 ```
+
+If it still fails, download a binary from [Releases](https://github.com/yeasy/ask/releases) or build from source (see [Installation](installation.md)).
 
 ### Build from Source Fails
 
-**Problem**: `make build` fails with compilation errors.
+**Problem**: `make build` or `go install` fails with a version error.
 
-**Solutions**:
+ASK requires **Go 1.26 or newer** (`go.mod` declares `go 1.26.0` and pins the go1.27.4 toolchain, which Go downloads automatically when `GOTOOLCHAIN` allows it).
+
 ```bash
-# Check Go version (requires 1.25+)
 go version
-
-# Update Go if needed (macOS)
-brew upgrade go
-
-# Clean and rebuild
-make clean
-go mod download
-make build
+make clean && go mod download && make build
 ```
 
 ---
 
 ## Skill Installation Issues
 
-### Git Clone Fails
+### "not found in the local index"
 
-**Problem**: Skill installation fails with "git clone" errors.
+**Problem**: `ask install <name>` reports that the skill is not in the local index.
 
-**Possible Causes & Solutions**:
+Bare names are resolved from the synced repository cache. Refresh it, find the exact source, or install by explicit path:
 
-1. **GitHub Rate Limiting**
-   ```bash
-   # Check your GitHub API rate limit
-   curl -H "Authorization: token YOUR_GITHUB_TOKEN" \
-     https://api.github.com/rate_limit
-   
-   # Set GitHub token to increase rate limit
-   export GITHUB_TOKEN=your_personal_access_token
-   ```
-
-2. **Network Connectivity**
-   ```bash
-   # Test connection to GitHub
-   ping github.com
-   
-   # Try using HTTPS instead of SSH
-   git config --global url."https://github.com/".insteadOf git@github.com:
-   ```
-
-3. **Repository Doesn't Exist**
-   ```bash
-   # Verify the repository exists
-   ask skill search <skill-name>
-   
-   # Check the exact URL
-   ask skill info <skill-name>
-   ```
-
-### Sparse Checkout Fails
-
-**Problem**: Installation fails with "sparse-checkout" errors.
-
-**Solution**:
 ```bash
-# Check Git version (sparse checkout requires Git 2.25+)
-git --version
-
-# Update Git if needed (macOS)
-brew upgrade git
-
-# The tool will automatically fall back to full clone if sparse fails
+ask repo sync
+ask search <name>
+ask install anthropics/skills/skills/<name>
 ```
 
-### "Skill Already Installed" Error
+### "skill name … is ambiguous"
 
-**Problem**: Cannot reinstall a skill.
+The name exists in several repositories. Install one of the listed candidates, e.g. `ask install anthropics/pdf`.
 
-**Solution**:
+### "was resolved via a remote registry … re-run with --yes"
+
+The name was found only on SkillHub, so ASK asks before installing code you did not name explicitly. Confirm at the prompt, pass `--yes`, or install the printed explicit source instead. Without a terminal (CI), `--yes` is required.
+
+### "… is not a skill: no SKILL.md found"
+
+The target directory has no `SKILL.md`. If it contains skills in subdirectories, the error lists them; install one of those paths instead.
+
+### "already installed" / "a different skill named … is already installed"
+
+Installing the same source and version again is a no-op. A different source or version under the same name is refused so nothing is replaced by accident:
+
 ```bash
-# Uninstall the skill first
-ask skill uninstall <skill-name>
-
-# Then reinstall
-ask skill install <skill-name>
-
-# Or manually remove and reinstall
-rm -rf .agent/skills/<skill-name>
-ask skill install <skill-name>
+ask install anthropics/skills/skills/pdf@v2.0.0 --force   # replace it
+ask update pdf                                            # or move to the latest version
+ask uninstall pdf --all                                   # or remove it first
 ```
+
+The same applies to a directory in `.agent/skills/` that ASK did not install (or whose `ask.lock` entry was lost).
+
+### "… has local modifications"
+
+The installed files differ from the hash in `ask.lock`, so ASK will not overwrite them. Run `ask skill outdated` to see which skills were modified; use `--force` (or `ask lock-install --force`) to discard the changes and reinstall the locked version.
+
+### "… is a symbolic link in the repository"
+
+The requested path is (or is inside) a symlink in the source repository. ASK does not follow repository symlinks, because they could point outside the repository; install the link's target path instead.
+
+### "refusing to install …: trust grade F"
+
+The skill has at least one CRITICAL finding (for example a hard-coded secret or a reverse shell) and is blocked. The installer prints the blocking findings; review them with `ask check owner/repo/path` (or a local path) and [Security Rules](security-rules.md). Only if you trust the code:
+
+```bash
+ask install <source> --allow-untrusted
+```
+
+A grade below `--min-score` (default D) is refused the same way; lower `--min-score` or pass `--allow-untrusted`. `--skip-score` is a deprecated alias of `--allow-untrusted`.
+
+### A version or tag is not found
+
+ASK fetches exactly the requested tag, branch or commit; a missing ref is an error rather than a silent fallback to the default branch. Check the tag on GitHub and use its exact name: `ask install owner/repo/path@v1.0.0`.
+
+### "integrity check failed"
+
+The files ASK fetched at the locked commit do not match the `integrity` hash in `ask.lock` (for example the upstream history was rewritten). ASK refuses to install. Inspect the source, then re-pin deliberately with `ask install <source> --force`.
+
+### Repository does not exist or is private
+
+```
+could not access …: the repository does not exist or is private
+```
+
+Check the spelling, then provide credentials for private repositories (ASK never prompts for them):
+
+```bash
+gh auth login                     # or: export GITHUB_TOKEN=...
+ask install my-org/private-skills/skills/tool
+```
+
+### Installation interrupted
+
+Ctrl-C cancels cleanly (exit code 130) and leaves no partial directories. Staging folders left by a killed process (`.agent/skills/.ask-staging`) are cleaned up automatically on a later install.
+
+### "Waiting for another ask process to finish"
+
+Commands that modify `ask.yaml`/`ask.lock` take an inter-process lock under `~/.ask/locks/`. Another ASK command is still running; the command waits up to two minutes. If no other ASK process exists, delete the lock file named in the message.
 
 ---
 
-## Search Issues
+## Lock File Issues
+
+### Restore a project exactly
+
+```bash
+ask lock-install          # Fetch the locked commits and verify hashes
+ask skill outdated        # See what differs ("modified locally", "missing")
+ask lock-install --force  # Discard local modifications and restore the locked files
+```
+
+Locally modified skills are reported and kept by a plain `ask lock-install` (it exits non-zero), so edits are never discarded by accident.
+
+### "ask.lock uses the legacy v1 format"
+
+Lock files from releases before v1.12.0 are upgraded automatically: `ask lock-install` (or `ask install`) re-resolves each entry locally and records its commit and integrity hash. Commit the updated `ask.lock`.
+
+### "enterprise policy require_lock …"
+
+The project's `enterprise.require_lock` requires every restored entry to have a pinned `commit` and `integrity`. Reinstall the named skill (`ask install <name> --force`) and commit the updated `ask.lock`. If `ask.lock` is missing entirely, install skills explicitly so they are recorded.
+
+### "parse lock file …" / "uses lock format version …: upgrade ask"
+
+A corrupt lock file is reported, never silently replaced: fix or delete it, then run `ask install`. A lock file from a newer ASK needs an upgraded `ask`.
+
+---
+
+## Search and Repository Issues
 
 ### No Results Found
 
-**Problem**: `ask skill search` returns no results.
-
-**Solutions**:
 ```bash
-# 1. Check your internet connection
-ping api.github.com
-
-# 2. List configured repositories
-ask repo list
-
-# 3. Try searching without keywords
-ask skill search
-
-# 4. Clear search cache
-rm -rf ~/.cache/ask
-
-# 5. Check if GitHub API is accessible
-curl https://api.github.com/zen
+ask repo list            # Check configured sources
+ask repo sync            # Refresh the local cache
+ask search <keyword> --remote
 ```
 
-### Slow Search Performance
+A source you removed with `ask repo remove` stays removed (`disabled_default_repos` in `ask.yaml`).
 
-**Problem**: Search takes a long time to complete.
+### GitHub API Rate Limit Exceeded
 
-**Solutions**:
-- **Use Caching**: Results are cached for 1 hour by default
-- **Be Specific**: Use more specific keywords to reduce results
-- **Check Network**: Slow network can affect GitHub API calls
+ASK reports the limit together with its reset time. Authenticate, or use the local cache:
 
 ```bash
-# Test network speed to GitHub
-time curl -s https://api.github.com > /dev/null
+gh auth login            # or: export GITHUB_TOKEN=ghp_...
+ask repo sync            # search and resolve offline afterwards
 ```
+
+Set `ASK_NO_GH_AUTH=1` if you do not want ASK to ask the GitHub CLI for a token.
+
+### "ASK sends credentials only to github.com and to hosts you trust explicitly"
+
+A GitHub Enterprise or other git host needs your token, but it is not trusted. Add it to `ASK_GIT_HOSTS` (e.g. `export ASK_GIT_HOSTS=ghe.example.com`) or configure a repository with that `base_url` in `~/.ask/config.yaml`. Hosts from a project's `ask.yaml` are deliberately not trusted on their own.
+
+### "contains a plaintext access token"
+
+An `ask.yaml` written by an older release still contains a repository `token:`. It is used for this run only and removed the next time ASK saves the file. Revoke the token if the file was ever shared, and use `GITHUB_TOKEN` or `gh auth login` instead.
+
+### Adding a Repository
+
+`ask repo add` accepts `owner/repo`, `owner/repo/path` and full `https://` URLs; the repository is named `owner/repo` unless you pass `--name`. `@version` suffixes are rejected because repositories track their default branch.
 
 ---
 
-## Configuration Issues
+## Security Check Issues
 
-### ask.yaml Not Found
+### `ask check` fails CI unexpectedly
 
-**Problem**: Commands fail with "ask.yaml not found".
+Exit codes: `0` clean, `1` findings at or above the fail threshold, `2` usage error, missing path or a skill that could not be scanned. Without `--ci` only CRITICAL findings fail; with `--ci`, anything at or above `--severity` (default `warning`) fails.
 
-**Solution**:
 ```bash
-# Initialize your project
-ask init
-
-# This creates ask.yaml in the current directory
-# Make sure you're in the right project directory
-pwd
-ls -la ask.yaml
+ask check . --ci --severity critical    # fail only on criticals
+ask check . --severity info             # show everything
 ```
 
-### Invalid Repository URL
+### Suppressing a false positive
 
-**Problem**: "Invalid repository format" error when adding a repo.
+Use a trusted config in the project root (or `--config`, or `~/.ask/askcheck.yaml`), or an inline comment for non-CRITICAL findings:
 
-**Solution**:
-```bash
-# Use the correct format: owner/repo or owner/repo/path
-ask repo add anthropics/skills
-
-# For subdirectories
-ask repo add anthropics/skills/skills
-
-# Not full URLs
-# ❌ ask repo add https://github.com/anthropics/skills
-# ✅ ask repo add anthropics/skills
+```yaml
+# .askcheck.yaml
+suppressions:
+  - rule: SECRET-GENERIC-TOKEN
+    path: "skills/demo/examples/*.py"
+    reason: documented dummy credentials
 ```
+
+```bash
+curl -fsSL http://mirror.acme.io/tool.tgz -o tool.tgz   # ask:ignore NET-HTTP mirror without TLS
+```
+
+Suppressed findings are still listed. A `.askcheck.yaml` **inside a skill** cannot hide WARNING or CRITICAL findings (`CONFIG-BUNDLED-RESTRICTED`). See [Security Rules](security-rules.md#suppressing-findings).
+
+### `SCAN-BUDGET-EXCEEDED` or `SCAN-FILE-LIMIT`
+
+The skill has more than 64 MiB of content or 50,000 files, so part of it could not be reviewed. Remove generated files, vendored dependencies or large data from the skill.
+
+---
+
+## Web UI and Service Issues
+
+### The browser shows "Open the link printed by ASK"
+
+The web UI only opens through the private login link printed when the server started (`http://127.0.0.1:8125/?token=…`). Copy it from the `ask serve` output, or run `ask service status` for the background service. After a restart the old link is no longer valid; use the new one.
+
+### "Missing or invalid API token. Reload the page to continue."
+
+Each `ask serve` launch generates a new API token. After restarting the server, reload the page. Scripts and other web pages cannot call the API; use the CLI for automation.
+
+### "Invalid Host header"
+
+The UI must be opened through `127.0.0.1`, `localhost` or `[::1]`. Custom host names pointing at the server are rejected to prevent DNS-rebinding attacks.
+
+### Port already in use
+
+`ask serve` exits with an error if the port is taken. Choose another one: `ask serve --port 3000` or `ask service start --port 3000`.
+
+### `ask service start` fails
+
+The service is considered started only when `/healthz` answers from the launched process within 10 seconds. On failure ASK prints the end of `~/.ask/ask.log`; the full log is in that file.
 
 ---
 
@@ -196,222 +247,53 @@ ask repo add anthropics/skills/skills
 
 ### Cannot Create .agent Directory
 
-**Problem**: Permission denied when installing skills.
-
-**Solution**:
 ```bash
-# Check directory permissions
 ls -la .
-
-# Create directory with proper permissions
 mkdir -p .agent/skills
-chmod 755 .agent
-
-# Avoid using sudo with ask commands
 ```
+
+Avoid running `ask` with `sudo`.
 
 ### Cannot Execute Script Files
 
-**Problem**: Script files in skills cannot be executed.
-
-**Solution**:
 ```bash
-# Make scripts executable
-chmod +x .agent/skills/*/scripts/*.sh
-
-# For a specific skill
-chmod -R +x .agent/skills/browser-use/scripts/
-```
-
----
-
-## Version & Update Issues
-
-### Cannot Update Skill
-
-**Problem**: `ask skill update` fails.
-
-**Solutions**:
-```bash
-# 1. Check if skill is a git repository
-cd .agent/skills/<skill-name>
-git status
-
-# 2. If it's not a git repo, reinstall it
-ask skill uninstall <skill-name>
-ask skill install <skill-name>
-
-# 3. If git is out of sync, reset it
-cd .agent/skills/<skill-name>
-git fetch origin
-git reset --hard origin/main
-```
-
-### Version Lock Not Working
-
-**Problem**: Specific version not installed despite `@version` syntax.
-
-**Solution**:
-```bash
-# Ensure the version/tag exists
-# Check GitHub releases page
-
-# Use exact tag name
-ask skill install anthropics/skills@v1.0.0
-
-# If tag doesn't exist, you'll get the default branch
-```
-
----
-
-## Lock File Issues
-
-### ask.lock Out of Sync
-
-**Problem**: Lock file doesn't match installed skills.
-
-**Solution**:
-```bash
-# Regenerate lock file by reinstalling skills
-ask skill list  # Note your installed skills
-
-# Uninstall and reinstall each
-ask skill uninstall <skill-name>
-ask skill install <skill-name>@<version>
-```
-
----
-
-## GitHub API Issues
-
-### Rate Limit Exceeded
-
-**Problem**: "API rate limit exceeded" error.
-
-**Solution**:
-```bash
-# Create a GitHub personal access token
-# https://github.com/settings/tokens
-
-# Set it as an environment variable
-export GITHUB_TOKEN=ghp_your_token_here
-
-# Add to your shell profile for persistence
-echo 'export GITHUB_TOKEN=ghp_your_token_here' >> ~/.zshrc
-source ~/.zshrc
-
-# Verify it's set
-echo $GITHUB_TOKEN
-```
-
-### Authentication Failed
-
-**Problem**: "Authentication required" or 403 errors.
-
-**Solution**:
-```bash
-# For private repositories, set GitHub token
-export GITHUB_TOKEN=your_token_with_repo_access
-
-# Check Git credentials
-git config --global user.name
-git config --global user.email
-
-# Update Git credentials if needed
-git config --global credential.helper cache
-```
-
----
-
-## General Debugging
-
-### Enable Verbose Logging
-Most operational messages (scanning, updating, searching) are hidden by default to keep the output clean.
-To see detailed logs for debugging purposes, set the log level to `DEBUG`:
-
-```bash
-# Run commands with verbose output
-ask --log-level debug skill install browser-use
-```
-
-### Check System Requirements
-
-```bash
-# Verify all requirements
-go version      # Should be 1.25+
-git --version   # Should be 2.25+
-which ask       # Should show installation path
-
-# Check environment
-env | grep GITHUB
-```
-
-### Common Environment Variables
-
-```bash
-# Set GitHub token for API access (GH_TOKEN also supported)
-export GITHUB_TOKEN=your_token
+chmod +x .agent/skills/<skill>/scripts/*.sh
 ```
 
 ---
 
 ## Getting Help
 
-If you're still experiencing issues:
-
 1. **Check existing issues**: https://github.com/yeasy/ask/issues
 2. **Search discussions**: https://github.com/yeasy/ask/discussions
-3. **Open a new issue**: Provide:
+3. **Open a new issue** with:
    - ASK version (`ask version`)
    - Operating system
-   - Go version (`go version`)
    - Git version (`git --version`)
-   - Complete error message
-   - Steps to reproduce
+   - `ask doctor --json` output
+   - The complete error message and steps to reproduce
 
-4. **Community support**:
-   - GitHub Discussions
-   - Stack Overflow (tag: `ask-cli`)
+Report security vulnerabilities privately, see [SECURITY.md](../SECURITY.md).
 
 ---
 
 ## Quick Reference
 
-### Reset Everything
+### Reset a Project
 
 ```bash
-# Complete reset (careful!)
-rm -rf .agent/skills
-rm ask.yaml
-rm ask.lock
+# Careful: removes installed skills and configuration
+rm -rf .agent/skills ask.yaml ask.lock
 ask init
-```
-
-### Verify Installation
-
-```bash
-# Check ASK is working
-ask --help
-ask skill search browser
-ask repo list
 ```
 
 ### Common Workflow
 
 ```bash
-# 1. Initialize project
-ask init
-
-# 2. Search for skills
-ask skill search <keyword>
-
-# 3. Install skills
-ask skill install <skill-name>
-
-# 4. Verify installation
-ask skill list
-
-# 5. Keep skills updated
-ask skill outdated
-ask skill update
+ask init                          # 1. Initialize
+ask search <keyword>              # 2. Find skills
+ask check owner/repo/path         # 3. Review before installing
+ask install <source>              # 4. Install (pinned in ask.lock)
+ask list                          # 5. Verify
+ask skill outdated && ask update  # 6. Keep up to date
 ```

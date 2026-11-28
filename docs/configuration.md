@@ -1,31 +1,41 @@
 # Configuration
 
-ASK uses two configuration files: `ask.yaml` for project settings and `ask.lock` for version locking.
+ASK uses two files per project: `ask.yaml` records what you asked for (sources and settings), and `ask.lock` records exactly what was installed (commits and content hashes). Commit both. A third, optional file, `.askcheck.yaml`, configures the security scanner.
+
+| Scope | Config | Lock | Skills |
+| :--- | :--- | :--- | :--- |
+| Project | `./ask.yaml` | `./ask.lock` | `./.agent/skills/` (linked into agent directories) |
+| Global (`--global`) | `~/.ask/config.yaml` | `~/.ask/ask.lock` | `~/.ask/skills/` |
 
 ---
 
 ## ask.yaml
 
-The main configuration file, created by `ask init`.
+The project configuration file, created by `ask init` (or automatically by the first command that needs it).
 
 ### Full Example
 
 ```yaml
 version: "1.2"
 
-# Installed skills (legacy format)
-skills:
-  - browser-use
-  - computer-use
+# Directories skills are linked into. "agent" (.agent/skills) is always present.
+tool_targets:
+  - name: agent
+    skills_dir: .agent/skills
+    enabled: true
+  - name: claude
+    skills_dir: .claude/skills
+    enabled: true
 
-# Installed skills with metadata (new format)
+# Installed skills: the source each one was requested from
 skills_info:
-  - name: browser-use
-    description: Browser automation for AI agents
-    url: https://github.com/browser-use/browser-use
-  - name: computer-use
-    description: Computer control capabilities
-    url: https://github.com/anthropics/skills/tree/main/skills/computer-use
+  - name: pdf
+    description: Comprehensive PDF manipulation toolkit
+    url: https://github.com/anthropics/skills.git
+    path: skills/pdf
+    ref: v1.0.0          # omitted = track the default branch
+  - name: my-skill
+    url: /home/me/skills/my-skill   # local directory
 
 # Skill sources
 repos:
@@ -35,92 +45,171 @@ repos:
   - name: anthropics
     type: dir
     url: anthropics/skills/skills
-  - name: openai
+  - name: my-org/agent-skills          # repos added with `ask repo add` are named owner/repo
     type: dir
-    url: openai/skills/skills
-  - name: composio
+    url: my-org/agent-skills/skills
+    private: true                      # authenticate from the first request
+  - name: corp
     type: dir
-    url: ComposioHQ/awesome-claude-skills
-  - name: vercel
-    type: dir
-    url: vercel-labs/agent-skills
-  - name: openclaw
-    type: dir
-    url: openclaw/openclaw/skills
+    url: platform/skills
+    base_url: https://ghe.example.com/api/v3   # GitHub Enterprise
+
+# Default repositories removed with `ask repo remove` (not re-added on load)
+disabled_default_repos:
+  - composio
+
+# Optional organization policy
+enterprise:
+  allowed_sources:
+    - "anthropics/*"
+    - "my-org/*"
+  require_lock: true
+  require_check: true
 ```
 
 ### Fields
 
 | Field | Description |
-|-------|-------------|
+| :--- | :--- |
 | `version` | Configuration schema version |
-| `skills` | List of installed skill names |
-| `skills_info` | Detailed skill metadata |
-| `repos` | List of skill sources |
+| `skills_dir` | Central skills directory (default `.agent/skills`) |
+| `tool_targets` | Agent directories that installed skills are linked into (`name`, `skills_dir`, `enabled`) |
+| `skills_info` | Installed skills with `name`, `description`, `url` (canonical clone URL or local directory), `path` (directory inside the repository) and `ref` (requested tag, branch or commit) |
+| `skills` | Plain list of installed skill names, kept for compatibility; names without a `skills_info` entry are restored by resolving them locally |
+| `repos` | Skill sources (`name`, `type`, `url`, optional `private`, `base_url`); see [Skill Sources](skill-sources.md) |
+| `disabled_default_repos` | Built-in default repositories you removed |
+| `enterprise` | Organization policy, see [below](#enterprise-policy) |
+
+The built-in default repositories are merged in on every load unless listed in `disabled_default_repos`.
+
+**Tokens are never stored in `ask.yaml`.** Older releases wrote a `token:` field for private repositories. Such tokens are still used for the current run with a warning and are dropped the next time ASK saves the file; revoke them if the file was ever shared. Provide credentials through the [environment](#environment-variables) instead.
 
 ---
 
 ## ask.lock
 
-Version lock file for reproducible installations. **Do not edit manually.**
+The lock file makes installs reproducible and verifiable. **Do not edit it by hand**; ASK writes it under an inter-process lock.
 
-### Format
+### Format (version 2)
 
 ```yaml
-version: 1
+version: 2
 skills:
-  - name: browser-use
-    url: https://github.com/browser-use/browser-use
-    commit: abc123def456789
-    version: v1.2.0
-    installed_at: 2026-01-15T08:00:00Z
-  - name: computer-use
-    url: https://github.com/anthropics/skills
-    commit: def789abc123456
-    version: ""
-    installed_at: 2026-01-15T08:30:00Z
+    - name: pdf
+      source: git
+      url: https://github.com/anthropics/skills.git
+      path: skills/pdf
+      ref: v1.0.0
+      commit: 3f2a9c4e8b1d7a6f5e4c3b2a1908f7e6d5c4b3a2
+      integrity: h1:yQ8fJ0b1mBf2b3Vv5m2a3J0eK9wXcB1y2Z3dE4fG5hI=
+      installed_at: 2026-11-28T08:00:00Z
+    - name: my-skill
+      source: local
+      url: /home/me/skills/my-skill
+      integrity: h1:faVIjsIqRHO5GtP2VyF8FRcTW29Ggnaa/BoxHZmcjRQ=
+      installed_at: 2026-11-28T08:05:00Z
 ```
 
 ### Fields
 
 | Field | Description |
-|-------|-------------|
-| `name` | Skill name |
-| `url` | Source repository URL |
-| `commit` | Exact Git commit hash |
-| `version` | Version tag (if available) |
-| `installed_at` | Installation timestamp (RFC3339) |
+| :--- | :--- |
+| `name` | Installed directory name |
+| `source` | `git` or `local` (entries without it are git sources) |
+| `url` | Canonical clone URL (`https://github.com/owner/repo.git`), or the absolute directory for local sources |
+| `path` | Directory of the skill inside the repository (omitted for the repository root) |
+| `ref` | Requested tag, branch or commit (omitted = default branch) |
+| `commit` | Full commit SHA that was installed |
+| `integrity` | Content hash of the installed files (`h1:` + base64 SHA-256, the same format as Go's `dirhash`); excludes `.git`, symlinks and a root `.env` |
+| `installed_at` | Installation timestamp (RFC 3339) |
 
-### Purpose
+### How it is used
 
-- **Reproducibility**: Same `ask.lock` = same skill versions
-- **Team Sync**: Commit `ask.lock` to share exact versions
-- **Update Detection**: Compare current vs locked commits
+- **Restore:** `ask install` (no arguments) and `ask lock-install` fetch each skill at its locked commit and verify the integrity hash. A mismatch is an error.
+- **No-op installs:** installing a skill again from the same source and version leaves the lock untouched.
+- **Updates:** `ask skill outdated` compares the locked commit with the remote; `ask skill update` re-pins the entry.
+- **Tamper detection:** `ask skill info` and `ask skill outdated` report installed files that no longer match the hash; `ask lock-install --force` restores them.
+
+### Version 1 compatibility
+
+Lock files written before v1.12.0 (`version: 1`, with `url`, `commit` and `version` only) still load. Their `version` is read as `ref`, and each entry is re-resolved locally and upgraded to the v2 format on the next `ask install` or `ask lock-install`; the file keeps `version: 1` until every entry is upgraded. A lock file from a newer ASK release is rejected with an upgrade hint, and a corrupt lock file is reported rather than silently replaced.
+
+---
+
+## Enterprise Policy
+
+The `enterprise` section of `ask.yaml` lets an organization constrain installs.
+
+| Key | Effect |
+| :--- | :--- |
+| `allowed_sources` | Glob patterns (case-insensitive) matched against `owner/repo[/path]` (or `host/owner/repo[/path]` for non-GitHub hosts). Sources that do not match, and local directories, are refused. `org/*` and `org/**` match everything under `org`. |
+| `require_lock` | Restores (`ask install` without arguments, `ask lock-install`) require `ask.lock`, and every git entry must have a pinned `commit` and `integrity`. |
+| `require_check` | `ask lock-install` runs a security check on every installed skill and fails on critical findings. |
+| `private_registry` | GitHub Enterprise API base URL. When set in the global `~/.ask/config.yaml`, its host is trusted to receive Enterprise credentials. |
+
+Independently of policy, every install is gated by the trust score: grade F (any CRITICAL finding) is always blocked unless `--allow-untrusted` is passed.
+
+---
+
+## .askcheck.yaml
+
+Configures `ask check` and `ask audit`: suppressions and custom rules. Where the file lives decides how much it is trusted:
+
+| Location | Trust | Allowed keys |
+| :--- | :--- | :--- |
+| `--config <file>`, the project root or current directory, `~/.ask/askcheck.yaml` | Trusted | `ignore`, `ignore_paths`, `suppressions`, `allow_inline_critical`, `rules` (unknown keys are an error) |
+| Inside a skill (bundled by its author) | Untrusted | `rules`, and `ignore` for INFO rules only |
+
+```yaml
+ignore: [NET-HTTP]
+ignore_paths: ["tests/fixtures/**"]
+suppressions:
+  - rule: SECRET-GENERIC-TOKEN
+    path: "examples/*.py"
+    reason: documented dummy credentials
+allow_inline_critical: false
+rules:
+  - id: CUSTOM-INTERNAL-HOST
+    pattern: 'internal\.example\.corp'
+    severity: warning
+    description: Reference to an internal host
+```
+
+Suppressed findings are always reported separately. See [Security Rules](security-rules.md#suppressing-findings) for the full model and every rule ID.
 
 ---
 
 ## Environment Variables
 
 | Variable | Description |
-|----------|-------------|
-| `GITHUB_TOKEN` / `GH_TOKEN` | GitHub API token for higher rate limits |
-| `ASK_GITHUB_TOKEN` | ASK-specific GitHub token (takes priority over `GITHUB_TOKEN`) |
+| :--- | :--- |
+| `ASK_GITHUB_TOKEN` | GitHub token for ASK; takes priority over `GITHUB_TOKEN` and `GH_TOKEN` |
+| `GITHUB_TOKEN` / `GH_TOKEN` | GitHub token (higher API rate limits, private repositories) |
+| `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN` | Token for trusted GitHub Enterprise hosts |
+| `ASK_GIT_HOSTS` | Additional trusted Enterprise/git hosts (`host[:port]`, comma- or space-separated) that may receive Enterprise credentials |
+| `ASK_NO_GH_AUTH` | Set to any value to stop ASK from asking the GitHub CLI (`gh auth token`) for a token |
 
-### Example
+**Which host gets which token.** Credentials are resolved at runtime and only ever sent to hosts that are allowed to receive them:
+
+- `github.com`, `api.github.com` and `raw.githubusercontent.com` receive `ASK_GITHUB_TOKEN`, then `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token --hostname github.com`.
+- A **trusted** Enterprise host receives `GH_ENTERPRISE_TOKEN`, then `GITHUB_ENTERPRISE_TOKEN`, then `gh auth token --hostname <host>`. A host is trusted if it is the host of a `base_url` or `enterprise.private_registry` in your **global** `~/.ask/config.yaml`, is listed in `ASK_GIT_HOSTS`, or was typed on the command line for the current command (`ask repo add --base-url …`, `--token`).
+- Every other host receives nothing. A project's `ask.yaml` (which may come from a cloned repository) cannot direct your tokens to a host of its choosing.
+
+Tokens are passed to git only through environment-scoped HTTP headers; git never prompts for credentials, and tokens are redacted from error output.
 
 ```bash
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxx
-ask search browser   # Uses authenticated API
+export GITHUB_TOKEN=ghp_xxxxxxxxxxxx   # or: gh auth login
+ask search browser
 ```
 
 ---
 
 ## Default Sources
 
-ASK automatically includes these sources, even if not in your `ask.yaml`:
+ASK automatically includes these sources unless you remove them:
 
 | Name | Type | URL |
-|------|------|-----|
+| :--- | :--- | :--- |
 | `featured` | registry | `yeasy/awesome-agent-skills/registry/index.json` |
 | `anthropics` | dir | `anthropics/skills/skills` |
 | `openai` | dir | `openai/skills/skills` |
@@ -132,9 +221,23 @@ To add custom sources, see [Skill Sources](skill-sources.md).
 
 ---
 
+## Files under ~/.ask
+
+| Path | Purpose |
+| :--- | :--- |
+| `~/.ask/config.yaml`, `~/.ask/ask.lock`, `~/.ask/skills/` | Global scope |
+| `~/.ask/repos/` | Repository cache and index (`ask repo sync`); per-repository locks in `~/.ask/repos/.locks/` |
+| `~/.ask/cache/` | GitHub API and search cache |
+| `~/.ask/locks/` | Inter-process locks for `ask.yaml` / `ask.lock` updates and the background sync |
+| `~/.ask/askcheck.yaml` | Personal trusted scanner configuration |
+| `~/.ask/ask.pid`, `~/.ask/ask.log`, `~/.ask/ask.url` | Background service (`ask service`): PID, log, private login link |
+
+---
+
 ## Best Practices
 
-1. **Commit both files**: Add `ask.yaml` and `ask.lock` to version control
-2. **Don't edit ask.lock**: Let ASK manage this file
-3. **Review updates**: Check `ask outdated` before updating
-4. **Pin versions**: Use `skill@version` for critical dependencies
+1. **Commit both files**: add `ask.yaml` and `ask.lock` to version control, and restore with `ask lock-install` in CI.
+2. **Don't edit `ask.lock`**: let ASK manage it.
+3. **Review updates**: run `ask skill outdated` before `ask skill update`.
+4. **Pin versions**: use `source@tag` for critical skills; `ask skill update --latest` moves them deliberately.
+5. **Keep tokens out of files**: use `GITHUB_TOKEN` or `gh auth login`.

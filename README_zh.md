@@ -15,7 +15,7 @@
   <a href="https://github.com/yeasy/ask/blob/main/LICENSE"><img src="https://img.shields.io/github/license/yeasy/ask?style=flat-square" alt="License"></a>
   <a href="https://github.com/yeasy/ask/stargazers"><img src="https://img.shields.io/github/stars/yeasy/ask?style=flat-square" alt="Stars"></a>
   <a href="https://goreportcard.com/report/github.com/yeasy/ask"><img src="https://goreportcard.com/badge/github.com/yeasy/ask?style=flat-square" alt="Go Report Card"></a>
-  <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat-square&logo=go" alt="Go Version">
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go" alt="Go Version">
 </p>
 
 <p align="center">
@@ -28,6 +28,7 @@
   <a href="#-为什么选择-ask">💡 为什么选择 ASK</a> •
   <a href="#-快速开始">🚀 快速开始</a> •
   <a href="#-核心特性">✨ 核心特性</a> •
+  <a href="#️-安全">🛡️ 安全</a> •
   <a href="#-命令参考">📋 命令参考</a> •
   <a href="docs/README_zh.md">📚 文档</a>
 </p>
@@ -40,14 +41,16 @@
 你在 Cursor 上配置了规则，但团队有人用 Copilot。
 你想审计第三方技能，但没有标准工具。
 
-**ASK 解决这个问题。** 一次安装，所有智能体同步 — 自带版本锁定、安全扫描和离线支持。
+**ASK 解决这个问题。** 一次安装，所有智能体同步 — 锁定到精确的 commit、用内容哈希校验，并在交给智能体之前完成安全扫描。
 
 ```
-$ ask install browser-use
-✓ Installed browser-use
-  Synced to: Claude   (.claude/skills/)
-             Cursor   (.cursor/skills/)
-             Codex    (.codex/skills/)
+$ ask install anthropics/pdf
+Resolved anthropics/pdf → github.com/anthropics/skills/skills/pdf (via repo "anthropics")
+Fetching github.com/anthropics/skills...
+✓ Installed pdf (e4bb5d9, grade A) from github.com/anthropics/skills/skills/pdf
+
+$ readlink .claude/skills/pdf
+../../.agent/skills/pdf
 ```
 
 ## ✨ 核心特性
@@ -55,11 +58,12 @@ $ ask install browser-use
 | 特性 | 说明 |
 | :--- | :--- |
 | **🤖 19 个智能体，一个 CLI** | 一次安装，自动同步到 Claude、Cursor、Codex、Copilot、Windsurf、Gemini CLI、OpenClaw 等 19 个智能体。不绑定厂商。 |
-| **📦 版本锁定** | `ask.lock` 精确锁定 commit，确保可复现构建。`ask lock-install` 类似 `npm ci`，专为 CI/CD 设计。 |
-| **🛡️ 安全扫描** | 12+ 条内置规则检测密钥泄漏、危险命令和恶意代码。支持 SARIF 格式输出，集成 GitHub Code Scanning。 |
+| **📦 可复现安装** | `ask.lock` 锁定每个技能的精确 commit 和内容哈希。`ask lock-install` 类似 `npm ci`，恢复并校验它们。安装是原子的：失败或按下 Ctrl-C 都不会留下装了一半的技能。 |
+| **🛡️ 安全扫描** | [54 条有文档的规则](docs/security-rules_zh.md)，覆盖密钥泄漏、反弹 Shell、`curl \| sh`、数据外泄、提示词注入、隐藏 Unicode、伪装的二进制文件等。支持 SARIF 2.1.0、JSON、HTML 和 Markdown 报告，退出码明确，可作为可靠的 CI 门禁。 |
+| **🚦 信任门禁** | 每次安装都会针对即将安装的文件给出 A–F 评级。任何严重问题都意味着 F 级，而 F 级会被阻止。 |
 | **🔍 精选注册表** | 搜索 [官方注册表](https://github.com/yeasy/awesome-agent-skills)、GitHub 仓库和社区源。 |
-| **⚡ 极速体验** | 纯 Go 编写，并发下载、稀疏检出，零运行时依赖。 |
-| **🔌 离线与企业** | 完整离线模式、私有仓库支持、来源白名单、HTML 审计报告。 |
+| **⚡ 极速体验** | 纯 Go 编写，每个仓库只做一次浅克隆、稀疏抓取，并行检查更新，除 git 外无运行时依赖。 |
+| **🔌 离线与企业** | 离线模式、私有仓库与 GitHub Enterprise（令牌绝不落盘）、来源白名单、`require_lock` 以及审计报告。 |
 | **🌎 全局与本地** | 项目级 (`.agent/skills`) 和用户级 (`~/.ask/skills`) 隔离管理。 |
 | **🖥️ 桌面与 Web** | 精美 UI，支持 `ask serve` Web 服务器或 [Wails](https://wails.io) 原生桌面应用。 |
 
@@ -76,7 +80,7 @@ ASK 提供精美的 Web 界面进行技能发现和管理 — 支持 **Web 服�
 | **📊 仪表盘** | 总览已安装技能、仓库和系统状态 |
 | **🔍 技能浏览器** | 搜索、筛选并一键安装技能 |
 | **📦 仓库管理** | 从 GitHub 添加并同步技能源 |
-| **🛡️ 安全审计** | 查看生成的安全报告 |
+| **🛡️ 默认安全** | 仅监听本机、每次启动生成私有登录链接与 API 令牌、同源校验与防 DNS 重绑定、严格 CSP |
 
 ### 启动
 ```bash
@@ -87,7 +91,7 @@ ask serve
 open -a "ASK Desktop"
 
 # 桌面应用 (源码构建 — 仅限贡献者)
-wails build && ./build/bin/ask-desktop
+make install-wails && make build-desktop && ./build/bin/ask-desktop
 ```
 
 📖 [Web UI 文档 →](docs/web-ui_zh.md)
@@ -106,7 +110,7 @@ brew install --cask yeasy/tap/ask-desktop  # 桌面应用 (仅 macOS)
 > [!NOTE]
 > **macOS 用户请注意**：首次打开 `ask-desktop` 时若提示"无法验证开发者"，请前往 **系统设置 > 隐私与安全性**，在"安全性"区域点击 **"仍要打开" (Open Anyway)** 即可正常运行。
 
-**Go Install:**
+**Go Install（需要 Go 1.26+）:**
 ```bash
 go install github.com/yeasy/ask@latest
 ```
@@ -136,35 +140,70 @@ ask init
 # 搜索 Skill
 ask search mcp
 
-# 安装 Skill (通过名称或仓库，`ask add` 是 `ask install` 的别名)
-ask install anthropics/mcp-builder
-ask install superpowers
-
-# 安装根目录类型的 Skill (如 Youtube Clipper)
-ask install op7418/Youtube-clipper-skill
-
-# 安装指定版本
-ask install mcp-builder@v1.0.0
+# 安装 Skill（`ask add` 是 `ask install` 的别名）
+ask install anthropics/mcp-builder                    # 已配置仓库中的技能
+ask install mcp-builder                               # 单独的技能名：必须在本地索引中唯一匹配
+ask install op7418/Youtube-clipper-skill              # 根目录即为技能的仓库
+ask install anthropics/skills/skills/pdf@v1.0.0       # 显式路径，并固定到某个标签
+ask install https://github.com/anthropics/skills/tree/main/skills/pdf
 
 # 为指定 Agent 安装
-ask install mcp-builder --agent claude
 ask install mcp-builder --agent claude,cursor
 
-# 安全检查
-ask check .
-ask check anthropics/mcp-builder -o report.html
+# 从指定仓库安装技能（不指定名称时安装全部）
+ask install --repo anthropics pdf docx
 
-# 从 ask.lock 或 ask.yaml 还原安装技能（不带参数运行）
-ask install
+# 安装前先审查
+ask check anthropics/skills/skills/pdf
+ask check ./my-skill -o report.html
+
+# 严格按 ask.lock 恢复（commit + 内容哈希）
+ask install                  # 或：ask lock-install
+
+# 保持更新
+ask skill outdated
+ask update
 
 # 启动 Web 管理界面
 ask serve
-
-# 从指定仓库安装技能
-ask skill install --repo anthropics pdf
-# 安装指定仓库下的所有技能
-ask skill install --repo anthropics
 ```
+
+## 🛡️ 安全
+
+技能是智能体会照着执行的代码和指令，因此在被证明可信之前，ASK 都把它们当作不可信内容。
+
+```bash
+ask check ./my-skill                              # 单个技能
+ask check .                                       # 项目中的所有技能
+ask check anthropics/skills/skills/pdf            # GitHub 上的技能，克隆到临时目录后扫描
+ask check . --ci --format sarif -o ask.sarif      # CI 门禁 + GitHub Code Scanning
+ask audit                                         # 本项目已安装的全部技能
+```
+
+- **54 条规则**：覆盖密钥、危险执行、混淆、数据外泄、提示词注入、隐藏 Unicode、网络与文件检查。每条规则都有[文档化的 ID](docs/security-rules_zh.md) 和修复建议。
+- **难以绕过**：只跳过 `.git`；按内容识别二进制文件；超长行同样扫描；指向技能之外的符号链接会被标记；技能过大而无法完整扫描本身就是严重问题。
+- **可靠的退出码**：`0` 无问题，`1` 存在达到阈值的发现（默认 CRITICAL；使用 `--ci` 时为 `--severity`），`2` 用法或扫描错误。
+- **诚实的抑制机制**：只有受信任的 `.askcheck.yaml`（您自己的，而不是技能自带的）才能抑制警告和严重问题；被抑制的发现始终会显示出来。
+- **信任门禁**：安装、更新和恢复都会对即将安装的文件评分；F 级会被阻止，除非您传入 `--allow-untrusted`。
+
+**GitHub Actions** —— 在每个拉取请求中扫描技能，并把结果上传到 Code Scanning：
+
+```yaml
+jobs:
+  skills:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: yeasy/ask/.github/actions/ask-check@main
+        with:
+          path: .
+          severity: warning   # 出现警告或严重问题即失败
+```
+
+该 Action 支持 Linux 和 macOS（x64/ARM64），会用 `checksums.txt` 校验下载的发布包，并提供 `findings-count`、`critical-count` 和 `report-path` 输出。详见[其 README](.github/actions/ask-check/README.md)。
 
 ## 📋 命令参考
 
@@ -172,13 +211,13 @@ ask skill install --repo anthropics
 | 命令 | 说明 |
 | :--- | :--- |
 | `ask skill search <keyword>` | 在所有源中搜索 |
-| `ask skill install <name>` | 安装 Skill (别名: `add`, `i`) |
+| `ask skill install <source>` | 安装 Skill（别名：`add`、`i`）；不带参数时按 `ask.lock` 恢复 |
 | `ask skill list` | 列出已安装的 Skill |
 | `ask skill uninstall <name>` | 卸载 Skill |
-| `ask skill update` | 更新 Skill 到最新版本 |
-| `ask skill outdated` | 检查可用更新 |
-| `ask skill info <name>` | 显示 Skill 详细信息 |
-| `ask skill check <path>` | 安全扫描 + SKILL.md 格式验证 |
+| `ask skill update` | 更新 Skill（`--latest` 升级到更新的标签，`--dry-run` 预览） |
+| `ask skill outdated` | 显示 CURRENT / WANTED / LATEST 以及被本地修改的 Skill |
+| `ask skill info <name>` | 显示 Skill 元数据、来源与完整性状态 |
+| `ask skill check <target>` | 安全扫描 + SKILL.md 格式验证（本地路径、项目或 `owner/repo[/path]`） |
 | `ask skill score <path>` | 计算 Skill 信任评分 |
 | `ask skill test <path>` | 运行 Skill 验证检查 |
 | `ask skill prompt [paths]` | 生成 XML 格式供 Agent 系统提示使用 |
@@ -189,7 +228,7 @@ ask skill install --repo anthropics
 | 命令 | 说明 |
 | :--- | :--- |
 | `ask repo list` | 显示已配置的仓库 |
-| `ask repo add <url>` | 添加自定义 Skill 源 (添加后可使用 `--sync` 或手动运行 `ask repo sync` 下载) |
+| `ask repo add <owner/repo\|URL>` | 添加自定义 Skill 源（`--name`、`--private`、`--sync`） |
 | `ask repo remove <name>` | 移除仓库 |
 | `ask repo sync` | 同步仓库到本地缓存 (`~/.ask/repos`) |
 
@@ -200,12 +239,12 @@ ask skill install --repo anthropics
 | `ask serve` | 启动 Web 管理界面 |
 | `ask gui` | 启动桌面 UI（仅 desktop 构建；其余情况请用 `ask serve`） |
 | `ask audit` | 生成已安装 Skill 的安全审计报告 |
-| `ask lock-install` | 从 `ask.lock` 安装精确版本（类似 `npm ci`） |
+| `ask lock-install` | 从 `ask.lock` 安装并校验精确版本（类似 `npm ci`） |
 | `ask init` | 初始化 ASK 项目配置 |
-| `ask benchmark` | 运行已配置仓库的性能基准测试 |
+| `ask benchmark` | 测试配置加载、技能发现和扫描器吞吐量的性能 |
 | `ask quickstart` | 安装推荐技能包 |
-| `ask service {start\|stop\|status}` | 管理后台文件监听服务 |
-| `ask completion <shell>` | 生成 Shell 补全脚本（bash/zsh/fish） |
+| `ask service {start\|stop\|status\|restart}` | 在后台运行 Web UI 服务器 |
+| `ask completion <shell>` | 生成 Shell 补全脚本（bash/zsh/fish/powershell） |
 | `ask version` | 显示当前版本 |
 
 ## 🌐 技能来源
@@ -248,7 +287,7 @@ ASK 默认内置了以下受信源：
 要查看详细的操作日志（如扫描、更新、搜索），请使用 `--log-level debug`：
 
 ```bash
-ask --log-level debug skill install browser-use
+ask --log-level debug skill install anthropics/pdf
 ```
 
 ## ⌨️ Shell 自动补全
@@ -295,7 +334,7 @@ ask completion fish > ~/.config/fish/completions/ask.fish
 | :--- | :---: | :---: | :---: |
 | **多智能体支持** | ✅ 19 个 | 仅 Claude | 仅 Cursor |
 | **版本锁定** | ✅ `ask.lock` | ❌ | ❌ |
-| **安全扫描** | ✅ 12+ 规则 | ❌ | ❌ |
+| **安全扫描** | ✅ 54 条规则 + 信任门禁 | ❌ | ❌ |
 | **离线模式** | ✅ | ❌ | ❌ |
 | **团队共享** | ✅ lock 文件 | ❌ | ❌ |
 | **私有仓库 / 企业级** | ✅ | ❌ | ❌ |

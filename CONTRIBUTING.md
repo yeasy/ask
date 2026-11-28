@@ -20,9 +20,10 @@ By participating in this project, you agree to maintain a respectful and inclusi
 
 ### Prerequisites
 
-- Go 1.25 or higher
+- Go 1.26 or higher (`go.mod` pins the go1.27.4 toolchain, which `go` downloads automatically)
 - Git
 - A GitHub account
+- Optional, for the full local CI run: [golangci-lint](https://golangci-lint.run/welcome/install/) at the version in the `Makefile` (`GOLANGCI_LINT_VERSION`) and Node.js (for `make check-js`)
 
 ### Development Setup
 
@@ -38,20 +39,40 @@ By participating in this project, you agree to maintain a respectful and inclusi
    go mod download
    ```
 
-3. **Build the project**
+3. **Install the git hooks**
+   ```bash
+   make setup-hooks   # git config core.hooksPath .githooks
+   ```
+   The pre-commit hook checks `gofmt` on tracked Go files, runs `go vet`, `golangci-lint` (if installed) and the tests.
+
+4. **Build the project**
    ```bash
    make build
    ```
 
-4. **Run tests**
+5. **Run tests**
    ```bash
-   make test
+   make test          # go test -race ./...
    ```
 
-5. **Verify everything works**
+6. **Verify everything works**
    ```bash
    ./ask --help
    ```
+
+### Make Targets
+
+| Target | What it does |
+| :--- | :--- |
+| `make build` | Build `./ask` with `-trimpath -ldflags "-s -w"` (same flags as releases) |
+| `make test` / `make coverage` | Tests with the race detector / plus an HTML coverage report |
+| `make lint` | `golangci-lint` (pinned version, includes the gofmt formatter) |
+| `make vuln` | `govulncheck` (pinned) |
+| `make sec` | `gosec` (pinned, with the audited exclusions documented in the `Makefile`) |
+| `make check-js` | `node --check` on the web UI JavaScript |
+| `make tidy-check` | Fails if `go.mod`/`go.sum` are not tidy |
+| `make ci` | Everything CI enforces: `tidy-check lint test vuln check-js` |
+| `make build-desktop` | Desktop app (run `make install-wails` first) |
 
 ## Making Changes
 
@@ -97,12 +118,11 @@ test: add integration tests for repo commands
 ### Running Tests
 
 ```bash
-# Run all tests
+# Run all tests (with the race detector, as CI does)
 make test
 
-# Run tests with coverage
-go test -coverprofile=coverage.out ./...
-go tool cover -html=coverage.out
+# Run tests with coverage (writes coverage.html)
+make coverage
 
 # Run specific package tests
 go test ./internal/config -v
@@ -117,7 +137,8 @@ go test ./internal/config -run TestDefaultConfig -v
 - Use table-driven tests where appropriate
 - Aim for at least 60% code coverage
 - Test both success and error cases
-- Mock external dependencies (git, GitHub API)
+- Never hit the network in unit tests: use `internal/git/gittest` for local git repositories and `httptest` servers for GitHub/SkillHub (live tests are opt-in via `ASK_LIVE_TESTS`)
+- When adding or changing a scanner rule, add true- and false-positive cases to `internal/skill/rules_test.go` and update `docs/security-rules.md` and `docs/security-rules_zh.md`
 
 **Example:**
 ```go
@@ -147,8 +168,7 @@ func TestSkillInstall(t *testing.T) {
 All PRs must:
 - Include tests for new features
 - Maintain or improve code coverage
-- Pass all existing tests
-- Pass `go vet` and `go fmt` checks
+- Pass `make ci` (CI also runs the tests on Ubuntu, macOS and Windows, plus `make vuln` and `make sec`)
 
 ## Submitting Changes
 
@@ -193,10 +213,9 @@ All PRs must:
 
 Before submitting, ensure:
 - [ ] Code builds successfully (`make build`)
-- [ ] All tests pass (`make test`)
+- [ ] `make ci` passes (tidy, lint, race tests, govulncheck, JavaScript check)
 - [ ] Code is formatted (`make fmt`)
-- [ ] No linter warnings (`make lint`)
-- [ ] Documentation is updated (if needed)
+- [ ] Documentation is updated in both English and Chinese (`*_zh.md`) if needed
 - [ ] CHANGELOG.md is updated (if applicable)
 - [ ] Commit messages follow convention
 - [ ] Branch is up-to-date with main
@@ -239,28 +258,27 @@ ask/
 │   ├── skill.go        # Skill subcommand
 │   └── *.go            # Other commands
 ├── internal/           # Private packages
-│   ├── app/            # Application orchestration
-│   ├── cache/          # Search result caching
-│   ├── config/         # Configuration handling
-│   ├── deps/           # Dependency resolution
-│   ├── filesystem/     # File operations
-│   ├── git/            # Git operations
-│   ├── github/         # GitHub API client
-│   ├── installer/      # Skill installation logic
-│   ├── repository/     # Repository management
-│   ├── server/         # HTTP server (web UI)
-│   ├── service/        # Process management
-│   ├── skill/          # SKILL.md parsing & security
+│   ├── app/            # Wails desktop app glue (desktop build tag)
+│   ├── cache/          # API cache and repository clone cache/index
+│   ├── config/         # ask.yaml, ask.lock (v1/v2), agents, enterprise policy
+│   ├── filesystem/     # Content hashing, file locks, atomic directory swaps
+│   ├── git/            # Hardened git runner (exact-commit sparse fetches)
+│   ├── github/         # Source spec parsing, GitHub API client, token resolution
+│   ├── installer/      # Install pipeline and update checks
+│   ├── repository/     # Source resolver, repository and registry fetching
+│   ├── server/         # HTTP server and embedded web UI
+│   ├── service/        # Background service process management
+│   ├── skill/          # SKILL.md parsing, scanner rules, trust score, reports
 │   ├── skillhub/       # SkillHub registry client
-│   └── ui/             # Terminal UI helpers
+│   └── ui/             # Terminal UI helpers and output sanitization
 ├── docs/               # Documentation
 └── main.go             # Entry point
 ```
 
 ### Documentation
 
-- Update README.md for user-facing changes
-- Update docs/ for detailed guides
+- Update README.md and README_zh.md for user-facing changes
+- Update docs/ for detailed guides, keeping each `*.md` and its `*_zh.md` translation in sync
 - Add godoc comments for exported functions
 - Include examples in documentation
 

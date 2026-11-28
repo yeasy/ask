@@ -50,20 +50,24 @@ Please include the following in your report:
 
 When using ASK:
 
-1. **Verify Skill Sources**: Only install skills from trusted repositories
-2. **Use Security Scanning**: Run `ask check` before installing new skills
-3. **Review Skill Code**: Inspect SKILL.md and associated files before installation
-4. **Keep Updated**: Regularly run `ask update` to get security patches
-5. **Use Lock Files**: Commit `ask.lock` to ensure reproducible installs
+1. **Review before installing**: run `ask check owner/repo/path` (add `--strict` for third-party code) and read `SKILL.md` and `scripts/`.
+2. **Keep the trust gate on**: installs of grade F skills (any CRITICAL finding) are blocked; use `--allow-untrusted` only for code you have reviewed.
+3. **Commit `ask.lock`** and restore with `ask lock-install` in CI, so every machine gets the same commits, verified by content hash.
+4. **Gate pull requests**: `ask check . --ci` (or the `ask-check` GitHub Action) fails on warnings and criticals.
+5. **Keep tokens out of files**: use `GITHUB_TOKEN`/`GH_TOKEN` or `gh auth login`; ASK never writes tokens to `ask.yaml`. If an older `ask.yaml` contained a `token:`, revoke it.
+6. **Audit regularly**: `ask audit` scans everything installed for a project; `ask skill outdated` flags locally modified skills and moved tags.
 
 ## Security Features
 
-ASK includes built-in security features:
-
-- **Entropy Analysis**: Detects potential secrets and API keys
-- **Dangerous Command Detection**: Identifies risky shell commands
-- **Binary File Scanning**: Flags suspicious executable files
-- **HTML Security Reports**: Generate detailed audit reports with `ask check -o report.html`
+- **Scanner** with [54 documented rules](docs/security-rules.md): secrets (cloud, AI and package-registry tokens, private keys), reverse shells, `curl | sh`, decode-and-execute payloads, persistence, agent permission bypass, credential access and exfiltration, prompt injection and concealment, hidden Unicode (tag, bidi, zero-width), disguised executables and symlinks to credentials.
+- **Bypass resistance**: only `.git` is skipped, files are classified by content, long lines and UTF-16 files are scanned, and content beyond the 64 MiB / 50,000-file budget is a CRITICAL finding rather than a silent pass.
+- **Trusted suppressions only**: a `.askcheck.yaml` shipped inside a skill can add rules and silence INFO rules, nothing more; suppressed findings are always reported; inline comments cannot hide CRITICAL findings by default.
+- **Fail-closed trust score**: any CRITICAL finding or failed scan forces grade F, which blocks installation.
+- **Reproducible, atomic installs**: exact-commit fetches, `h1:` content hashes in `ask.lock`, staged installs renamed into place, no `.git` directories copied.
+- **Hardened git and credentials**: git never prompts, repository hooks are disabled, tokens are resolved at runtime and redacted from output.
+- **Secret redaction** in every report format (console, JSON, SARIF, HTML, Markdown); terminal output of skill-controlled text is sanitized.
+- **Web UI**: loopback-only server reachable only through a private per-launch login link, with a separate API token, exact same-origin checks, DNS-rebinding protection and a strict Content Security Policy.
+- **Supply chain**: release tags are verified against the binary's version and tested before publishing; workflow actions are pinned by commit SHA; `govulncheck` and `gosec` run on every push and weekly; the `ask-check` action verifies release checksums.
 
 ## Acknowledgments
 

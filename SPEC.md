@@ -28,23 +28,24 @@ ASK 是一个用于管理 AI Agent 技能的命令行工具，类似于 Homebrew
 | `ask skill update [skill]` | 更新技能到最新版本 | ✅ |
 | `ask skill outdated` | 检查可更新的技能 | ✅ |
 | `ask skill create <name>` | 创建技能模板 | ✅ |
-| `ask skill check [skill-path]` | 检查技能安全问题 | ✅ |
+| `ask skill check [path\|owner/repo[/path]]` | 检查技能安全问题（54 条规则，退出码 0/1/2，SARIF/JSON/HTML/Markdown 报告） | ✅ |
 | `ask skill score <path-or-url>` | 计算技能信任评分 | ✅ |
 | `ask skill test [skill-path]` | 运行技能验证检查 | ✅ |
 | `ask skill prompt [paths...]` | 生成 XML 技能列表供 Agent 使用 | ✅ |
 | `ask skill publish [skill-path]` | 验证并准备技能发布 | ✅ |
 | **仓库管理 (ask repo)** | | |
-| `ask repo add <NAME\|URL>` | 添加技能仓库来源 | ✅ |
+| `ask repo add <owner/repo[/path]\|URL>` | 添加技能仓库来源（默认命名为 owner/repo，可用 `--name` 指定） | ✅ |
 | `ask repo list` | 列出所有来源 | ✅ |
 | `ask repo remove <name>` | 移除来源 | ✅ |
 | `ask repo sync [repo-name]` | 同步仓库到本地缓存 | ✅ |
 | **系统命令** | | |
 | `ask doctor` | 诊断并报告 ASK 健康状态 | ✅ |
 | `ask serve [path]` | 启动 Web UI 服务器 | ✅ |
-| `ask service {start\|stop\|status}` | 管理后台服务 | ✅ |
+| `ask gui` | 启动桌面 UI（仅 desktop 构建） | ✅ |
+| `ask service {start\|stop\|status\|restart}` | 在后台运行 Web UI 服务器 | ✅ |
 | `ask audit` | 生成已安装技能的安全审计报告 | ✅ |
 | `ask benchmark` | 运行性能基准测试 | ✅ |
-| `ask lock-install` | 从 ask.lock 安装精确版本 | ✅ |
+| `ask lock-install` | 从 ask.lock 安装并校验精确版本 | ✅ |
 | `ask quickstart [pack-name]` | 安装推荐技能包 | ✅ |
 | `ask version` | 显示版本号 | ✅ |
 | `ask completion <shell>` | 生成 shell 补全脚本 | ✅ |
@@ -86,7 +87,16 @@ v0.5.0 已实现:
 - [x] Wails 集成
 - [x] 可视化仪表盘
 
-### v1.4.0 建议功能:
+### v1.12.0 已实现:
+- [x] 统一的来源解析器（owner/repo[/path][@ref]、GitHub URL、已配置仓库名、本地索引名、本地目录）
+- [x] ask.lock v2：锁定克隆 URL、路径、ref、提交与 `h1:` 内容哈希；兼容并自动升级 v1
+- [x] 原子安装、精确提交抓取、Ctrl-C 不留残缺目录；同源重复安装为空操作，替换需 `--force`
+- [x] 防绕过扫描器（54 条规则）、受信任/技能自带配置的信任模型、密钥脱敏
+- [x] 信任评分失败即关闭（任何 CRITICAL 发现强制 F 级并阻止安装）
+- [x] Web UI 安全加固：每次启动的 API 令牌、同源校验、防 DNS 重绑定、严格 CSP
+- [x] 令牌不再写入配置文件；运行时从环境变量或 `gh auth token` 获取
+
+### 建议功能:
 - [ ] 插件系统
 
 
@@ -139,14 +149,16 @@ repos:
 
 ## SKILL.md 规范
 
-每个技能应包含 `SKILL.md` 文件，支持 YAML frontmatter：
+每个技能必须包含 `SKILL.md` 文件，遵循 [Agent Skills 规范](https://agentskills.io/specification)：
 
 ```yaml
 ---
-name: browser-use
-description: Browser automation for AI agents
-version: 1.0.0
+name: browser-use            # 必填：1–64 个小写字母、数字和单个连字符
+description: Browser automation for AI agents. Use when the user asks to browse the web.  # 必填：≤ 1024 字符
+version: 1.0.0               # 可选：语义化版本
 author: browser-use
+license: MIT
+compatibility: Requires Python 3.10+   # 可选：≤ 500 字符
 dependencies:
   - playwright
 tags:
@@ -159,6 +171,8 @@ tags:
 技能的详细说明...
 ```
 
+格式问题以 `format` 分类报告（WARNING / INFO），只影响信任评分中的质量维度。详见 [docs/skill-format_zh.md](docs/skill-format_zh.md)。
+
 ---
 
 ## ask.yaml 规范
@@ -166,34 +180,46 @@ tags:
 项目配置文件格式：
 
 ```yaml
-version: "1.0"
+version: "1.2"
 skills:
-  - browser-use      # 已安装技能列表
-skills_info:         # 技能元数据
-  - name: browser-use
-    description: Browser automation
-    url: https://github.com/browser-use/browser-use
-repos:             # 可选：自定义来源
-  - name: custom
+  - pdf              # 已安装技能名称（兼容保留）
+skills_info:         # 每个技能请求时使用的来源
+  - name: pdf
+    description: PDF toolkit
+    url: https://github.com/anthropics/skills.git   # 规范克隆 URL（或本地目录）
+    path: skills/pdf                                # 仓库内路径
+    ref: v1.0.0                                     # 请求的标签/分支/提交（省略为默认分支）
+repos:               # 可选：自定义来源（永不保存令牌）
+  - name: owner/repo
     type: dir
     url: owner/repo/path
+disabled_default_repos: [composio]   # 已移除的默认仓库
+enterprise:                          # 可选：组织策略
+  allowed_sources: ["anthropics/*"]
+  require_lock: true
+  require_check: true
 ```
 
 ---
 
 ## ask.lock 规范
 
-版本锁定文件，确保可复现安装：
+版本锁定文件（格式版本 2），确保安装可复现、可校验：
 
 ```yaml
-version: 1
+version: 2
 skills:
-  - name: browser-use
-    url: https://github.com/browser-use/browser-use
-    commit: abc123def456
-    version: v1.0.0
-    installed_at: 2026-01-15T08:00:00Z
+  - name: pdf
+    source: git                                     # git 或 local
+    url: https://github.com/anthropics/skills.git
+    path: skills/pdf
+    ref: v1.0.0
+    commit: 3f2a9c4e8b1d7a6f5e4c3b2a1908f7e6d5c4b3a2  # 完整提交 SHA
+    integrity: h1:yQ8fJ0b1mBf2b3Vv5m2a3J0eK9wXcB1y2Z3dE4fG5hI=   # 内容哈希
+    installed_at: 2026-11-28T08:00:00Z
 ```
+
+v1 格式（只有 `url`、`commit`、`version`）仍可读取，并在下次 `ask install` / `ask lock-install` 时逐条升级。详见 [docs/configuration_zh.md](docs/configuration_zh.md)。
 
 ---
 
@@ -216,20 +242,21 @@ ask/
 │   └── ...               # init/quickstart/lock_install/completion/version/benchmark 等
 ├── internal/
 │   ├── app/              # Wails 桌面应用绑定（desktop 构建）
-│   ├── config/           # 配置管理（含 lock.go、agents.go）
-│   ├── github/           # GitHub API 客户端
-│   ├── git/              # Git 操作
-│   ├── skill/            # SKILL.md 解析、安全扫描、评分
-│   ├── installer/        # 安装/同步到各 agent 目录
-│   ├── repository/       # 注册表与来源解析
+│   ├── config/           # 配置管理（ask.yaml、ask.lock v1/v2、agents、企业策略）
+│   ├── github/           # 来源描述解析、GitHub API 客户端、令牌解析
+│   ├── git/              # 加固的 git 执行器（精确提交的稀疏抓取）
+│   ├── skill/            # SKILL.md 解析、安全扫描规则、信任评分、报告
+│   ├── installer/        # 安装流水线（锁比对、抓取、校验、原子替换、链接）
+│   ├── repository/       # 来源解析器、仓库与注册表抓取
 │   ├── skillhub/         # SkillHub 来源客户端
-│   ├── cache/            # 仓库缓存与索引
-│   ├── filesystem/       # 文件复制与符号链接安全
+│   ├── cache/            # API 缓存、仓库缓存与索引
+│   ├── filesystem/       # 内容哈希、进程间锁、原子目录替换
 │   ├── server/           # HTTP 服务器（Web UI）
-│   ├── service/          # 进程管理
-│   └── ui/               # 终端 UI（进度条/spinner）
+│   ├── service/          # 后台服务进程管理
+│   └── ui/               # 终端 UI（进度条、输出清理）
 ├── assets/               # 静态资源（logo等）
-├── .github/workflows/    # CI/CD（含 security.yml）
+├── .github/workflows/    # CI/CD（ci.yml、security.yml、release.yml）
+├── .github/actions/ask-check/  # ask check 的 GitHub Action
 ├── Makefile
 ├── README.md
 └── README_zh.md
@@ -237,9 +264,10 @@ ask/
 
 ### 性能优化
 
-1. **并行搜索**: 使用 goroutines 并行扫描多个来源
-2. **子目录安装**: 克隆到临时目录，复制子目录
-3. **默认来源合并**: `LoadConfig` 自动合并新增默认来源
+1. **并行搜索与更新检查**: 使用 goroutines 并行查询多个来源，`git ls-remote` 并行检查更新
+2. **精确的稀疏抓取**: 每个仓库/ref 只做一次浅克隆、稀疏、不下载多余 blob 的抓取
+3. **本地缓存**: `ask repo sync` 克隆到 `~/.ask/repos` 并建立索引，搜索与名称解析可离线完成
+4. **默认来源合并**: 加载配置时自动合并默认来源（`disabled_default_repos` 中的除外）
 
 ---
 
@@ -252,10 +280,10 @@ ask/
 - PATCH: 向后兼容的问题修复
 
 ### 发布流程
-1. 更新 CHANGELOG.md
-2. 创建 tag: `git tag v0.1.0`
+1. 更新 CHANGELOG.md，并把 `cmd/root.go` 中的 `Version` 改为新版本号
+2. 创建 tag: `git tag v1.12.0`
 3. 推送: `git push --tags`
-4. GitHub Actions 自动运行 goreleaser
+4. GitHub Actions 先运行 verify 任务（校验 tag 与 `ask version` 一致并运行测试），再由固定版本的 GoReleaser 发布
 
 ### Homebrew 安装
 需要创建 `yeasy/homebrew-tap` 仓库，goreleaser 会自动生成 formula。
@@ -265,14 +293,14 @@ ask/
 ## 代码规范
 
 ### Go 代码风格
-- 使用 `gofmt` 格式化
-- 使用 `go vet` 检查
+- 使用 `gofmt` 格式化，`make lint`（golangci-lint）检查
 - 公共函数需要注释
+- 构建需要 Go 1.26+（`go.mod` 固定 go1.27.4 工具链）
 
 ### 测试要求
 - 所有 internal 包需要测试文件
-- 测试命令: `make test`
-- CI 自动运行测试
+- 测试命令: `make test`（带 `-race`）；提交前运行 `make ci`
+- CI 在 Ubuntu、macOS 和 Windows 上运行测试，并运行 lint、govulncheck、gosec 和 Web UI JavaScript 检查
 
 ### 提交规范
 ```
@@ -310,6 +338,7 @@ ask/
 
 | 日期 | 版本 | 变更 |
 |------|------|------|
+| 2026-11-28 | 1.12.0 | 防绕过扫描器与信任门禁、ask.lock v2 与可复现原子安装、统一来源解析、Web UI 安全加固（详见 CHANGELOG.md） |
 | 2026-01-16 | 0.6.1 | 修复发布工作流权限问题 |
 | 2026-01-16 | 0.6.0 | 新增仓库详情查看 (`ask repo list [name]`)，完善测试和 CI/CD |
 | 2026-01-16 | 0.5.0 | 新增多 Agent 支持 (`--agent`), 全局安装 (`--global`), 以及智能目录检测 |

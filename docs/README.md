@@ -10,7 +10,8 @@ Welcome to the ASK (Agent Skills Kit) documentation.
 | [Commands](commands.md) | Complete command reference |
 | [Skill Sources](skill-sources.md) | Understanding and configuring skill sources |
 | [Skill Format](skill-format.md) | Creating skills with SKILL.md |
-| [Configuration](configuration.md) | ask.yaml and ask.lock configuration |
+| [Configuration](configuration.md) | ask.yaml, ask.lock, .askcheck.yaml and environment variables |
+| [Security Rules](security-rules.md) | Every scanner rule, severities and how to suppress findings |
 | [Troubleshooting](troubleshooting.md) | Common issues and solutions |
 | [Architecture](architecture.md) | Internal design and structure |
 | [Web UI](web-ui.md) | Guide to the visual web interface |

@@ -1,65 +1,94 @@
-# ASK Web 界面和桌面应用
+# ASK Web UI 与桌面应用
 
-ASK Web UI 提供了一个现代化的可视化界面，用于管理您的智能体技能和仓库。它允许您轻松地发现、安装、卸载和配置技能。
+ASK Web UI 是一个用于发现、安装和管理 Agent 技能及仓库的可视化界面。它既可以作为本地 **Web 服务器**（`ask serve`）运行，也可以作为基于 [Wails](https://wails.io) 构建的**原生桌面应用**运行。两者底层都调用同一个 CLI，因此每次安装都经过相同的解析器、信任门禁和 `ask.lock`。
 
-它可以作为 **Web 服务器** 运行，也可以使用 [Wails](https://wails.io) 构建为 **原生桌面应用程序**。
-
-![Skills Manager](images/skills.png)
+![技能管理器](images/skills.png)
 
 ## 快速开始
 
 ### Web 服务器
+
 ```bash
-ask serve
+ask serve                 # 管理当前目录中的项目
+ask serve ./my-project    # 管理另一个项目
+ask serve --port 3000     # 自定义端口（默认 8125）
+ask service start         # 在后台运行（见 `ask service`）
 ```
-这将在 `http://127.0.0.1:8125` 启动本地服务器。
+
+服务器会先绑定 `127.0.0.1:8125`，成功后才对外公布；端口被占用时报错并以非零状态退出。随后它会打印一个**私有登录链接**，并在浏览器中打开（除非指定 `--no-open`）：
+
+```
+🌐 ASK Web UI is ready. Open this private link to sign in:
+
+   http://127.0.0.1:8125/?token=…
+```
+
+打开该链接后，浏览器会通过会话 Cookie 完成登录，令牌也会从地址栏中移除。没有该链接时，页面只会说明如何获取链接，因此同一台机器上的其他用户无法使用这个 UI。链接在服务器停止前一直有效，请像对待密码一样保管它。以后台服务方式运行时，`ask service start` 和 `ask service status` 会打印该链接。按 Ctrl+C 可优雅关闭服务器。
 
 ### 桌面应用
-```bash
-# 首先安装 Wails CLI
-go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
-# 构建并运行
-wails build
-./build/bin/ask-desktop
+可以从 [Releases](https://github.com/yeasy/ask/releases) 下载预构建应用（macOS 上也可以运行 `brew install --cask yeasy/tap/ask-desktop`），或从源码构建：
+
+```bash
+make install-wails   # 安装与 go.mod 中版本一致的 Wails CLI
+make build-desktop   # 产物位于 build/bin/
 ```
 
-或者从 [Releases](https://github.com/yeasy/ask/releases) 下载预构建的桌面应用。
+桌面应用会重新打开上次使用的项目根目录。它在进程内与服务器通信，因此不需要登录链接。
 
-## 功能特性
+## 功能
 
-### 1. 仪表板
-仪表板为您提供 ASK 环境的快速概览：
-- **全部技能**：所有仓库中可用技能的总数。
-- **已安装技能**：当前项目中已安装的技能数量。
-- **仓库**：已配置的技能源数量。
-- **智能体**：项目中检测到的智能体（例如 Claude, Cursor）。
+### 1. 仪表盘
+- 一览**已安装技能**、**已配置仓库**和**已同步仓库**的数量。
+- **快捷操作：**扫描并导入本地技能、浏览技能、同步全部仓库、管理 Agent。
 
-### 2. 技能管理
-导航至 **Skills** 页面浏览和管理技能。
+### 2. 技能
+- **搜索**：先查已同步的仓库缓存，再查已配置的来源；失败或超时的来源以警告形式显示，不会导致整个搜索失败。
+- **安装**：一键安装。仅能通过 SkillHub 找到的技能，安装前会请您确认。
+- **卸载**：带确认对话框。
+- **详情**：渲染后的 `SKILL.md`、技能文件列表，以及该技能已链接到哪些 Agent；还可以把已安装的技能链接到另一个已启用的 Agent，无需重新下载。符号链接形式的技能（Agent 目录链接到中心存储）同样可以列出和查看。
+- **筛选**：按 Agent 筛选已安装技能。
 
-![Skills Grid](images/skills.png)
+![技能网格](images/skills.png)
 
-- **搜索**：跨名称、描述和关键字的详细搜索。
-- **安装**：一键安装任何技能。
-- **卸载**：带有确认对话框的技能移除，防止误删。
-- **图标**：智能 Emoji 图标帮助您快速识别技能类型（例如 🐙 代表 Git，🐍 代表 Python）。
+### 3. 仓库
+- 查看已配置的仓库及其同步状态。
+- 通过 `owner/repo[/path]` 或完整的 GitHub URL 添加仓库，可同步单个或全部仓库，也可移除仓库。
 
-### 3. 仓库管理
-在 **Repositories** 页面管理您的技能源。
+![仓库管理](images/repos.png)
 
-![Repositories](images/repos.png)
+### 4. Agent
+- 列出**所有受支持的 Agent**（19 个），可为当前项目逐个启用或停用。启用 Agent 时会保留默认的 `.agent/skills` 目标。
 
-- 查看所有已配置的仓库及其状态。
-- 通过 URL 添加新仓库。
-- 同步仓库以获取最新技能。
-- 完整的 GitHub URL 支持（用于验证）。
+### 5. 设置
 
-### 4. 配置
-在 **Settings** 页面配置您的 ASK 环境。
+![设置](images/settings.png)
 
-![Settings](images/settings.png)
+- **主题**（跟随系统、浅色、深色）、**语言**（English、中文）和**自动刷新间隔**。
+- **项目根目录**：UI 所管理的 `ask.yaml` 与 Agent 目录所在的目录。切换根目录不会在那里创建 `ask.yaml`；只有当您实际修改设置时才会写入。
+- **清除缓存**：清除 GitHub API 与搜索结果缓存以及仓库索引。已克隆的仓库会保留；如需刷新请使用 **同步**。
 
-- **项目根目录**：设置并保存您的项目根目录。
-- **主题**：在明亮和黑暗模式之间切换。
-- **重置**：如果需要，重置 Web 首选项。
+键盘支持：`/` 聚焦搜索框，`Escape` 关闭对话框，对话框打开时焦点不会移出。
+
+## 安全模型
+
+服务器只监听回环地址。只有打开过登录链接的浏览器才能获得 UI，并且每个 API 调用都必须证明自己来自本进程提供的页面：
+
+| 防护措施 | 说明 |
+| :--- | :--- |
+| 每次启动生成的登录链接 | `ask serve` 打印带有随机启动令牌的 `http://127.0.0.1:<port>/?token=…`。令牌有效时，服务器设置一个 `HttpOnly`、`SameSite=Strict` 的会话 Cookie（按端口命名）并重定向到 `/`，令牌不会留在历史记录或 `Referer` 头中。只有持有该 Cookie 的浏览器才能拿到 `index.html`。 |
+| 每次启动生成的 API 令牌 | 另一个 32 字节随机令牌，嵌入 `index.html`。每个 `/api/` 请求都必须在 `X-Ask-Token` 头中携带它（常量时间比较）。其他本地网页无法读取该页面，因此拿不到令牌。 |
+| 同源校验 | 若请求的 `Origin` 不是服务器自身的 `http://127.0.0.1:<port>`、`http://localhost:<port>` 或 `http://[::1]:<port>`（桌面应用中为 Wails 的源），请求会被拒绝。 |
+| 防 DNS 重绑定 | `Host` 头不是回环名称或地址的请求会被拒绝。 |
+| 严格的内容安全策略（CSP） | 脚本、样式和连接只允许来自 `'self'`；禁止内联脚本；`object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'`。图片还可以来自 GitHub 头像。 |
+| 安全渲染 | UI 使用 `textContent` 构建 DOM（不使用 `innerHTML`）；`SKILL.md` 由纯 DOM 的 Markdown 渲染器渲染，只允许 `http(s)` 链接。 |
+| 受限的文件访问 | 读取文件时会解析符号链接，且路径必须位于技能目录之内。 |
+| 有界的工作量 | 请求体限制为 1 MiB 且必须是 JSON；CLI 子进程在项目根目录中运行，5 分钟后会被终止。 |
+
+`GET /healthz`（无需令牌）返回 `{"status": "ok", "service": "ask", "version": "…", "pid": …}`；`ask service start` 用它确认正在响应的正是自己启动的进程。
+
+### API 约定
+
+- 错误以 JSON 返回：`{"error": "…", "detail": "…"}`。`detail` 是经过清理、已隐去密钥的 CLI 输出摘要。
+- 安装经 SkillHub 解析的名称时返回 `409` 且带 `"code": "confirmation_required"`；UI 会询问您，确认后再重试。
+- `GET /api/skills/search` 返回 `{"results": [...], "source": "local" | "remote", "warnings": [...]}`；每个结果都带有精确的 `install` 引用（`owner/repo/path`）。

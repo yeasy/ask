@@ -8,8 +8,8 @@ ASK helps you discover, install, and manage skills for AI coding agents (Claude,
 
 ### Installation
 ```bash
-brew tap yeasy/tap && brew install ask
-# or: go install github.com/yeasy/ask@latest
+brew tap yeasy/tap && brew install --cask yeasy/tap/ask
+# or: go install github.com/yeasy/ask@latest   (Go 1.26+)
 ```
 
 ### Core Commands
@@ -23,11 +23,19 @@ ask search <keyword>
 ask search mcp
 ask search pdf
 
-# Install skills
-ask install <name>
-ask install pdf
-ask install anthropics/pdf
-ask install browser-use/browser-use@v1.0.0
+# Install skills (pinned in ask.lock: exact commit + content hash)
+ask install <source>
+ask install anthropics/pdf                          # skill in a configured repo
+ask install pdf                                     # bare name, must be unique in the local index
+ask install anthropics/skills/skills/pdf@v1.0.0     # owner/repo/path@tag|branch|commit
+ask install https://github.com/anthropics/skills/tree/main/skills/pdf
+ask install ./my-skill                              # local directory
+ask install anthropics/skills/skills/pdf@v2.0.0 --force   # replace a different version
+ask install <name> --yes                            # confirm a name resolved via SkillHub
+
+# Restore exactly what ask.lock records
+ask install
+ask lock-install
 
 # Install for specific agent(s)
 ask install pdf --agent claude
@@ -45,11 +53,13 @@ ask skill info <name>
 ask skill uninstall <name>
 ask skill uninstall pdf --all
 
-# Update skills
+# Update skills (branch-tracking skills move; tag-pinned stay unless --latest)
 ask skill update
+ask skill update --latest --dry-run
 
-# Check for outdated skills
+# Check for outdated or locally modified skills
 ask skill outdated
+ask skill outdated --json
 ```
 
 ### Repository Management
@@ -58,8 +68,9 @@ ask skill outdated
 # List configured repos
 ask repo list
 
-# Add a custom repo
-ask repo add <owner/repo>
+# Add a custom repo (named owner/repo unless --name; tokens are never stored)
+ask repo add <owner/repo[/path] | https URL>
+ask repo add my-org/skills --private
 
 # Remove a repo
 ask repo remove <name>
@@ -72,10 +83,18 @@ ask repo sync anthropics
 ### Security
 
 ```bash
-# Security audit a skill or directory
+# Scan a skill, a project, or a GitHub skill (cloned to a temp dir)
 ask check <path>
 ask check .
+ask check anthropics/skills/skills/pdf
 ask check ./skills/pdf -o report.html
+ask check . --ci --format sarif -o ask.sarif   # CI gate
+ask check ./third-party --strict               # ignore inline ask:ignore comments
+
+# Exit codes: 0 clean, 1 findings at/above threshold (CRITICAL; --severity with --ci, default warning), 2 usage/scan error
+# Rules and suppressions: docs/security-rules.md
+# Trusted suppressions: .askcheck.yaml via --config, project root/current dir, or ~/.ask/askcheck.yaml
+# Install trust gate: grade F (any CRITICAL finding) is blocked unless --allow-untrusted; --min-score (default D)
 ```
 
 ### Advanced Skill Management
@@ -87,7 +106,7 @@ ask skill create <name>
 # Generate XML for agent system prompts
 ask skill prompt [paths...]
 
-# Compute trust score for a skill
+# Compute trust score for a skill (A-F; any CRITICAL => F)
 ask skill score <path-or-url>
 
 # Run validation checks on a skill
@@ -96,8 +115,9 @@ ask skill test [skill-path]
 # Validate and prepare skill for publishing
 ask skill publish [skill-path]
 
-# Generate security audit report
+# Generate security audit report of installed skills (exit 1 on criticals, 2 on scan errors)
 ask audit
+ask audit --format sarif -o audit.sarif
 
 # Install exact versions from ask.lock (like npm ci)
 ask lock-install
@@ -105,8 +125,8 @@ ask lock-install
 # Install recommended skill packs
 ask quickstart [pack-name]
 
-# Run performance benchmarks
-ask benchmark
+# Benchmark local operations (no network)
+ask benchmark --size 8
 ```
 
 ### System
@@ -116,9 +136,10 @@ ask benchmark
 ask doctor
 ask doctor --json
 
-# Start web UI
+# Start web UI (127.0.0.1 only; open the private ?token= login link it prints)
 ask serve
 ask serve --port 8080
+ask service start --port 8125   # background service; also stop|status|restart
 
 # Shell completion
 ask completion bash
@@ -176,15 +197,24 @@ Skills are automatically installed to detected agent directories:
 ## Environment Variables
 
 - `ASK_GITHUB_TOKEN=xxx` - ASK-specific GitHub token (highest priority)
-- `GITHUB_TOKEN=xxx` or `GH_TOKEN=xxx` - Increase GitHub API rate limits
+- `GITHUB_TOKEN=xxx` or `GH_TOKEN=xxx` - github.com token (rate limits, private repos)
+- `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN` - GitHub Enterprise hosts, sent only to trusted hosts
+- `ASK_GIT_HOSTS=ghe.example.com` - trust extra Enterprise hosts (also trusted: base_url / private_registry in ~/.ask/config.yaml)
+- Fallback: `gh auth token` (disable with `ASK_NO_GH_AUTH=1`)
+- Tokens are never written to ask.yaml
 
 ## Error Handling
 
 If you encounter issues:
-1. Run `ask doctor` to diagnose problems
+1. Run `ask doctor` to diagnose problems (`--json` exits 1 on failures)
 2. Use `ask --log-level debug <command>` for detailed logs
 3. Ensure `git` is installed and accessible
-4. Run `ask repo sync` to refresh local cache
+4. Run `ask repo sync` to refresh local cache ("not found in the local index")
+5. Use `--force` to replace a skill installed from a different source or version
+6. Use `--yes` (or answer the prompt) for names resolved via SkillHub
+7. Ctrl-C during install exits 130 and leaves nothing half-installed
+
+See docs/troubleshooting.md.
 
 ## Links
 

@@ -7,21 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-11-28
+
+A security and reliability overhaul: a bypass-resistant scanner with 54 documented rules, a reproducible install pipeline built on `ask.lock` v2, and a hardened web UI. Read the upgrade notes below before upgrading CI pipelines.
+
+### Upgrade notes
+
+- **`ask check` exit codes.** `0` = no finding at or above the fail threshold, `1` = findings at or above it, `2` = usage error, missing target or a skill that could not be scanned. The threshold is CRITICAL by default and `--severity` (default `warning`) with `--ci`. Project scans now honour `--ci`, `--severity` and `--format`, and a missing path is an error (exit 2) instead of a pass. `ask audit` exits `1` on critical findings and `2` when a skill cannot be scanned.
+- **Report formats.** Finding JSON keys are now snake_case (`rule_id`, `severity`, `category`, `description`, `remediation`, `module`, `file`, `line`, `match`). `ask check --format json` emits a versioned report (`"version": "1"`) and `ask audit --format json` carries `"schema_version": "2"`. `--format` without `-o` prints to stdout; progress messages go to stderr.
+- **Bundled `.askcheck.yaml` is restricted.** A config shipped inside a skill may only add rules and silence INFO rules; its `ignore_paths`, `suppressions` and non-INFO `ignore` entries are refused (reported as `CONFIG-BUNDLED-RESTRICTED`). Move suppressions to a trusted config: `--config`, the project root or current directory, or `~/.ask/askcheck.yaml`.
+- **Trust gate.** Any CRITICAL finding forces trust grade F, and grade F always blocks installation unless `--allow-untrusted` is given. `--skip-score` is a deprecated alias of `--allow-untrusted`; the score is always computed.
+- **`ask.lock` v2.** Lock entries record `source`, `path`, `ref`, `commit` and an `integrity` hash. v1 files still load and are upgraded entry by entry on the next `ask install` or `ask lock-install`. Older ask releases do not understand the v2 fields, so upgrade everyone who shares a lock file together.
+- **Enterprise hosts must be trusted.** Enterprise credentials are sent only to hosts configured in the global `~/.ask/config.yaml`, listed in `ASK_GIT_HOSTS`, or typed on the current command line. If a project-level `base_url` stopped authenticating, add its host to `ASK_GIT_HOSTS`.
+- **Tokens are no longer stored.** `ask repo add --token` applies to that command only. Tokens left in `ask.yaml` by older releases are used for the current run with a warning and dropped on the next save; revoke them if the file was ever shared. Provide credentials through `ASK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth login`.
+- **Stricter install.** The install target must contain a `SKILL.md`; a missing tag or commit is an error rather than a silent fallback to the default branch; installing a different source or version under an existing name requires `--force`. `ask lock-install` and `ask install` no longer overwrite locally modified skills; they report them and exit non-zero unless `--force` is given.
+- **Web UI login link.** `ask serve` now prints a private link (`http://127.0.0.1:<port>/?token=…`) and the UI opens only through it; for the background service, `ask service start` and `ask service status` print it. Bookmarks to the bare address show instructions instead of the UI.
+- **SkillHub confirmation.** Bare names that resolve only through SkillHub need interactive confirmation or `--yes`; without a terminal the install fails.
+- **`ask skill create`** only accepts names that follow the Agent Skills specification (1–64 lowercase letters, digits and single hyphens).
+- **Removed the global `--config` flag** (it was never read) together with the viper dependency.
+- **Go 1.26+** is required to build from source.
+
 ### Security
+
+- Rebuilt scanner that cannot be skipped around: only `.git` is excluded inside a skill (no more `build/`, `dist/`, `vendor/` blind spots); binary detection is by content; lines of any length are scanned; UTF-16 files are decoded; per-file errors become `SCAN-UNREADABLE` findings instead of aborting the scan.
+- Symlinks are reported (`FILE-SYMLINK`, `FILE-SYMLINK-ESCAPE`, and CRITICAL `FILE-SYMLINK-SENSITIVE` for links to keys or credentials outside the skill); FIFOs and devices are never opened.
+- A 64 MiB content budget and a 50,000-file limit per skill; exceeding either is a CRITICAL finding, never a silent pass.
+- New rules for GitHub, OpenAI, Anthropic, Slack (tokens and webhooks), Stripe, AWS secret keys, npm, PyPI, GitLab and Hugging Face tokens; PKCS#8, encrypted, OpenSSH, EC and DSA private keys (with key-body validation); `curl | sh` and `bash <(curl …)`; decode-and-execute payloads; persistence; agent permission bypass flags; credential-store access and upload; environment dumps; exfiltration endpoints; prompt-injection and concealment phrases; Unicode tag, bidi and zero-width characters; disguised executables. `rm -rf` now fires only on root, home and system targets, and the generic secret rule uses key context, placeholder filtering and a length-scaled entropy threshold.
+- Secrets are redacted in every output format (at most the first and last four characters are kept).
+- Trusted suppressions: `.askcheck.yaml` from `--config`, the project root or current directory, or `~/.ask/askcheck.yaml` may suppress anything by rule, path or both (`suppressions`). Inline `ask:ignore RULE-ID reason` comments suppress non-CRITICAL findings unless `allow_inline_critical` is set; `--strict` ignores them. Suppressed findings are always listed. Configs inside repositories cloned by `ask check` are never trusted.
+- Fail-closed trust score: any CRITICAL finding or failed scan forces grade F, caps the score at 59 and lists the blockers; installed files are scored exactly as staged.
+- Web UI access requires a per-launch login link (Jupyter-style): a valid `?token=` sets an `HttpOnly`, `SameSite=Strict` session cookie and redirects, and the UI is served only to browsers holding it, so other local users cannot use the UI.
+- Web UI API protected by a per-launch random token (`X-Ask-Token`, constant-time compare), an exact same-origin allowlist, the existing Host-header DNS-rebinding check, and a strict Content Security Policy. The frontend no longer uses `innerHTML` or inline handlers, and file reads are confined to the skill directory after resolving symlinks.
+- Credentials are sent only to hosts allowed to receive them: GitHub tokens to `github.com`, `api.github.com` and `raw.githubusercontent.com`; Enterprise tokens only to hosts trusted through the global `~/.ask/config.yaml` (`base_url`, `enterprise.private_registry`), the new `ASK_GIT_HOSTS` variable, or the current command line. A project `ask.yaml` cannot redirect your tokens.
+- Git never prompts for credentials (`GIT_TERMINAL_PROMPT=0`, no askpass, SSH batch mode), repository hooks and fsmonitor are disabled, and tokens are passed only through environment-scoped headers and redacted from output.
+- Skill-controlled text (names, descriptions, matches) is sanitized before it is printed, so it cannot inject terminal escape sequences or hide content.
+- `ask skill publish` strips credentials from git remote URLs before writing the registry entry.
+- The `ask-check` GitHub Action verifies the downloaded release against `checksums.txt`, passes inputs through the environment instead of interpolating them into shell, and pins `upload-sarif` by SHA.
+- Go toolchain bumped to go1.27.4 and `golang.org/x` modules updated, fixing standard-library vulnerabilities reported by `govulncheck` in go1.26.5.
 - Reject non-loopback `Host` headers on the standalone `ask serve` server, preventing DNS-rebinding attacks from reaching the localhost-bound APIs.
-- Prevent a skill-bundled `.askcheck.yaml` from hiding CRITICAL scan findings via `ignore_paths`; such configs may now only suppress INFO/WARNING findings.
 
 ### Added
+
+- `docs/security-rules.md`: one section per rule ID with severity, category, detection logic, remediation and suppression; SARIF `helpUri` and JSON `help_uri` link to it.
+- `ask check`: GitHub targets (`owner/repo[/path]`, `https://github.com/owner/repo`) are cloned to a temporary directory and scanned; `--config`, `--strict`; `--format console|json|html|markdown|sarif`.
+- Reports: SARIF 2.1.0 with full rule metadata, `security-severity`, fingerprints, suppressions and invocation status; a versioned JSON schema with tool, status, summary, modules, findings and suppressed findings; a self-contained HTML report (no scripts or CDN, dark mode, print styles).
+- `ask install`: `--force`, `--yes`, `--allow-untrusted`, `--min-score`; full GitHub URLs including `/tree/<ref>/<path>`, `git@` URLs, `owner/repo/path@ref`, configured `<repo>/<skill>`, bare names and local directories all go through one resolver.
+- `ask skill update`: `--latest` (move tag-pinned skills to the newest semver tag) and `--dry-run`.
+- `ask lock-install --force`: discard local modifications and restore the locked files; without it, locally modified skills are reported and kept (non-zero exit).
+- `ask skill outdated`: CURRENT / WANTED / LATEST columns, moved-tag and local-modification detection, `--json`.
+- `ask skill info`: source, ref, commit, integrity, and whether the installed files still match `ask.lock`.
+- `ask repo add`: full `https://` URLs, `--name`; repositories are named `owner/repo` by default.
+- `ask.yaml`: `skills_info[].path` and `ref`; `disabled_default_repos` remembers removed default repositories.
+- `ask service start|restart --port`; `/healthz` endpoint.
+- `ask benchmark --size`: benchmark config loading, skill discovery and scanner throughput on a generated skill.
+- Make targets `lint`, `vuln`, `sec`, `check-js`, `tidy-check` and `ci` (everything CI enforces, runnable locally); `test` and `coverage` run with `-race`.
 - CI security workflow running `govulncheck` and `gosec` on push, PR, and weekly.
 
+### Changed
+
+- Reproducible install pipeline: resolve → compare with `ask.lock` → fetch each repository/ref once (shallow, sparse, exact commit) → verify path, `SKILL.md`, content hash and trust grade → stage → atomic rename → link into agent directories → record `ask.yaml` and `ask.lock` under an inter-process lock (`~/.ask/locks`). Failures and Ctrl-C (exit 130) leave no partial directories, and `.git` is never copied into an installed skill.
+- `ask install` with no arguments and `ask lock-install` restore the exact locked commits and verify content hashes; names are never re-resolved remotely. Under enterprise `require_lock`, entries without a pinned commit and hash are rejected.
+- Installing the same source and version again is a no-op that leaves `ask.lock` untouched; locally modified copies are never overwritten without `--force`.
+- A configured repository is installed as a whole only on an exact name or URL match, never on a prefix or substring.
+- `ask update` and `ask outdated` work from `ask.lock` and `git ls-remote` in parallel, support skills installed from subdirectories, and never run git inside installed skills.
+- `ask repo remove` of a default repository persists; `ask repo sync` authenticates private repositories, uses canonical URLs and exits non-zero on failure; `ask search` refreshes a stale cache with a locked background sync.
+- GitHub token resolution at runtime: `ASK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` (or `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` for trusted Enterprise hosts), then `gh auth token` (disable with `ASK_NO_GH_AUTH=1`). Rate limits produce an actionable message with the reset time.
+- Repository listings use one git-trees call and cache results (including negative ones); cache clones are serialized per repository and re-cloned when corrupt.
+- Trust score: distinct WARNING rules cost 15 points each (plus 2 per repeat, at most 10), INFO findings 1 point each (at most 10); an unknown publisher is excluded from the weighted total instead of scoring 50. SKILL.md problems are category `format` (WARNING or INFO) and only affect Quality.
+- SKILL.md parsing accepts a UTF-8 BOM and CRLF line endings and reports an unclosed frontmatter precisely.
+- `ask audit` scans the ASK skills directory, configured `skills_dir` and tool targets and every agent directory, follows symlinked skills once, reports broken links and never honours inline suppressions.
+- `ask list` follows symlinks, reports broken links and skips hidden staging folders.
+- `ask quickstart` packs reference skills that exist in `anthropics/skills`; `ask quickstart` and the `ask init` starter pack use a single fetch per repository and exit non-zero when any skill fails.
+- `ask serve` binds before printing the URL or opening a browser, reports port conflicts with a non-zero exit and shuts down gracefully. `ask service start` waits for `/healthz` to answer from the launched process; `stop` and `status` verify that the PID still belongs to an ASK service.
+- Web UI: search returns `{results, source, warnings}` (local cache first, then live sources; failures become warnings); errors are `{error, detail[, code]}`; SkillHub installs ask for confirmation; local import works; the Agents page lists every supported agent; changing the project root no longer creates `ask.yaml`; Clear Cache clears API caches and the repository index (clones are kept); CLI subprocesses time out after 5 minutes.
+- `ask doctor --json` exits 1 when a check fails.
+- `ask skill prompt` scans agent directories in a stable order, follows symlinked skills and de-duplicates them.
+- CI consolidated into one workflow (test on Ubuntu, macOS and Windows with `-race`, lint, web UI JavaScript check); actions pinned by SHA; release workflow verifies the tag against `ask version` and runs the tests before publishing, with pinned GoReleaser and least-privilege tokens; reproducible builds (`-trimpath`).
+
 ### Fixed
+
+- `ask check` project mode no longer passes when a skill cannot be scanned (exit 2).
+- `ask uninstall --all` works on the root alias and removes dangling symlinks.
+- Bare names starting with `git` (for example `github-helper`) are no longer mistaken for git URLs.
+- A failed checkout of the requested version is an error instead of silently installing the default branch.
+- `ask skill test` ignores SKILL.md format findings in its security step; `ask skill publish` no longer creates `vv1.0.0` tags.
 - Advance `LastSyncedAt` for every successfully-synced repository, not just starred ones, so 0-star or rate-limited repos are no longer treated as permanently stale.
 - Align repo-index keys with sanitized on-disk directory names so repos whose configured name contains `/` keep their URL, stars, and sync time.
 - Release the per-skill git-fetch context immediately in `ask skill outdated` instead of accumulating one per skill until the command exits.
 - Enforce the overall search timeout on result collection in `ask skill search`.
 - Fetch the registry index from `main` or `master` instead of assuming `main`.
+- `ask-check` action: correct `findings-count` output (previously `0\n0` when nothing matched), and an `ask check` error fails the action even with `fail-on-findings: false`.
 
 ### Removed
+
+- Global `--config` flag and the `github.com/spf13/viper` dependency.
+- Chart.js CDN dependency of the HTML report.
+- Separate `test.yml` and `lint.yml` workflows (merged into `ci.yml`).
 - Dead `internal/deps` package and other unused helpers.
 
 ## [1.11.0] - 2026-07-12
@@ -686,7 +767,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/yeasy/ask/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/yeasy/ask/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/yeasy/ask/compare/v1.9.9...v1.10.0
 [1.9.9]: https://github.com/yeasy/ask/compare/v1.9.8...v1.9.9

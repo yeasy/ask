@@ -159,8 +159,11 @@ runs:
           echo "::error::ask check did not produce a report (exit code $exit_code)"
           exit "$(( exit_code == 0 ? 1 : exit_code ))"
         fi
-        total="$(jq '[.runs[]?.results[]?] | length' "$sarif")"
-        critical="$(jq '[.runs[]?.results[]? | select(.level == "error")] | length' "$sarif")"
+        # Suppressed findings are listed in SARIF (with "suppressions") but
+        # must not count toward the threshold.
+        active='[.runs[]?.results[]? | select((.suppressions // []) | length == 0)]'
+        total="$(jq "$active | length" "$sarif")"
+        critical="$(jq "$active | map(select(.level == \"error\")) | length" "$sarif")"
 
         # --ci exits non-zero only for findings; any other failure (e.g. a
         # missing path) is an error regardless of fail-on-findings.

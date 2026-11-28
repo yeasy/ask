@@ -1,6 +1,8 @@
 # 命令参考
 
-所有 ASK 命令的完整参考手册。
+所有 ASK 命令的完整参考手册。以 `ask <command> --help` 输出的参数列表为准。
+
+**快捷命令。** `ask install`（别名 `ask add`、`ask i`）、`ask list`、`ask search`、`ask uninstall`、`ask update` 和 `ask check` 分别是对应 `ask skill …` 命令的快捷方式；`ask sync` 是 `ask repo sync` 的快捷方式。`ask skills` 是 `ask skill` 的别名。
 
 ---
 
@@ -9,26 +11,19 @@
 初始化一个新的 ASK 项目，支持交互式设置。
 
 ```bash
-ask init
-```
-
-**示例：**
-
-```bash
 ask init        # 交互式设置
 ask init --yes  # 非交互式，使用默认值
 ```
 
 **参数：**
-- `--yes, -y`: 非交互式模式，使用默认值
+- `--yes, -y`：非交互式模式，使用默认值
 
 **功能说明：**
-- 引导您选择 AI Agent（Claude、Cursor、Codex 等）
-- 自动检测当前项目中已有的 Agent 目录
-- 在当前目录创建 `ask.yaml`
-- 创建 `.agent/skills/` 目录
-- 可选安装入门技能包（essentials 或 developer）
-- 非交互式模式（`--yes`）下使用默认值并跳过提示
+- 引导您选择所用的 AI Agent；项目中已存在的 Agent 目录会被自动检测并预先勾选
+- 在当前目录创建 `ask.yaml` 和 `.agent/skills/` 目录（若 `ask.yaml` 已存在则不做任何事）
+- 可选安装入门技能包（`essentials` 或 `developer`，见 [`ask quickstart`](#ask-quickstart)）；技能包中任一技能安装失败时以非零状态退出
+
+会修改项目的命令（`ask install`、`ask update` 等）在缺少 `ask.yaml` 时会自动初始化项目。
 
 ---
 
@@ -37,20 +32,22 @@ ask init --yes  # 非交互式，使用默认值
 ```mermaid
 stateDiagram-v2
     [*] --> Search
-    Search --> Install: Found Skill
+    Search --> Check: Review
+    Check --> Install: Trusted
     Install --> List: Verify
-    Install --> Info: Check Details
-    List --> Update: New Version?
-    List --> Uninstall: Not Needed
+    Install --> Info: Provenance
+    List --> Outdated: New version?
+    Outdated --> Update
+    List --> Uninstall: Not needed
     Update --> [*]
     Uninstall --> [*]
 ```
 
-所有技能相关的命令都在 `ask skill` 下：
+所有技能相关命令都在 `ask skill` 下：
 
 ### ask skill search
 
-在所有配置的源中搜索技能。
+在所有已配置的来源中搜索技能。
 
 ```bash
 ask skill search <keyword>
@@ -59,133 +56,171 @@ ask skill search <keyword>
 **示例：**
 
 ```bash
-ask skill search browser     # 查找与浏览器相关的技能
-ask skill search mcp         # 查找与 MCP 相关的技能
-ask skill search scientific  # 查找科学计算类技能
+ask skill search browser          # 先查本地缓存，再查远程来源
+ask skill search pdf --local      # 仅查本地缓存（离线，最快）
+ask skill search pdf --remote     # 强制实时查询已配置的来源
+ask skill search mcp --min-stars 100 --json
 ```
 
 **参数：**
-- `--local`: 仅搜索本地缓存（离线模式）
-- `--remote`: 强制使用远程 API 搜索
-- `--min-stars`: 按 GitHub 最低星标数筛选技能
-- `--json`: 以 JSON 格式输出结果
+- `--local`：仅搜索本地缓存（由 `ask repo sync` 生成）
+- `--remote`：强制使用远程 API 搜索
+- `--min-stars`：按 GitHub 最低星标数过滤
+- `--json`：以 JSON 格式输出结果
 
-**输出包含：**
-- 技能名称和描述
-- 来源仓库
-- 已安装技能会标记 `[installed]`
+**功能说明：**
+- 先搜索已同步的仓库缓存，没有结果时再实时查询各来源（最多 5 个并行）
+- 显示每个技能的来源，已安装的技能标记为 `[installed]`
+- 缓存超过三天时，会在后台以加锁方式刷新，绝不会与前台的 `ask repo sync` 冲突
 
 ---
 
 ### ask skill install
 
-安装技能到您的项目中。
+安装一个或多个技能。所有输入形式都经过同一个解析器，最终落实为精确的来源：克隆 URL、仓库内路径和 ref。
 
 ```bash
-ask skill install <skill>                    # 安装最新版本
-ask skill install <skill>@v1.0.0             # 安装特定版本
-ask skill install owner/repo                 # 从 GitHub 仓库安装
-ask skill install owner/repo/path/to/skill   # 从子目录安装
-ask skill install <skill> --agent claude,cursor  # 为特定 Agent 安装
+ask skill install <source>... [flags]
+ask skill install                 # 按 ask.lock（或 ask.yaml）恢复全部技能
 ```
+
+**来源形式：**
+
+| 形式 | 示例 |
+| :--- | :--- |
+| 根目录即为技能的仓库 | `op7418/Youtube-clipper-skill` |
+| 仓库中的技能目录 | `anthropics/skills/skills/pdf` |
+| 固定到标签、分支或完整提交 SHA | `anthropics/skills/skills/pdf@v1.0.0` |
+| GitHub 网页 URL | `https://github.com/anthropics/skills/tree/main/skills/pdf` |
+| 克隆 URL | `https://github.com/owner/repo.git`、`git@github.com:owner/repo.git` |
+| 已配置仓库中的技能（见 `ask repo list`） | `anthropics/pdf` |
+| 本地索引中的技能名（见 `ask repo sync`） | `pdf`、`pdf@v1.0.0` |
+| 本地目录 | `./my-skill`、`~/skills/my-skill` |
+| 整个已配置仓库（名称或 URL 完全一致） | `anthropics`，或 `--repo anthropics` |
+
+单独的技能名必须在本地索引中恰好匹配一个技能；名称有歧义时会列出所有候选。只能在 [SkillHub](https://www.skillhub.club) 上找到的名称会通过远程解析，需要确认（交互式提示或 `--yes`）。不含 `SKILL.md` 的目标会被拒绝（如果其中有嵌套技能，错误信息会列出它们）。
 
 **示例：**
 
 ```bash
-ask skill install browser-use              # 按名称安装
-ask skill install browser-use@v1.2.0       # 指定版本
-ask skill install anthropics/skills/computer-use  # 指定路径
+ask skill install anthropics/pdf                                   # 来自已配置的仓库
+ask skill install anthropics/skills/skills/pdf@v1.0.0              # 显式路径并固定版本
+ask skill install https://github.com/anthropics/skills/tree/main/skills/pdf
+ask skill install pdf docx xlsx --agent claude --agent cursor      # 多个技能、指定 Agent
+ask skill install --repo anthropics pdf                            # 从某仓库安装一个技能
+ask skill install --repo anthropics                                # 安装某仓库的全部技能
+ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # 替换为其他版本
+ask skill install some-name --yes                                  # 确认经 SkillHub 解析的名称
 ```
 
 **参数：**
-- `--agent, -a`: 安装到特定的 Agent（支持 19 种，如 claude, cursor, codex）
-- `--global, -g`: 安装到全局目录 (~/.ask/skills)
-- `--repo, -r`: 从指定仓库安装技能
-- `--skip-score`: 跳过安装前的信任评分检查
-- `--min-score`: 最低可接受的信任等级（A/B/C/D/F，默认: D）
+- `--agent, -a`：目标 Agent（逗号分隔或重复使用；支持 19 种，如 `claude`、`cursor`、`codex`）
+- `--global, -g`：安装到全局目录（`~/.ask/skills`）
+- `--repo, -r`：从指定的已配置仓库安装（不指定名称时安装全部技能）
+- `--force`：替换来源或版本不同的已安装技能，或并非由 ASK 安装的目录
+- `--yes, -y`：不提示；确认安装经远程注册表（SkillHub）解析的技能
+- `--min-score`：可接受的最低信任评级，`A`–`F`（默认 `D`）
+- `--allow-untrusted`：即使信任评级低于 `--min-score`（包括 F）也安装，并打印醒目警告
+- `--skip-score`：已弃用，等同于 `--allow-untrusted`；信任评分始终会计算
 
-**功能说明：**
-- 下载技能到 `.agent/skills/<name>/` (或 Agent 特定目录)
-- 添加条目到 `ask.yaml`
-- 在 `ask.lock` 中记录版本信息
+**执行流程：**
+1. 解析每个来源并与 `ask.lock` 比对。来源和版本都相同则不做任何操作；同名但来源或版本不同，或已安装副本被本地修改过时报错，除非指定 `--force`。
+2. 每个仓库/ref 只抓取一次：浅克隆、稀疏、不下载多余 blob，且只获取恰好一个提交。标签、分支或提交不存在即报错，绝不会悄悄回退到默认分支。
+3. 校验暂存文件：路径限制、`SKILL.md`、内容哈希以及[信任评分](#ask-skill-score)。评级 F（存在任何 CRITICAL 发现）始终会被阻止，除非指定 `--allow-untrusted`。
+4. 将暂存副本以原子方式重命名为 `.agent/skills/<name>/`，并链接到每个目标 Agent 目录。`.git` 永远不会被复制。
+5. 在进程间锁保护下，把来源记录到 `ask.yaml`，并把精确提交和内容哈希锁定到 `ask.lock`。
+
+失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。未指定 `--agent` 时，技能安装到 `.agent/skills/`，并链接到 `ask.yaml` 中启用的 Agent 目录。
+
+**恢复（不带参数）：** 严格按照 `ask.lock` 的记录安装每个技能（没有锁文件时回退到 `ask.yaml`），使用锁定的提交并校验内容哈希。名称永远不会被重新远程解析。另见 [`ask lock-install`](#ask-lock-install)。
 
 ---
 
 ### ask skill uninstall
 
-从您的项目中移除技能。
+从项目中移除技能。
 
 ```bash
 ask skill uninstall <skill>
+ask skill uninstall <skill> --agent claude --agent cursor
+ask skill uninstall <skill> --all
 ```
 
 **参数：**
-- `--agent, -a`: 卸载的目标 Agent
-- `--global, -g`: 全局卸载
-- `--all`: 移除源文件和所有符号链接（完全移除）
+- `--agent, -a`：要卸载的目标 Agent
+- `--global, -g`：从全局安装中卸载
+- `--all`：同时删除 `.agent/skills/` 中的源文件、所有链接，以及 `ask.yaml` 和 `ask.lock` 中的记录
 
 **功能说明：**
-- 从 Agent 目录中删除技能（符号链接或副本）
-- 使用 `--all` 时：同时删除源文件及 `ask.yaml` 和 `ask.lock` 中的条目
+- 不带 `--all` 时，只移除 Agent 目录中的链接或副本，保留源文件
+- 目标已不存在的悬空符号链接也会被清除
+- 拒绝可能逃逸出技能目录的名称
 
 ---
 
 ### ask skill list
 
-列出所有已安装的技能。
+列出已安装的技能。
 
 ```bash
-ask skill list                   # 列出项目技能
-ask skill list --global          # 列出全局技能
-ask skill list --all             # 列出项目和全局技能
-ask skill list --agent claude    # 列出特定 Agent 的技能
+ask skill list                   # 项目技能
+ask skill list --global          # 全局技能
+ask skill list --all             # 项目与全局技能
+ask skill list --agent claude    # 某个 Agent 可见的技能
 ```
 
 **参数：**
-- `--agent, -a`: 列出特定 Agent 的技能
-- `--all`: 显示项目和全局技能
-- `--global, -g`: 仅显示全局技能
-- `--json`: 以 JSON 格式输出结果
+- `--agent, -a`：列出指定 Agent 的技能（检查 Agent 目录）
+- `--all`：同时显示项目和全局技能
+- `--global, -g`：仅显示全局技能
+- `--json`：以 JSON 格式输出
+
+会跟随符号链接，因此链接到 Agent 目录的技能也会列出；损坏的链接会以警告形式报告。
 
 ---
 
 ### ask skill info
 
-显示技能的详细信息。
+显示已安装技能的详细信息。
 
 ```bash
 ask skill info <skill>
-ask skill info <skill> --global   # 显示全局安装的技能信息
-ask skill info <skill> --json     # 以 JSON 格式输出
+ask skill info <skill> --global
+ask skill info <skill> --json
 ```
 
 **参数：**
+- `--global, -g`：查看全局安装的技能
+- `--json`：以 JSON 格式输出
 
-| 参数 | 说明 |
-| :--- | :--- |
-| `--global` | 显示全局安装的技能信息 |
-| `--json` | 以 JSON 格式输出技能信息 |
-
-**输出包含：**
-- 来自 SKILL.md 的完整描述
-- 版本信息
-- 依赖项
-- 作者和许可证
+**输出内容：**
+- `SKILL.md` 中的元数据（名称、描述、版本、作者、许可证、标签、依赖）
+- 来自 `ask.lock` 的来源信息：来源、ref、提交和完整性哈希
+- 校验结果：已安装文件是否仍与锁定的哈希一致（被修改的文件可用 `ask lock-install --force` 恢复）
 
 ---
 
 ### ask skill update
 
-将技能更新到最新版本。
+按照 `ask.lock` 中记录的来源更新已安装技能。
 
 ```bash
-ask skill update            # 更新所有技能
-ask skill update <skill>    # 更新特定技能
+ask skill update                  # 更新全部技能
+ask skill update <skill>...       # 更新指定技能
+ask skill update --latest         # 把固定到标签的技能升级到最新的 semver 标签
+ask skill update --dry-run        # 只显示将会发生的变化
 ```
 
+**参数：**
+- `--latest`：把固定到标签或提交的技能移到最新的 semver 标签
+- `--dry-run`：只显示将要更新的内容，不做任何修改
+- `--global, -g`：更新全局技能
+- `--min-score`、`--allow-untrusted`：信任门禁，与 `install` 相同
+
 **功能说明：**
-- 从源获取最新版本
-- 更新 `ask.lock` 中的提交哈希
+- 跟踪分支（或默认分支）的技能会移到该分支的最新提交；固定到标签或提交的技能保持不变，除非指定 `--latest`
+- 使用 `git ls-remote` 并行查询远程（无需克隆），绝不会在已安装的技能目录中运行 git
+- 更新走完整的安装流程：精确抓取、信任评分检查、原子替换，并更新 `ask.lock` 条目
 
 ---
 
@@ -195,209 +230,259 @@ ask skill update <skill>    # 更新特定技能
 
 ```bash
 ask skill outdated
+ask skill outdated --json
 ```
+
+**参数：**
+- `--global, -g`：检查全局技能
+- `--json`：以 JSON 格式输出（`name`、`source`、`current`、`wanted`、`latest`、`status`）
+
+**输出列：**
+
+| 列 | 含义 |
+| :--- | :--- |
+| `CURRENT` | 已安装的 ref 和提交 |
+| `WANTED` | 所记录的 ref 当前指向的提交（分支头或标签） |
+| `LATEST` | 最新的 semver 标签，或默认分支头 |
+| `STATUS` | `up to date`、`update available`、`newer release (--latest)`、`tag moved!`、`local`、`missing` 或错误信息；已安装文件与锁定哈希不一致时追加 `, modified locally` |
 
 ---
 
-### ask skill create
+### ask skill check
 
-从模板创建一个新技能。
+扫描技能的安全风险和 SKILL.md 格式问题。`ask check` 是其快捷方式。
 
 ```bash
-ask skill create <name>
+ask check [skill-path | project-path | owner/repo[/path]] [flags]
 ```
 
-**功能说明：**
-- 创建 `.agent/skills/<name>/` 目录
-- 生成 `SKILL.md` 模板
-- 设置基本的技能结构
+**扫描目标：**
+- 包含 `SKILL.md` 的目录按单个技能扫描。
+- 其他目录按项目扫描：`.agent/skills`、`skills/`、各 Agent 目录（`.claude/skills` 等）以及其下目录树中的所有技能。未指定参数时使用当前目录。
+- `owner/repo[/path]` 或 `https://github.com/owner/repo` 会被克隆到临时目录后扫描（`--offline` 下不可用）。克隆仓库中的配置文件永远不受信任。
+
+**示例：**
+
+```bash
+ask check ./my-skill
+ask check . --ci                                   # 有警告或严重问题即失败
+ask check . --format sarif -o ask.sarif            # 生成供 GitHub Code Scanning 使用的 SARIF
+ask check anthropics/skills/skills/pdf --format json > pdf.json
+ask check ./my-skill -o report.html                # 根据扩展名推断格式
+ask check ./third-party-skill --strict             # 忽略行内 ask:ignore 注释
+ask check ./my-skill --watch                       # 文件变更时重新检查
+```
+
+**参数：**
+- `--ci`：只要有发现达到 `--severity` 级别即以 1 退出（默认只有 CRITICAL 才会失败）
+- `--severity`：报告的最低级别，配合 `--ci` 时也是失败阈值：`info`、`warning`（默认）、`critical`
+- `--format`：`console`（默认）、`json`、`html`、`markdown`、`sarif`。未指定 `-o` 时报告输出到 stdout，进度信息输出到 stderr
+- `--output, -o`：把报告写入文件；未指定 `--format` 时按扩展名决定格式（`.json`、`.sarif`、`.html`，其余为 Markdown）
+- `--config`：受信任的 `.askcheck.yaml`，包含抑制规则和自定义规则
+- `--strict`：忽略行内 `ask:ignore` 注释（检查第三方技能时推荐使用）
+- `--watch`：文件变更时重新检查
+
+**退出码：**
+
+| 退出码 | 含义 |
+| :---: | :--- |
+| `0` | 没有达到失败阈值的发现 |
+| `1` | 存在达到失败阈值的发现（默认为 CRITICAL；使用 `--ci` 时为 `--severity`） |
+| `2` | 用法错误、目标不存在，或有技能无法扫描 |
+
+**抑制。** 受信任的 `.askcheck.yaml`（`--config`；否则为项目根目录或当前目录下的 `.askcheck.yaml`；再否则为 `~/.ask/askcheck.yaml`）可以按规则 ID、路径或两者组合抑制任意发现。技能目录内自带的 `.askcheck.yaml` 只能添加规则和屏蔽 INFO 规则。行内注释 `ask:ignore RULE-ID 原因` 可抑制该行及下一行的非 CRITICAL 发现。被抑制的发现始终会单独列出。
+
+**报告。** 所有格式中的密钥都会脱敏。JSON 报告包含 `"version": "1"`、工具信息、`status`、`fail_on`、`min_severity`、`summary`、`modules`、`findings`、`suppressed` 和 `errors`；每条发现包含 `rule_id`、`severity`、`category`、`description`、`remediation`、`module`、`file`、`line`、`match`、`fingerprint` 和 `help_uri`。SARIF 输出为 2.1.0 版本，带规则帮助链接、`security-severity`、指纹和抑制信息。HTML 报告完全自包含（无脚本，无外部请求）。
+
+全部规则 ID 及完整的抑制模型见[安全规则](security-rules_zh.md)。
 
 ---
 
 ### ask skill score
 
-计算技能的综合信任评分（0-100，等级为 A/B/C/D/F）。
+计算技能的信任评分（0–100，评级 A–F）。
 
 ```bash
-ask skill score <path-or-url>
+ask skill score <path-or-url> [flags]
 ```
 
 **示例：**
 
 ```bash
-ask skill score ./my-skill                      # 评分本地技能
-ask skill score ./my-skill --json               # JSON 输出
-ask skill score anthropics/browser-use           # 评分远程技能
-ask skill score --batch ./skills-dir             # 批量评分目录中所有技能
-ask skill score --batch anthropics/skills/skills --json  # 批量评分并输出 JSON
+ask skill score ./my-skill                              # 本地技能
+ask skill score ./my-skill --json                       # JSON 输出
+ask skill score anthropics/skills/skills/pdf            # 远程技能（克隆到临时目录）
+ask skill score --batch ./skills-dir                    # 目录中的所有技能
+ask skill score --batch anthropics/skills/skills --json
 ```
 
 **参数：**
-- `--json`: 以 JSON 格式输出评分
-- `--batch`: 批量评分目录中所有技能
+- `--json`：以 JSON 格式输出评分
+- `--batch`：为目录或仓库路径中的每个技能评分
 
-**功能说明：**
-- 通过静态分析评估安全性，检测密钥、恶意软件和危险命令
-- 评估 SKILL.md 元数据、README 和提示结构的质量
-- 评估发布者信誉（GitHub 星标数、组织状态）
-- 检查数据泄露模式和混淆代码的透明度
-- 远程技能会被克隆到临时目录进行分析
+**评分方式：**
+
+| 维度 | 权重 | 依据 |
+| :--- | :---: | :--- |
+| 安全（Security） | 45% | `secret`、`execution`、`network`、`file`、`scan` 以及自定义规则的发现 |
+| 透明度（Transparency） | 20% | `obfuscation`、`exfiltration` 和 `prompt-injection` 的发现 |
+| 质量（Quality） | 20% | SKILL.md 格式问题与完整度（描述长度、正文、版本号） |
+| 发布者（Publisher） | 15% | GitHub 信号（组织账号、星标、账号年龄、许可证）；本地技能**不评估**此项，也不计入总分 |
+
+- 安全和透明度以 100 分起算：每条不同的 WARNING 规则扣 15 分（同一规则每多出现一次再扣 2 分，每条规则最多额外扣 10 分）；每条 INFO 发现扣 1 分（合计最多 10 分）。
+- **任何 CRITICAL 发现或扫描失败都会强制评级为 F**，总分封顶 59，并列在“Blocking issues”中。
+- 评级：A ≥ 90，B ≥ 80，C ≥ 70，D ≥ 60，其余为 F。
+- 评分扫描不采纳行内抑制和受信任配置，因此反映的是技能发布时的原貌。
+
+`ask install`、`ask update`、`ask lock-install` 和 `ask quickstart` 都用同一评分做门禁（`--min-score`，默认 D；评级 F 始终被阻止）。
 
 ---
 
 ### ask skill test
 
-对技能运行全面的验证检查套件。
+对技能运行一组验证检查。
 
 ```bash
-ask skill test [skill-path]
-```
-
-**示例：**
-
-```bash
-ask skill test             # 测试当前目录中的技能
-ask skill test ./my-skill  # 测试特定技能
+ask skill test             # 当前目录中的技能
+ask skill test ./my-skill  # 指定技能
 ```
 
 **功能说明：**
-- 检查 SKILL.md 是否存在且格式有效
-- 验证必需的元数据字段（名称、描述）
-- 验证版本是否遵循语义化版本规范
-- 运行安全扫描
-- 检查是否存在 README.md
-- 验证至少存在一个提示或内容文件
-- 为每项检查报告通过/警告/失败状态
+- 检查 `SKILL.md` 是否存在，frontmatter 是否有效且包含必填字段
+- 校验版本号是否符合语义化版本规范
+- 运行安全扫描（SKILL.md 格式问题交由格式检查处理）
+- 检查是否有 `README.md` 以及至少一个提示词或内容文件
+- 为每项检查报告通过、警告或失败
+
+---
+
+### ask skill create
+
+在当前目录中基于模板创建新技能。
+
+```bash
+ask skill create <name>                  # 交互式
+ask skill create my-skill --yes          # 使用默认值，不提示
+ask skill create my-skill --description "My awesome skill" --author "Alice"
+```
+
+**参数：**
+- `--description`、`--author`：预填元数据
+- `--yes`：非交互式模式，使用默认值
+
+名称必须符合 Agent Skills 规范：1–64 个小写字母、数字，以及单个连字符（如 `my-skill`）。命令会创建 `<name>/` 目录，其中包含 `SKILL.md`、`README.md`、`prompts/`、`scripts/`、`references/`、`assets/`、`.env.example`，以及一个说明[抑制信任模型](security-rules_zh.md#抑制发现)的技能自带 `.askcheck.yaml`。
 
 ---
 
 ### ask skill prompt
 
-为 Agent 系统提示生成 `<available_skills>` XML 块。
+为 Agent 系统提示词生成 `<available_skills>` XML 块。
 
 ```bash
-ask skill prompt [paths...]
-```
-
-**示例：**
-
-```bash
-ask skill prompt                          # 扫描所有已安装技能
+ask skill prompt                          # 所有已安装技能
 ask skill prompt .agent/skills/pdf        # 单个技能
 ask skill prompt ./skills/a ./skills/b    # 多个技能
 ask skill prompt -o skills.xml            # 写入文件
 ```
 
 **参数：**
-- `--output, -o`: 将 XML 写入文件而非标准输出
+- `--output, -o`：把 XML 写入文件而不是 stdout
 
-**功能说明：**
-- 未指定路径时扫描默认位置中已安装的技能
-- 解析每个技能的 SKILL.md 元数据
-- 按照 agentskills.io 的 Agent Skills 规范生成 XML
-- 输出可直接嵌入 Agent 系统提示中
+不指定路径时，会按固定顺序扫描已安装技能；符号链接的技能会被跟随并去重。输出遵循 [Agent Skills 规范](https://agentskills.io/specification)。
 
 ---
 
 ### ask skill publish
 
-验证并准备技能以发布到 ASK 注册中心。
+校验技能，并生成提交到 [awesome-agent-skills](https://github.com/yeasy/awesome-agent-skills) 的注册表条目。
 
 ```bash
-ask skill publish [skill-path]
-```
-
-**示例：**
-
-```bash
-ask skill publish                              # 发布当前目录的技能
-ask skill publish ./my-skill                   # 发布指定路径的技能
-ask skill publish --output registry-entry.json # 将注册中心条目生成到文件
+ask skill publish                              # 当前目录中的技能
+ask skill publish ./my-skill                   # 指定路径的技能
+ask skill publish --output registry-entry.json # 把注册表条目写入文件
 ```
 
 **参数：**
-- `--output, -o`: 将注册中心条目写入文件
+- `--output, -o`：把注册表条目写入文件
 
 **功能说明：**
-- 验证 SKILL.md 是否存在且格式正确
-- 运行安全扫描
-- 检查版本是否遵循语义化版本规范
-- 验证必需文件（README.md、prompts/）
-- 检查 Git 仓库状态和标签
-- 生成注册中心条目以提交到 awesome-agent-skills
+- 按规范校验 `SKILL.md`，并检查版本号是否为 semver
+- 运行安全扫描并检查必需文件
+- 检查 git 仓库状态和标签；写入条目前会去除远程 URL 中的凭据
 
 ---
 
 ## 仓库管理命令
 
-所有仓库相关的命令都在 `ask repo` 下：
+所有仓库相关命令都在 `ask repo` 下：
 
 ### ask repo list
 
-列出所有配置的技能源，或列出特定仓库中可用的技能。
-
 ```bash
-ask repo list              # 列出所有配置的仓库
-ask repo list <repo-name>  # 列出特定仓库中的技能
+ask repo list              # 所有已配置的仓库
+ask repo list <repo-name>  # 某个仓库中可用的技能
 ```
 
 ---
 
 ### ask repo add
 
-添加一个新的技能源。
+添加一个 GitHub 仓库作为技能来源。
 
 ```bash
-ask repo add <owner/repo>
+ask repo add <owner/repo[/path] | URL> [flags]
 ```
 
 **示例：**
 
 ```bash
-ask repo add my-org/skills
+ask repo add anthropics/skills
+ask repo add https://github.com/openai/skills
+ask repo add my-org/agent-skills --private
+ask repo add my-org/agent-skills --name team --sync
+ask repo add my-org/skills --base-url https://ghe.example.com/api/v3
 ```
 
 **参数：**
-- `--sync`: 添加后立即同步仓库
-- `--token`: 私有仓库的认证令牌
-- `--base-url`: GitHub Enterprise API 基础 URL
-- `--private`: 标记仓库为私有（自动检测 gh auth 令牌）
+- `--name`：仓库名称（默认为 `owner/repo`）；之后可用 `ask install <name>/<skill>` 安装其中的技能
+- `--sync`：添加后立即同步
+- `--private`：私有仓库，从第一个请求起就进行认证
+- `--base-url`：GitHub Enterprise API 基础 URL（`https://…/api/v3`）
+- `--token`：**仅用于本次命令**的访问令牌，永远不会保存
+
+**功能说明：**
+- 通过一次 trees API 调用校验仓库并识别技能所在位置，对仓库不存在、私有仓库无权限以及触发限流等情况给出准确提示
+- 拒绝 `@version` 后缀（仓库始终跟踪默认分支），也拒绝重复添加已配置的仓库
+- 永远不会把令牌写入 `ask.yaml`：私有仓库请通过 `GITHUB_TOKEN` / `GH_TOKEN` 或 `gh auth login` 提供凭据（见[配置](configuration_zh.md#环境变量)）
 
 ---
 
 ### ask repo remove
 
-移除一个技能源。
+移除一个技能来源。
 
 ```bash
 ask repo remove <name>
 ```
 
+移除内置默认仓库时，会记录在 `ask.yaml` 的 `disabled_default_repos` 中，下次运行不会被重新加回。以相同名称重新添加即可再次启用，例如 `ask repo add anthropics/skills/skills --name anthropics`。
+
 ---
 
 ### ask repo sync
 
-下载或更新技能仓库到本地缓存（`~/.ask/repos/`）。
+在本地缓存（`~/.ask/repos/`）中克隆或更新技能仓库。
 
 ```bash
-ask repo sync [repo-name]
-```
-
-**示例：**
-
-```bash
-ask repo sync              # 同步所有配置的仓库
-ask repo sync anthropics   # 仅同步 anthropics 仓库
-ask repo sync openai       # 仅同步 openai 仓库
+ask repo sync              # 所有已配置的仓库
+ask repo sync anthropics   # 单个仓库
 ```
 
 **功能说明：**
-- 将仓库克隆或拉取到本地缓存，以实现快速离线发现
-- 未指定名称时同步所有配置的仓库
-- 最多并行同步 5 个仓库
-- 从 GitHub API 获取每个仓库的星标数
-- 保存索引文件及元数据以加速搜索
-- 消除技能发现过程中的 GitHub API 速率限制
+- 克隆或更新所有 `dir` 类型仓库（最多 5 个并行），私有仓库会自动认证
+- 先克隆到临时目录再重命名到位；更新期间每个仓库都会加锁，缓存损坏时会重新克隆
+- 记录星标数和索引，用于快速离线搜索与名称解析
+- 任一仓库同步失败时以非零状态退出
 
 ---
 
@@ -405,197 +490,152 @@ ask repo sync openai       # 仅同步 openai 仓库
 
 ### ask doctor
 
-诊断并报告 ASK 安装的健康状况。
-
-```bash
-ask doctor
-```
-
-**示例：**
+诊断并报告 ASK 的健康状况。
 
 ```bash
 ask doctor           # 运行所有健康检查
-ask doctor --json    # 以 JSON 格式输出结果
+ask doctor --json    # JSON 输出
 ```
 
 **参数：**
-- `--json`: 以 JSON 格式输出结果
+- `--json`：以 JSON 格式输出结果
 
-**功能说明：**
-- 验证配置文件（ask.yaml、ask.lock）
-- 检查技能目录和已安装技能是否缺少 SKILL.md
-- 验证仓库缓存状态
-- 检查系统依赖项（git）
-- 检测 Agent 目录（Claude、Cursor、Codex 等）
-- 报告通过、警告和错误检查的汇总
+检查配置文件（`ask.yaml`、`ask.lock`）、技能目录与已安装技能、仓库缓存、系统依赖（git）以及 Agent 目录。有检查失败时以 1 退出，无论是否使用 `--json`。
 
 ---
 
 ### ask serve
 
-启动本地 Web 服务器以进行可视化技能管理。
+为当前目录（或 `path`）中的项目启动 Web UI。
 
 ```bash
-ask serve [path]
+ask serve [path] [flags]
 ```
 
 **示例：**
 
 ```bash
-ask serve              # 在当前目录启动服务器
-ask serve ./my-proj    # 在指定目录启动服务器
-ask serve --port 3000  # 使用自定义端口
+ask serve              # 当前目录
+ask serve ./my-proj    # 指定项目目录
+ask serve --port 3000  # 自定义端口
 ask serve --no-open    # 不自动打开浏览器
 ```
 
 **参数：**
-- `--port, -p`: 服务器运行端口（默认：8125）
-- `--no-open`: 不自动打开浏览器
+- `--port, -p`：服务器端口（默认 8125）
+- `--no-open`：不自动打开浏览器
 
 **功能说明：**
-- 在 `http://127.0.0.1:<port>` 启动 Web 界面
-- 提供可视化界面查看已安装的技能
-- 允许从浏览器搜索和安装新技能
-- 支持管理技能仓库
-- 除非设置了 `--no-open`，否则自动打开浏览器
-- 按 Ctrl+C 优雅关闭
+- 先绑定 `127.0.0.1:<port>`，成功后才对外公布；端口被占用时报错并以非零状态退出
+- 打印私有登录链接（`http://127.0.0.1:<port>/?token=…`），未指定 `--no-open` 时自动打开；只有打开过该链接的浏览器才能使用 UI，也只有本进程提供的页面才能调用 API（见 [Web UI 安全模型](web-ui_zh.md#安全模型)）
+- 按 Ctrl+C 时优雅关闭
 
 ---
 
 ### ask gui
 
-在原生桌面窗口中启动界面。
+启动原生桌面界面。
 
 ```bash
 ask gui
 ```
 
-**功能说明：**
-- 打开与 `ask serve` 相同的界面，但以原生桌面窗口呈现。
-- 仅在通过 `make build-desktop` 生成的 **desktop 构建** 中可用（编译 Wails 后端）。
-  标准 CLI 版本提供一个占位命令，提示改用 `ask serve`，从而将 Wails 排除在 CLI 二进制之外。
+**仅在** `make build-desktop` 构建的桌面版中可用。标准 CLI 发行版附带的是一个占位实现，会提示您改用 `ask serve`，以免 CLI 二进制文件依赖 Wails。
 
 ---
 
 ### ask service
 
-管理 ASK 后台服务。
+在后台运行 Web UI 服务器。
 
 ```bash
-ask service {start|stop|status|restart}
-```
-
-**示例：**
-
-```bash
-ask service start     # 在后台启动 Web 服务器
-ask service stop      # 停止后台服务
-ask service status    # 检查服务是否正在运行
-ask service restart   # 重启后台服务
+ask service start [--port 8125]
+ask service stop
+ask service status
+ask service restart [--port 8125]
 ```
 
 **功能说明：**
-- 将 Web 界面服务器（`ask serve`）作为后台进程启动
-- 写入 PID 文件以跟踪运行中的进程
-- 支持可配置超时的优雅关闭
-- 将输出日志记录到 `~/.ask/` 目录下的文件
+- `start` 在后台启动 `ask serve --no-open`，并等待其 `/healthz` 端点由该进程本身作出响应；失败时打印日志末尾并以非零状态退出
+- `start` 和 `status` 会打印服务的私有登录链接（保存在 `~/.ask/ask.url`，权限 0600）
+- 只有服务健康后才写入 PID 文件（`~/.ask/ask.pid`）；输出记录在 `~/.ask/ask.log`
+- `stop` 和 `status` 只有在该进程仍是 ASK 服务时才信任 PID 文件，因此绝不会向被复用的 PID 发送信号
+- `stop` 先请求服务器优雅退出（发送 SIGTERM；Windows 上直接结束进程），超时后强制终止
 
 ---
 
 ### ask audit
 
-为所有已安装的技能生成安全审计报告。
-
-```bash
-ask audit
-```
-
-**示例：**
+为所有已安装技能生成安全审计报告。
 
 ```bash
 ask audit                                      # 控制台审计
 ask audit --format json --output audit.json    # JSON 报告
 ask audit --format html --output audit.html    # HTML 报告
-ask audit --format markdown --output audit.md  # Markdown 报告
+ask audit --format sarif > audit.sarif         # SARIF 输出到 stdout
 ask audit --global                             # 审计全局技能
 ```
 
 **参数：**
-- `--format`: 输出格式：console（默认）、json、html、markdown
-- `--output, -o`: 将报告写入文件
-- `--global, -g`: 审计全局技能而非项目技能
+- `--format`：`console`（默认）、`json`、`html`、`markdown`、`sarif`
+- `--output, -o`：把报告写入文件
+- `--global, -g`：审计全局技能而非项目技能
 
 **功能说明：**
-- 扫描所有已安装的技能并对每个技能运行安全检查
-- 按严重程度报告发现（critical、warning、info）
-- 包含技能版本、来源和出处信息
-- 生成每个严重程度级别的汇总统计
-- 如果发现严重问题，退出码为 1
+- 扫描 ASK 技能目录、`ask.yaml` 中的 `skills_dir` 和工具目标，以及所有 Agent 目录；跟随符号链接且每个技能只扫描一次；报告损坏的链接
+- 忽略行内 `ask:ignore` 注释（已安装技能属于第三方代码）；受信任的 `./.askcheck.yaml` 或 `~/.ask/askcheck.yaml` 中的抑制规则会生效，并单独列出
+- 包含来自 `ask.lock` 的来源信息（URL、版本、提交、安装时间）
+- JSON 输出带有 `schema_version: "2"`、各级别计数，以及每个技能的 `status`（`clean`、`info`、`warning`、`critical`、`error`、`broken-link`）
+- 退出码：`0` 无严重问题，`1` 存在严重问题，`2` 有技能无法扫描
 
 ---
 
 ### ask lock-install
 
-按照 `ask.lock` 中指定的确切版本安装技能（类似于 `npm ci`）。
+按 `ask.lock` 中记录的精确版本安装技能（类似 `npm ci`）。
 
 ```bash
-ask lock-install
-```
-
-**示例：**
-
-```bash
-ask lock-install              # 从项目锁定文件安装
-ask lock-install --global     # 从全局锁定文件安装
-ask lock-install --check      # 每次安装后运行安全检查
+ask lock-install              # 项目锁文件
+ask lock-install --global     # 全局锁文件
+ask lock-install --check      # 安装后再运行安全检查
+ask lock-install --force      # 丢弃本地修改，恢复锁定的文件
 ```
 
 **参数：**
-- `--global, -g`: 从全局锁定文件安装
-- `--agent, -a`: 针对特定的 Agent
-- `--check`: 每次安装技能后运行安全检查
+- `--global, -g`：使用全局锁文件
+- `--agent, -a`：指定目标 Agent
+- `--check`：每个技能安装后运行安全检查（发现严重问题即失败）
+- `--force`：丢弃本地修改，用锁定版本替换有冲突的文件
+- `--min-score`、`--allow-untrusted`：信任门禁，与 `install` 相同
 
 **功能说明：**
-- 读取锁定文件并按照记录的提交/版本安装每个技能
-- 确保团队成员和 CI/CD 流水线之间的可重现安装
-- 可用时使用提交哈希进行精确版本固定
-- 遵守企业策略中的允许源列表
-- 为每个技能报告成功或失败，并提供最终汇总
+- 按锁定的提交抓取每个技能，并用记录的内容哈希校验文件；任何不一致都视为错误
+- 已与锁文件一致的技能保持不动；被本地修改过的已安装副本会被报告并保留（命令以非零状态退出），除非指定 `--force`
+- 升级旧版本（v1 格式）写入的锁条目：每个条目在本地重新解析，并补录提交和哈希
+- `ask.lock` 缺失或为空时提示无需安装；遵循企业策略 `allowed_sources`、`require_lock` 和 `require_check`（见[配置](configuration_zh.md#企业策略)）
 
 ---
 
 ### ask quickstart
 
-安装精选的推荐技能集合。
+安装精选技能包。
 
 ```bash
-ask quickstart [pack-name]
-```
-
-**示例：**
-
-```bash
-ask quickstart               # 列出可用的技能包
-ask quickstart essentials    # 安装 essentials 技能包
-ask quickstart developer     # 安装 developer 技能包
+ask quickstart               # 列出可用技能包
+ask quickstart essentials    # pdf、docx、xlsx
+ask quickstart developer     # mcp-builder、webapp-testing、skill-creator
 ```
 
 **参数：**
-- `--agent, -a`: 针对特定的 Agent
-- `--global, -g`: 全局安装，适用于所有项目
+- `--agent, -a`：指定目标 Agent
+- `--global, -g`：全局安装
+- `--min-score`、`--allow-untrusted`：信任门禁，与 `install` 相同
 
-**功能说明：**
-- 未指定技能包名称时列出可用的技能包
-- 安装所选技能包中的所有技能
-- 可用的技能包包括：
-  - `essentials` -- 适用于任何 Agent 的基础技能（browser-use、pdf、filesystem）
-  - `developer` -- 开发者生产力技能（code-review、git-helper、testing）
+技能包引用的是 [anthropics/skills](https://github.com/anthropics/skills) 中的显式路径，每个仓库只抓取一次。任一技能安装失败时命令以非零状态退出。
 
 ---
 
 ### ask version
-
-显示 ASK 的当前版本。
 
 ```bash
 ask version
@@ -607,16 +647,17 @@ ask version
 
 ### ask benchmark
 
-运行性能基准测试以测量 CLI 速度。
+测量 ASK 本地操作的性能。
 
 ```bash
-ask benchmark
+ask benchmark            # 默认使用 8 MiB 的合成技能
+ask benchmark --size 32  # 更大的合成技能
 ```
 
-**功能说明：**
-- 测量冷启动和热启动搜索性能
-- 测量配置加载时间
-- 帮助诊断性能问题
+**参数：**
+- `--size`：要扫描的合成技能大小，单位 MiB（默认 8）
+
+测量配置加载、已安装技能发现以及扫描器在生成技能上的吞吐量，因此不同机器、不同次运行的结果可以直接比较。不发起任何网络请求。
 
 ---
 
@@ -630,62 +671,31 @@ ask completion [bash|zsh|fish|powershell]
 
 ---
 
-### ask skill check
-
-检查技能的安全性问题。
-
-```bash
-ask skill check <skill-path>      # 检查本地技能
-ask skill check .                 # 检查当前目录
-ask skill check -o report.html    # 生成 HTML 报告
-ask skill check -o report.sarif   # 生成 SARIF 报告
-```
-
-**参数：**
-- `--output, -o`: 将详细结果保存到文件 (`.md`, `.html`, `.json`, `.sarif`)
-- `--format`: 控制台输出格式（console, json, html, markdown, sarif）
-- `--ci`: CI 模式 — 当发现超过严重性阈值的问题时以非零状态退出
-- `--severity`: 报告的最低严重性级别（info, warning, critical）（默认: warning）
-- `--watch`: 监视模式 — 文件变更时重新检查
-
-**功能说明：**
-- 扫描硬编码的密钥 (API 密钥, 令牌)
-- 检查危险命令 (如 `rm -rf`, `sudo`, 反向 Shell)
-- 标记可疑的文件扩展名 (`.exe`, `.dll` 等)
-- 计算熵值以减少误报
-
----
-
 ## 全局参数
+
+### --global, -g
+
+使用全局安装（`~/.ask/skills`、`~/.ask/config.yaml`、`~/.ask/ask.lock`）而非当前项目。
 
 ### --offline
 
-在离线模式下运行特定命令。
+在不发起网络请求的情况下运行。
 
 ```bash
 ask skill search <keyword> --offline
-ask skill outdated --offline
 ```
 
-**功能说明：**
-- 禁用所有网络请求
-- 强制使用本地缓存进行搜索
-- 跳过远程更新检查
-- 适用于气隙环境或低连接性的环境
+- 搜索只使用本地缓存
+- 需要网络的命令（`install`、`update`、`outdated`、`check owner/repo`）会给出明确错误，而不是卡住
+- 适用于隔离网络环境或网络不佳的场景
 
 ### --log-level
 
-设置日志详细级别。
+设置日志详细程度。
 
 ```bash
-ask --log-level debug skill install browser-use
+ask --log-level debug skill install anthropics/pdf
 ask --log-level warn skill search mcp
 ```
 
-**可选值：** `debug`、`info`（默认）、`warn`、`error`
-
-**功能说明：**
-- `debug`：显示详细的操作日志（扫描、更新、搜索等）
-- `info`：默认级别，显示正常操作信息
-- `warn`：仅显示警告和错误
-- `error`：仅显示错误信息
+**取值：** `debug`、`info`（默认）、`warn`、`error`

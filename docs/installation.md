@@ -4,44 +4,51 @@ This guide covers all methods of installing ASK on your system.
 
 ## Requirements
 
-- **Operating System**: macOS, Linux, or Windows
-- **Go** (optional): 1.25+ if building from source
+- **Operating system**: macOS, Linux or Windows (amd64 or arm64)
+- **Git**: required at runtime; ASK uses it to fetch skills and sync repositories
+- **Go 1.26+**: only if you build from source (the repository pins the go1.27.4 toolchain, which `go` downloads automatically)
 
 ---
 
-## macOS (Homebrew)
-
-The easiest way to install ASK on macOS:
+## macOS and Linux (Homebrew)
 
 ```bash
 brew tap yeasy/tap
-brew install ask
+brew install --cask yeasy/tap/ask          # CLI
+brew install --cask yeasy/tap/ask-desktop  # Desktop app (macOS only)
 ```
 
 To update:
 
 ```bash
-brew upgrade ask
+brew upgrade --cask yeasy/tap/ask
 ```
 
 ---
 
 ## Linux
 
-### Download Binary
+### Download a Binary
 
-Download the latest release for your architecture:
+Release archives are named `ask_<version>_<os>_<arch>.tar.gz` and listed in `checksums.txt`. Verify the download before installing:
 
 ```bash
-# AMD64
-curl -LO https://github.com/yeasy/ask/releases/latest/download/ask_linux_amd64.tar.gz
-tar xzf ask_linux_amd64.tar.gz
+VERSION=1.12.0
+ARCH=amd64   # or arm64
+curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
+curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
+sha256sum --ignore-missing -c checksums.txt
+tar xzf ask_${VERSION}_linux_${ARCH}.tar.gz ask
 sudo mv ask /usr/local/bin/
+```
 
-# ARM64
-curl -LO https://github.com/yeasy/ask/releases/latest/download/ask_linux_arm64.tar.gz
-tar xzf ask_linux_arm64.tar.gz
-sudo mv ask /usr/local/bin/
+### Debian / Red Hat Packages
+
+`.deb` and `.rpm` packages (`ask_<version>_linux_<arch>.deb` / `.rpm`) are attached to every release and install the binary to `/usr/bin/ask`:
+
+```bash
+sudo dpkg -i ask_${VERSION}_linux_${ARCH}.deb   # Debian/Ubuntu
+sudo rpm -i ask_${VERSION}_linux_${ARCH}.rpm    # Fedora/RHEL
 ```
 
 ### Verify Installation
@@ -54,17 +61,15 @@ ask version
 
 ## Windows
 
-### Download Binary
-
-1. Download `ask_windows_amd64.zip` from [Releases](https://github.com/yeasy/ask/releases)
+1. Download `ask_<version>_windows_amd64.zip` (or `_arm64.zip`) from [Releases](https://github.com/yeasy/ask/releases)
 2. Extract the zip file
-3. Add the directory to your PATH
+3. Add the directory to your `PATH`
 
 ### Using PowerShell
 
 ```powershell
-# Download and extract
-Invoke-WebRequest -Uri "https://github.com/yeasy/ask/releases/latest/download/ask_windows_amd64.zip" -OutFile "ask.zip"
+$Version = "1.12.0"
+Invoke-WebRequest -Uri "https://github.com/yeasy/ask/releases/download/v$Version/ask_${Version}_windows_amd64.zip" -OutFile "ask.zip"
 Expand-Archive -Path "ask.zip" -DestinationPath "C:\tools\ask"
 
 # Add to PATH (run as Administrator)
@@ -73,91 +78,68 @@ Expand-Archive -Path "ask.zip" -DestinationPath "C:\tools\ask"
 
 ---
 
-## Build from Source
-
-### Prerequisites
-
-- **Go**: Version 1.25 or higher.
-- **Wails**: Required for building the desktop application.
-- **Node.js**: Required for building the frontend components.
-
-### 1. Build CLI Tool
-
-To build the command-line interface (CLI) tool:
-
-```bash
-# Clone the repository
-git clone https://github.com/yeasy/ask.git
-cd ask
-
-# Install dependencies and build
-make build
-
-# Move binary to path (macOS/Linux)
-sudo mv ask /usr/local/bin/
-```
-
-Or install directly using `go install`:
+## Go Install
 
 ```bash
 go install github.com/yeasy/ask@latest
 ```
 
-### 2. Build Desktop Application
+Requires Go 1.26 or newer.
 
-The desktop application is built using [Wails](https://wails.io).
+---
 
-#### Step 1: Install Wails
+## Build from Source
+
+### Prerequisites
+
+- **Go** 1.26 or newer
+- **Wails** and platform WebView libraries, only for the desktop application
+
+### 1. Build the CLI
 
 ```bash
-go install github.com/wailsapp/wails/v2/cmd/wails@latest
+git clone https://github.com/yeasy/ask.git
+cd ask
+make build                 # go build -trimpath -ldflags "-s -w"
+sudo mv ask /usr/local/bin/
 ```
 
-#### Step 2: Build App
+### 2. Build the Desktop Application
 
-Run the following command in the project root:
+The desktop application is built with [Wails](https://wails.io).
 
 ```bash
-make build-desktop
+make install-wails    # Installs the Wails CLI at the version pinned in go.mod
+make build-desktop    # Output in build/bin/
 ```
-
-This will generate the application in the `build/bin/` directory.
-
-#### Platform Specifics
 
 **macOS:**
-- The output will be `build/bin/ask-desktop.app`.
-- If you encounter an "unidentified developer" warning, go to **System Settings > Privacy & Security** and allow the app to run.
-- To build a `.dmg` (requires `create-dmg`):
-  ```bash
-  wails build -platform darwin/universal
-  ```
+- The output is `build/bin/ask-desktop.app`.
+- If you see an "unidentified developer" warning, go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
 **Windows:**
-- The output will be `build/bin/ask-desktop.exe`.
-- Ensure you have the WebView2 runtime installed (standard on Windows 10/11).
+- The output is `build/bin/ask-desktop.exe`.
+- The WebView2 runtime is required (standard on Windows 10/11).
 
 **Linux:**
-- The output will be `build/bin/ask-desktop`.
-- You may need to install GTK3 and WebKit2GTK development headers:
+- The output is `build/bin/ask-desktop`.
+- Install the GTK3 and WebKit2GTK development headers:
   ```bash
   # Debian/Ubuntu
   sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev
-  
-  # Fedora
-  sudo dnf install gtk3-devel webkit2gtk3-devel
-  ```
 
+  # Fedora
+  sudo dnf install gtk3-devel webkit2gtk4.1-devel
+  ```
+- With WebKitGTK 4.1 (current distributions), build with `wails build -tags webkit2_41`, as the release workflow does; plain `make build-desktop` expects WebKitGTK 4.0.
 
 ---
 
 ## Verify Installation
 
-After installation, verify ASK is working:
-
 ```bash
 ask version
-ask --help
+ask doctor
 ```
 
 ## Next Steps
@@ -165,3 +147,4 @@ ask --help
 1. [Initialize your first project](commands.md#ask-init)
 2. [Search for skills](commands.md#ask-skill-search)
 3. [Install a skill](commands.md#ask-skill-install)
+4. [Check a skill for security issues](commands.md#ask-skill-check)

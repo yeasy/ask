@@ -1,10 +1,10 @@
 # ASK Architecture
 
-This document describes the technical architecture of ASK (Agent Skills Kit), the package manager for AI Agent Skills.
+This document describes the technical architecture of ASK (Agent Skills Kit), the package manager for AI agent skills.
 
 ## System Overview
 
-ASK is designed as a lightweight, fast CLI tool built in Go that manages AI agent skills similar to how package managers like Homebrew or npm handle dependencies.
+ASK is a single Go binary that resolves skills from Git repositories and registries, verifies them, installs them atomically into a project (or `~/.ask`) and links them into every agent's skills directory. A web UI and a desktop app drive the same CLI.
 
 ```mermaid
 graph LR
@@ -16,41 +16,40 @@ graph LR
 
     subgraph "ASK Core"
         direction TB
-        Mgr[Skill Manager]
-        Sec[Security Audit]
-        Config[Config ask.yaml]
-        Lock[Lock ask.lock]
+        Res[Source Resolver]
+        Inst[Install Pipeline]
+        Sec[Scanner & Trust Score]
+        Config[ask.yaml]
+        Lock[ask.lock v2]
     end
 
-    subgraph "Cloud Ecosystem"
-        GitHub[GitHub / Community]
-        Official[Official Repos]
+    subgraph "Sources"
+        GitHub[GitHub / Git hosts]
+        Registry[Registries & SkillHub]
     end
 
     subgraph "Agent Environment"
         direction TB
         Project[.agent/skills/]
         Global[~/.ask/skills/]
-        Agents{Agents}
+        Agents{19 Agents}
     end
 
-    CLI --> Mgr
-    GUI --> Mgr
-    
-    Mgr <-->|Discover & Pull| GitHub
-    Mgr <-->|Discover & Pull| Official
-    
-    Mgr -->|Scan| Sec
-    Mgr <-->|Read/Write| Config
-    Mgr -->|Write| Lock
-    
-    Mgr -->|Install| Project
-    Mgr -->|Install| Global
-    
-    Project -.->|Load| Agents
-    Global -.->|Load| Agents
+    CLI --> Res
+    GUI -->|subprocess| CLI
+    Res <-->|index, trees API| GitHub
+    Res <-->|JSON API| Registry
+    Res --> Inst
+    Inst -->|exact commit| GitHub
+    Inst -->|gate| Sec
+    Inst <-->|read/write| Config
+    Inst <-->|pin & verify| Lock
+    Inst -->|atomic rename| Project
+    Inst -->|atomic rename| Global
+    Project -.->|symlinks| Agents
+    Global -.->|symlinks| Agents
 
-    style Mgr fill:#4a9eff,color:white
+    style Inst fill:#4a9eff,color:white
     style Sec fill:#ff6b6b,color:white
     style Agents fill:#90ee90,color:black
 ```
@@ -59,350 +58,185 @@ graph LR
 
 ### 1. CLI Layer (`cmd/`)
 
-The command layer uses [Cobra](https://github.com/spf13/cobra) for CLI framework.
+Commands are built with [Cobra](https://github.com/spf13/cobra). Each file holds one command; `ask install`, `list`, `search`, `uninstall`, `update`, `check` and `sync` are root-level shortcuts of `ask skill …` / `ask repo sync`.
 
-**Structure**:
 ```
 cmd/
-├── root.go              # Root command & config
-├── init.go              # Project initialization
-├── skill.go             # Skill parent command
-├── search.go            # Skill search
-├── install.go           # Skill installation
-├── uninstall.go         # Skill removal
-├── update.go            # Skill updates
-├── outdated.go          # Check outdated skills
-├── list.go              # List installed skills
-├── info.go              # Skill information
-├── create.go            # Create skill template
-├── repo.go              # Repository management
-├── completion.go        # Shell completion
-├── audit.go             # Security audit reports
-├── benchmark.go         # Performance benchmarks
-├── check.go             # Security scanning
-├── doctor.go            # System diagnostics
-├── gui.go               # Desktop app launcher
-├── lock_install.go      # Lock file installation
-├── prompt.go            # System prompt generation
-├── publish.go           # Skill publishing
-├── quickstart.go        # Quick start packs
-├── score.go             # Trust scoring
-├── serve.go             # Web UI server
-├── service.go           # Service management
-├── service_unix.go      # Unix service support
-├── service_windows.go   # Windows service support
-├── sync.go              # Repository sync
-├── test.go              # Skill validation tests
-├── utils.go             # Shared utilities
-└── version.go           # Version display
-```
-
-**Command Flow**:
-```mermaid
-sequenceDiagram
-    participant User
-    participant CLI
-    participant Config
-    participant Internal
-
-    User->>CLI: ask skill install browser-use
-    CLI->>Config: Load ask.yaml
-    Config-->>CLI: Configuration loaded
-    CLI->>Internal: Execute install logic
-    Internal->>GitHub: Clone repository
-    GitHub-->>Internal: Repository downloaded
-    Internal->>Config: Update ask.yaml & ask.lock
-    Config-->>CLI: Config saved
-    CLI-->>User: Installation complete
+├── root.go              # Root command, global flags (--global, --offline, --log-level), help
+├── skill.go, repo.go    # Parent commands
+├── install.go           # Install / restore (uses internal/installer)
+├── lock_install.go      # Lock-faithful restore (npm ci-style)
+├── update.go, outdated.go
+├── uninstall.go, list.go, info.go, search.go, sync.go
+├── check.go             # Security scan, reports, exit codes
+├── audit.go             # Audit of installed skills
+├── score.go             # Trust score
+├── create.go, test.go, prompt.go, publish.go
+├── init.go, quickstart.go, doctor.go, benchmark.go
+├── serve.go, service*.go, gui*.go   # Web server, background service, desktop
+├── completion.go, version.go
+└── utils.go             # Signal handling (exit 130), prompts, trust-gate flags
 ```
 
 ### 2. Internal Packages (`internal/`)
 
-#### Config Management (`internal/config/`)
+| Package | Responsibility |
+| :--- | :--- |
+| `repository` | The **source resolver**: turns any input into a canonical `Source`; repository listing and registry/SkillHub fetching |
+| `installer` | The **install pipeline**: lock comparison, fetch planning, verification, staging, atomic swap, linking, recording; update checks |
+| `git` | One hardened git runner: exact-commit sparse fetches, `ls-remote`, path containment, credential injection |
+| `github` | Source spec parsing, GitHub API client (trees, repo info, rate limits), runtime token resolution |
+| `config` | `ask.yaml`, `ask.lock` (v1 and v2), agent definitions, enterprise policy, `~/.ask/locks` |
+| `filesystem` | Content hashing (`h1:`), inter-process file locks, atomic directory swaps, safe copy (never `.git`) |
+| `skill` | SKILL.md parsing and validation, the scanner and its rules, suppressions, trust score, JSON/SARIF/HTML/Markdown reports |
+| `cache` | API response cache with per-entry TTLs; repository clone cache and index (`~/.ask/repos`) |
+| `skillhub` | SkillHub search and lookup client |
+| `server` | HTTP server for the web UI and desktop app |
+| `service` | Background service PID management and process verification |
+| `app` | Wails desktop application glue (desktop builds only) |
+| `ui` | Progress bars, logging, and `Sanitize` for printing untrusted text |
 
-Handles configuration files and lock files.
+## Source Resolution
 
-**Key Files**:
-- `config.go`: Main configuration logic
-- `lock.go`: Version locking mechanism
+Every way of naming a skill goes through `repository.Resolver.Resolve`, which produces a `Source`: kind (`git` or `local`), canonical clone URL, host/owner/repo, path inside the repository, ref, and whether the name was resolved remotely.
 
-**Data Structures**:
-```go
-type Config struct {
-    Version    string
-    Skills     []string
-    SkillsInfo []SkillInfo
-    Repos      []Repo
-}
-
-type LockFile struct {
-    Version int
-    Skills  []LockEntry
-}
-```
-
-**Config Flow**:
-```mermaid
-graph LR
-    A[Load ask.yaml] --> B{Exists?}
-    B -->|Yes| C[Parse YAML]
-    B -->|No| D[Create Default]
-    C --> E[Merge Default Repos]
-    D --> E
-    E --> F[Return Config]
-```
-
-#### GitHub Integration (`internal/github/`)
-
-Handles GitHub API interactions for skill discovery.
-
-**Features**:
-- Topic-based search (GitHub topics)
-- Directory-based search (repository subdirectories)
-- Result caching for performance
-
-**API Interaction**:
-```mermaid
-sequenceDiagram
-    participant ASK
-    participant Cache
-    participant GitHub
-
-    ASK->>Cache: Check cached results
-    alt Cache Hit (< 1hr)
-        Cache-->>ASK: Return cached data
-    else Cache Miss
-        ASK->>GitHub: API Request (topic/dir search)
-        GitHub-->>ASK: Repository list
-        ASK->>Cache: Store results
-        Cache-->>ASK: Return fresh data
-    end
-```
-
-#### Git Operations (`internal/git/`)
-
-Handles all Git-related operations.
-
-**Key Functions**:
-- `Clone()`: Standard git clone
-- `SparseClone()`: Efficient subdirectory cloning
-- `InstallSubdir()`: Install from repository subdirectory
-- `GetLatestTag()`: Retrieve latest version tag
-- `Checkout()`: Switch to specific version
-- `GetCurrentCommit()`: Get commit SHA for locking
-
-**Sparse Checkout Optimization**:
 ```mermaid
 graph TD
-    A[Start Install] --> B{Subdirectory?}
-    B -->|Yes| C[Try Sparse Checkout]
-    B -->|No| D[Full Clone]
-    C --> E{Success?}
-    E -->|Yes| F[Copy Subdirectory]
-    E -->|No| G[Fallback to Full Clone]
-    G --> F
-    D --> H[Copy Entire Repo]
-    F --> I[Installation Complete]
-    H --> I
+    In[Input] --> L{Local path?}
+    L -->|./, ../, ~/, /| Local[Local directory<br/>must contain SKILL.md]
+    L -->|no| U{URL?}
+    U -->|https://, git@, github.com/| Spec[Parse URL<br/>tree/blob ref and path]
+    U -->|no| S{Contains '/'?}
+    S -->|yes| C{Configured repo name?}
+    C -->|exact, longest match| Repo[Locate skill via index or trees API]
+    C -->|no| GH[owner/repo/path@ref]
+    S -->|no| B{Exactly one match<br/>in local index?}
+    B -->|yes| Repo
+    B -->|several| Amb[Error: list candidates]
+    B -->|none| Hub[SkillHub lookup<br/>Remote = needs confirmation]
 ```
 
-**Why Sparse Checkout?**
-- **Speed**: Only downloads needed files
-- **Disk Space**: Smaller footprint
-- **Bandwidth**: Reduced network usage
+It replaces several ad-hoc URL builders from earlier releases, which could record uncloneable or attacker-registrable URLs. A configured repository is expanded as a whole only on an exact name or URL match. Stale cached repositories (older than 24 hours) are refreshed through the shared cache clone before they are used.
 
-For monorepos like `anthropics/skills`, this is 10-100x faster than full clone.
-
-#### Skill Parsing (`internal/skill/`)
-
-Parses `SKILL.md` files for metadata.
-
-**SKILL.md Format**:
-```yaml
----
-name: browser-use
-description: Browser automation for AI agents
-version: 1.0.0
-author: browser-use
-tags:
-  - browser
-  - automation
-dependencies:
-  - playwright
----
-
-# Browser Use
-
-Detailed skill documentation...
-```
-
-**Parsing Flow**:
-```mermaid
-graph TB
-    A[Read SKILL.md] --> B{Has Frontmatter?}
-    B -->|Yes| C[Parse YAML Frontmatter]
-    B -->|No| D[Extract from Content]
-    C --> E[Return SkillMeta]
-    D --> F[Parse Title & Description]
-    F --> E
-```
-
-#### Dependency Resolution (`internal/deps/`)
-
-Resolves skill dependencies in topological order.
-
-**Dependency Graph**:
-```mermaid
-graph TD
-    A[Main Skill] --> B[Dep 1]
-    A --> C[Dep 2]
-    B --> D[Dep 3]
-    C --> D
-    
-    style A fill:#4a9eff
-    style D fill:#90ee90
-```
-
-**Installation Order**: Dep 3 → Dep 1 → Dep 2 → Main Skill
-
-**Circular Dependency Detection**:
-```mermaid
-graph LR
-    A[Skill A] --> B[Skill B]
-    B --> C[Skill C]
-    C --> A
-    
-    style A fill:#ff6b6b
-    style B fill:#ff6b6b
-    style C fill:#ff6b6b
-```
-
-❌ This is detected and rejected to prevent infinite loops.
-
-#### UI Components (`internal/ui/`)
-
-Progress bars and spinners for user feedback.
-
-**Components**:
-- **Progress Bar**: For operations with known total (e.g., parallel searches)
-- **Spinner**: For indeterminate operations (e.g., git clone)
-
-#### Caching (`internal/cache/`)
-
-Time-based caching for search results.
-
-**Cache Strategy**:
-- **TTL**: 1 hour (configurable)
-- **Storage**: In-memory (could be persisted)
-- **Key**: Search query hash
-- **Invalidation**: Time-based expiry
-
-#### Server (`internal/server/`)
-
-Embedded HTTP server for the Web UI and Desktop application.
-
-**Structure**:
-- `server.go`: Server lifecycle and routing
-- `handlers_skill.go`: Skill management API
-- `handlers_repo.go`: Repository management API
-- `handlers_system.go`: System configuration API
-
-#### Service (`internal/service/`)
-
-Background process management for the server.
-
-**Features**:
-- PID file management
-- Process status checking
-- Service lifecycle control
-
-## Data Flow
-
-### Skill Installation Flow
+## Install Pipeline
 
 ```mermaid
 sequenceDiagram
     participant U as User
-    participant C as CLI
-    participant G as GitHub
-    participant Git as Git Ops
+    participant R as Resolver
+    participant P as Installer
+    participant G as Git
+    participant S as Scanner
     participant FS as File System
-    participant Cfg as Config
+    participant L as ask.yaml / ask.lock
 
-    U->>C: ask skill install browser-use
-    C->>Cfg: Load config
-    C->>G: Resolve skill source
-    G-->>C: Repository URL
-    C->>Git: Clone repository
-    Git->>FS: Download to .agent/skills/
-    Git-->>C: Clone complete
-    C->>FS: Parse SKILL.md
-    FS-->>C: Skill metadata
-    C->>Cfg: Update ask.yaml
-    C->>Cfg: Add to ask.lock
-    Cfg-->>C: Saved
-    C-->>U: Installation complete
+    U->>R: ask install anthropics/pdf
+    R-->>P: Source{url, path, ref}
+    P->>L: Compare with lock (no-op / conflict / pin)
+    P->>P: Enterprise policy, SkillHub confirmation
+    P->>G: Fetch once per (repo, ref): shallow, sparse, exact commit
+    G-->>P: Checkout at commit
+    P->>P: Verify path containment, SKILL.md, integrity vs lock
+    P->>FS: Copy into staging dir (.ask-staging, no .git)
+    P->>S: Trust score of the staged files
+    S-->>P: Grade (F always blocks)
+    P->>FS: Atomic rename into .agent/skills/<name>
+    P->>FS: Link into agent directories
+    P->>L: Record source and pin commit + h1 hash (under ~/.ask/locks)
+    P-->>U: Installed (exit 0) / failed (exit 1) / interrupted (exit 130)
 ```
 
-### Skill Search Flow
+Key properties:
+
+- **Reproducible.** `ask.lock` v2 pins the clone URL, path, ref, full commit and an `h1:` content hash. Restores (`ask install` with no arguments, `ask lock-install`) fetch the locked commit and verify the hash; names are never re-resolved remotely.
+- **Exact.** A missing ref is an error, never a fallback to `HEAD`. Fetches are grouped so each repository/ref is fetched once, even for many skills.
+- **Atomic.** Files are staged in a hidden `.ask-staging` folder inside the skills directory (same filesystem) and renamed into place; the previous version is moved aside and restored if anything fails. Failures and Ctrl-C leave no partial directories; stale staging folders are cleaned up later.
+- **Idempotent.** Same source and version is a no-op that leaves `ask.lock` untouched; a different source or version under an existing name needs `--force`.
+- **Serialized.** `ask.yaml`/`ask.lock` updates take an inter-process lock under `~/.ask/locks` (flock on Unix, exclusive lock files elsewhere). Repository cache clones have per-repository locks.
+
+`ask update` and `ask outdated` read `ask.lock`, query remotes in parallel with `git ls-remote` (no clone, no git inside installed skills) and install updates through the same pipeline.
+
+### Git hardening
+
+All git commands go through one runner: no terminal prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no askpass, SSH batch mode), repository hooks and fsmonitor disabled, no CRLF conversion, stderr captured into actionable errors. Tokens are passed only via an environment-scoped `http.<host>.extraHeader` and redacted from output. Only `https://` remotes are accepted outside tests.
+
+### Credentials
+
+Tokens are resolved at runtime and never written to disk. One rule decides which host may receive which credential: GitHub tokens (`ASK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, `gh auth token`) go only to `github.com`, `api.github.com` and `raw.githubusercontent.com`; Enterprise tokens (`GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `gh auth token --hostname`) go only to hosts trusted explicitly through the global `~/.ask/config.yaml`, `ASK_GIT_HOSTS` or the current command line; every other host gets nothing. Host matching is exact (port included), so look-alike hosts receive nothing. Tokens in old `ask.yaml` files are honoured for the current run and dropped on the next save.
+
+## Security Scanner and Trust Score
 
 ```mermaid
-graph TB
-    A[User Query] --> B[Load Config]
-    B --> C[Get Repo List]
-    C --> D[Parallel Search]
-    D --> E1[Search Topic Repos]
-    D --> E2[Search Dir Repos]
-    D --> E3[Search Registry Repos]
-    E1 --> F[GitHub API: Topics]
-    E2 --> G[GitHub API: Contents]
-    E3 --> G2[Registry: JSON Index]
-    F --> H[Combine Results]
-    G --> H
-    G2 --> H
-    H --> I[Filter by Keyword]
-    I --> J[Mark Installed]
-    J --> K[Display Table]
+graph LR
+    D[Skill dir] --> W[Walk: skip only .git]
+    W --> T{Entry type}
+    T -->|symlink| SL[FILE-SYMLINK*]
+    T -->|FIFO/device| SP[FILE-SPECIAL, never opened]
+    T -->|regular| K[Sniff content]
+    K -->|text / UTF-16| R[54 rules, line by line,<br/>long lines in windows]
+    K -->|executable| EX[FILE-EXECUTABLE-BINARY<br/>FILE-DISGUISED-BINARY]
+    K -->|archive / media| AR[Not scanned, reported]
+    R --> SUP[Suppressions:<br/>trusted config, bundled INFO, inline]
+    SUP --> RES[CheckResult: findings + suppressed]
+    RES --> REP[console / JSON / SARIF / HTML / Markdown]
+    RES --> SC[Trust score]
 ```
 
-## Skill Sources
+- One scanner backs `ask check`, `ask audit`, `ask skill score` and the install gate. Every rule has an ID, severity, category, description and remediation; see [Security Rules](security-rules.md).
+- Bypass resistance: content-based binary detection, no skipped directories other than `.git`, overlapping windows for long lines, a 64 MiB / 50,000-file budget whose overflow is CRITICAL, and per-file errors reported as findings.
+- Trust model for configuration: a `.askcheck.yaml` inside the skill is untrusted (may add rules and silence INFO only); trusted configs come from `--config`, the project root or current directory, or `~/.ask/askcheck.yaml`. Suppressed findings are always reported. The trust score ignores all suppressions.
+- Trust score = weighted mean of Security (45%), Transparency (20%), Quality (20%) and Publisher (15%, skipped when unknown). Any CRITICAL finding or a failed scan forces grade F and caps the score at 59. Grade F always blocks installation unless `--allow-untrusted`.
+- Secrets are redacted at the source, and every report renderer redacts again.
 
-### Source Types
+## Web UI Server
+
+`ask serve` (and the desktop app) embed the web UI. The browser never runs CLI logic itself: API handlers invoke the `ask` binary as a subprocess in the project root, so the web UI inherits the resolver, trust gate and lock handling.
+
+```mermaid
+graph LR
+    L[Login link ?token=] -->|session cookie| B[Browser page<br/>served by this process]
+    B -->|X-Ask-Token + same Origin| M[Middleware]
+    M --> H[Host check<br/>loopback only]
+    H --> O[Origin allowlist]
+    O --> T[API token<br/>constant-time]
+    T --> API[/api/* handlers/]
+    API -->|subprocess, 5 min timeout| CLI[ask CLI]
+```
+
+| Layer | Purpose |
+| :--- | :--- |
+| Loopback bind | Listens on `127.0.0.1` only; binds before announcing the URL |
+| Login link | `/?token=<launch token>` sets an `HttpOnly`, `SameSite=Strict` session cookie; `index.html` (which carries the API token) is served only with that cookie |
+| Host check | Rejects non-loopback `Host` headers (DNS rebinding) |
+| Origin allowlist | Exact origins of this server (or the Wails webview); anything else is rejected |
+| API token | 32 random bytes per launch, embedded in `index.html`, required in `X-Ask-Token` on every `/api/` call |
+| Security headers | Strict CSP (`'self'` only, no inline script), `frame-ancestors 'none'`, `nosniff`, COOP/CORP same-origin |
+| Handlers | JSON-only bodies up to 1 MiB, symlink-aware path containment, sanitized and redacted error `detail` |
+
+The project root is server state (no process-wide `chdir`); changing it in the UI does not create `ask.yaml`. `GET /healthz` reports `status`, `version` and `pid`, which `ask service start` uses to confirm that the process it launched is the one serving the port; `ask service stop/status` verify that the PID still belongs to an ASK service before signaling it.
+
+## Skill Sources
 
 ```mermaid
 graph TB
     Sources[Skill Sources]
-    Sources --> Registry[Registry-based]
-    Sources --> Dir[Directory-based]
-    
-    Registry --> R1[featured:<br/>awesome-agent-skills/registry]
-    
-    Dir --> D1[anthropics:<br/>skills/]
-    Dir --> D2[openai:<br/>skills/]
-    Dir --> D3[composio:<br/>awesome-claude-skills]
-    Dir --> D4[vercel:<br/>agent-skills]
-    Dir --> D5[openclaw:<br/>openclaw/skills]
-    
+    Sources --> Registry[registry: JSON index]
+    Sources --> Dir[dir: path in a Git repo]
+    Sources --> Topic[topic: GitHub search]
+    Sources --> Hub[skillhub: SkillHub API]
+
+    Registry --> R1[featured]
+    Dir --> D1[anthropics]
+    Dir --> D2[openai]
+    Dir --> D3[composio]
+    Dir --> D4[vercel]
+    Dir --> D5[openclaw]
+
     style Registry fill:#ffd93d
     style Dir fill:#90ee90
 ```
 
-### Source Discovery
-
-**Topic-based** (GitHub Topics API):
-```
-https://api.github.com/search/repositories?q=topic:agent-skill+<keyword>
-```
-
-**Directory-based** (GitHub Contents API):
-```
-https://api.github.com/repos/<owner>/<repo>/contents/<path>
-```
-
-**Registry-based** (JSON Index via GitHub Raw):
-```
-https://raw.githubusercontent.com/<owner>/<repo>/main/<path>
-```
+`dir` repositories are cloned once into `~/.ask/repos` (clone into a temp dir, rename into place, per-repository lock, re-clone on corruption) and indexed for offline search and name resolution. Remote listings use a single Git Trees API call plus parallel raw `SKILL.md` fetches; API responses, including negative ones, are cached with explicit TTLs. Registry indexes are fetched from `main` or `master`.
 
 ## File Structure
 
@@ -410,223 +244,64 @@ https://raw.githubusercontent.com/<owner>/<repo>/main/<path>
 
 ```
 my-agent-project/
-├── ask.yaml              # Configuration manifest
-├── ask.lock              # Version lock file
-├── main.py               # Your agent code
-└── .agent/
-    └── skills/           # Installed skills
-        ├── browser-use/
-        │   ├── SKILL.md
-        │   ├── scripts/
-        │   └── references/
-        └── web-surfer/
-            ├── SKILL.md
-            └── ...
+├── ask.yaml              # What you asked for (sources)
+├── ask.lock              # What was installed (commits + hashes)
+├── .askcheck.yaml        # Optional trusted scanner config
+├── .agent/
+│   └── skills/           # Central copy of installed skills
+│       ├── pdf/
+│       └── mcp-builder/
+├── .claude/skills/pdf -> ../../.agent/skills/pdf
+└── .cursor/skills/pdf -> ../../.agent/skills/pdf
 ```
 
-**Agent-Specific Paths:**
-- **Claude**: `.claude/skills/`
-- **Cursor**: `.cursor/skills/`
-- **Codex**: `.codex/skills/`
+Where symlinks are not supported, skills are copied into agent directories instead.
 
-### ASK Installation
+### User Directory
 
 ```
-/usr/local/bin/
-└── ask                   # Single binary (Go compiled)
-
-~/.cache/ask/             # Optional cache directory
-└── search-cache.db       # Search result cache
+~/.ask/
+├── config.yaml, ask.lock, skills/   # Global scope (--global)
+├── repos/                           # Repository cache + index (.locks/ inside)
+├── cache/                           # GitHub API / search cache
+├── locks/                           # Inter-process locks
+├── askcheck.yaml                    # Personal trusted scanner config (optional)
+└── ask.pid, ask.log                 # Background service
 ```
 
-## Performance Optimizations
+## Build, Test and Release
 
-### 1. Parallel Search
-
-Multiple repository sources are searched concurrently using goroutines:
-
-```go
-results := make(chan searchResult, len(repos))
-for _, repo := range repos {
-    go func(r Repo) {
-        // Search this repo
-        results <- searchRepo(r)
-    }(repo)
-}
-```
-
-**Performance Impact**: 5-10x faster than sequential search.
-
-### 2. Sparse Checkout
-
-Only download required subdirectories:
-
-```bash
-git clone --filter=blob:none --no-checkout --depth 1 <url>
-git sparse-checkout init --cone
-git sparse-checkout set <subdir>
-git checkout
-```
-
-**Performance Impact**: 10-100x faster for monorepos.
-
-### 3. Caching
-
-Search results cached for 1 hour:
-- Reduces GitHub API calls
-- Faster repeated searches
-- Prevents rate limiting
-
-### 4. Single Binary
-
-Go compiles to a single static binary:
-- No runtime dependencies
-- Fast startup time
-- Easy distribution
-
-## Security Considerations
-
-### Trust Model
-
-```mermaid
-graph TB
-    A[User Trusts] --> B[Repository Source]
-    B --> C{Verified?}
-    C -->|Official| D[anthropics, openai, MCP]
-    C -->|Community| E[GitHub Topics]
-    D --> F[Higher Trust]
-    E --> G[User Verification Needed]
-```
-
-**Security Practices**:
-1. **Read SKILL.md** before installation
-2. **Review scripts/** directory contents
-3. **Check repository stars/activity**
-4. **Use version locking** for reproducibility
-5. **Audit dependencies**
-
-### Version Locking
-
-`ask.lock` ensures reproducible installations:
-
-```yaml
-version: 1
-skills:
-  - name: browser-use
-    url: https://github.com/browser-use/browser-use
-    commit: abc123def456789...
-    version: v1.2.0
-    installed_at: 2026-01-15T08:00:00Z
-```
-
-This allows:
-- **Exact reproduction** across environments
-- **Rollback** to previous versions
-- **Audit trail** of what was installed when
-
-## Extension Points
-
-### Custom Repositories
-
-Users can add custom sources:
-
-```yaml
-repos:
-  - name: my-team
-    type: dir
-    url: my-org/internal-skills/skills
-```
-
-### Future Extensibility
-
-- **Plugin System**: Custom installers for non-Git sources
-- **Registry API**: Central skill registry
-- **Skill Templates**: More templates beyond default
-- **Hooks**: Pre/post install hooks
-- **Validation**: Skill quality checks
-
-## Testing Strategy
-
-### Unit Tests
-
-Each `internal/` package has comprehensive tests:
-- `config_test.go`: Config loading/saving
-- `git_test.go`: Git operations
-- `skill_test.go`: SKILL.md parsing
-- `deps_test.go`: Dependency resolution
-- `ui_test.go`: Progress bars
-
-### Integration Tests
-
-Command-level tests in `cmd/cmd_test.go`:
-- Test command execution
-- Verify help text
-- Check error handling
-
-### CI/CD
-
-GitHub Actions workflows:
-- **Lint**: golangci-lint, go fmt, go vet
-- **Test**: Multi-platform (Ubuntu, macOS), Go 1.25+
-- **Release**: Automated releases with goreleaser
-
-## Monitoring & Observability
-
-### Future Enhancements
-
-- **Usage Analytics** (opt-in): Most popular skills
-- **Error Reporting**: Crash reporting with consent
-- **Performance Metrics**: Installation time tracking
-
----
+- **Toolchain:** `go.mod` declares `go 1.26.0` and pins `toolchain go1.27.4`; CI reads the Go version from `go.mod`.
+- **Make targets:** `build` (`-trimpath -ldflags "-s -w"`), `test` and `coverage` (with `-race`), `lint` (golangci-lint, pinned), `vuln` (govulncheck), `sec` (gosec with audited exclusions), `check-js` (`node --check` on the web UI), `tidy-check`, and `ci`, which runs everything CI enforces.
+- **CI (`ci.yml`):** tests with `-race` on Ubuntu, macOS and Windows; lint (`go mod tidy -diff`, golangci-lint); web UI JavaScript check. `security.yml` runs `make vuln` and `make sec` on push, pull requests and weekly. All third-party actions are pinned by commit SHA.
+- **Release (`release.yml`):** a verify job checks that the tag matches `ask version` and runs the tests before GoReleaser (pinned) publishes binaries, `.deb`/`.rpm` packages, checksums and the Homebrew cask. Desktop apps are built for Linux, Windows and macOS (universal). Workflow permissions default to none and each job requests only what it needs.
+- **GitHub Action:** `.github/actions/ask-check` downloads a release for the runner (Linux/macOS, x64/ARM64), verifies it against `checksums.txt`, runs `ask check --ci`, derives its outputs from a SARIF report and can upload to Code Scanning.
 
 ## Technical Decisions
 
 ### Why Go?
 
-1. **Single Binary**: Easy distribution
-2. **Fast**: Compiled language
-3. **Concurrency**: Goroutines for parallel operations
-4. **Cross-platform**: Works on macOS, Linux, Windows
-5. **Rich Ecosystem**: Great libraries (Cobra, progressbar)
+1. **Single binary**: easy distribution, no runtime dependencies besides git
+2. **Fast**: compiled, with goroutines for parallel fetches, searches and update checks
+3. **Cross-platform**: macOS, Linux and Windows from one code base
+4. **Standard library first**: hashing, locking and HTTP security without extra dependencies
 
-### Why GitHub API?
+### Why Git (and GitHub)?
 
-1. **Ubiquitous**: Most skills already on GitHub
-2. **Free tier**: Sufficient for most users
-3. **Well-documented**: Stable API
-4. **Version control**: Built-in versioning
+1. **Ubiquitous**: most skills already live in Git repositories
+2. **Exact versions**: commits are immutable identifiers that can be pinned and verified
+3. **Efficient**: shallow, sparse, blob-less fetches download only the skill directory
 
 ### Why SKILL.md?
 
-1. **Human-readable**: Easy to review
-2. **Markdown**: Familiar format
-3. **YAML frontmatter**: Structured metadata
-4. **Extensible**: Can add more fields
-
----
-
-## Performance Benchmarks
-
-### Search Performance
-
-| Repos | Sequential | Parallel | Speedup |
-|-------|-----------|----------|---------|
-| 1     | 1.2s      | 1.2s     | 1.0x    |
-| 3     | 3.5s      | 1.4s     | 2.5x    |
-| 6     | 7.1s      | 1.5s     | 4.7x    |
-
-### Installation Performance
-
-| Method | Time | Size |
-|--------|------|------|
-| Full clone (anthropics/skills) | 12.3s | 45 MB |
-| Sparse checkout (single skill) | 1.1s | 2 MB |
-| **Speedup** | **11x** | **22x** |
+1. **Human-readable**: easy to review before installing
+2. **Standard**: follows the Agent Skills specification
+3. **Structured**: YAML frontmatter for metadata, Markdown for instructions
 
 ---
 
 For more details, see:
 - [Configuration Guide](configuration.md)
+- [Security Rules](security-rules.md)
 - [SKILL.md Format](skill-format.md)
 - [Development Guide](../CONTRIBUTING.md)

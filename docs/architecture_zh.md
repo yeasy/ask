@@ -1,10 +1,10 @@
-# ASK 架构设计
+# ASK 架构
 
-本文档详细描述了 ASK (Agent Skills Kit) 的技术架构。
+本文介绍 ASK（Agent Skills Kit，AI Agent 技能包管理器）的技术架构。
 
 ## 系统概览
 
-ASK 被设计为一个用 Go 语言编写的轻量级、快速的命令行工具，其管理 AI Agent 技能的方式类似于 Homebrew 或 npm 管理依赖项。
+ASK 是一个单一的 Go 二进制程序：它从 Git 仓库和注册表解析技能，校验后以原子方式安装到项目（或 `~/.ask`）中，再链接到每个 Agent 的技能目录。Web UI 和桌面应用调用的也是同一个 CLI。
 
 ```mermaid
 graph LR
@@ -16,348 +16,227 @@ graph LR
 
     subgraph "ASK Core"
         direction TB
-        Mgr[Skill Manager]
-        Sec[Security Audit]
-        Config[Config ask.yaml]
-        Lock[Lock ask.lock]
+        Res[Source Resolver]
+        Inst[Install Pipeline]
+        Sec[Scanner & Trust Score]
+        Config[ask.yaml]
+        Lock[ask.lock v2]
     end
 
-    subgraph "Cloud Ecosystem"
-        GitHub[GitHub / Community]
-        Official[Official Repos]
+    subgraph "Sources"
+        GitHub[GitHub / Git hosts]
+        Registry[Registries & SkillHub]
     end
 
     subgraph "Agent Environment"
         direction TB
         Project[.agent/skills/]
         Global[~/.ask/skills/]
-        Agents{Agents}
+        Agents{19 Agents}
     end
 
-    CLI --> Mgr
-    GUI --> Mgr
-    
-    Mgr <-->|Discover & Pull| GitHub
-    Mgr <-->|Discover & Pull| Official
-    
-    Mgr -->|Scan| Sec
-    Mgr <-->|Read/Write| Config
-    Mgr -->|Write| Lock
-    
-    Mgr -->|Install| Project
-    Mgr -->|Install| Global
-    
-    Project -.->|Load| Agents
-    Global -.->|Load| Agents
+    CLI --> Res
+    GUI -->|subprocess| CLI
+    Res <-->|index, trees API| GitHub
+    Res <-->|JSON API| Registry
+    Res --> Inst
+    Inst -->|exact commit| GitHub
+    Inst -->|gate| Sec
+    Inst <-->|read/write| Config
+    Inst <-->|pin & verify| Lock
+    Inst -->|atomic rename| Project
+    Inst -->|atomic rename| Global
+    Project -.->|symlinks| Agents
+    Global -.->|symlinks| Agents
 
-    style Mgr fill:#4a9eff,color:white
+    style Inst fill:#4a9eff,color:white
     style Sec fill:#ff6b6b,color:white
     style Agents fill:#90ee90,color:black
 ```
 
 ## 核心组件
 
-### 1. CLI 层 (`cmd/`)
+### 1. 命令行层（`cmd/`）
 
-命令层使用 [Cobra](https://github.com/spf13/cobra) 作为 CLI 框架。
+命令基于 [Cobra](https://github.com/spf13/cobra) 构建，每个文件对应一个命令。`ask install`、`list`、`search`、`uninstall`、`update`、`check` 和 `sync` 是 `ask skill …` / `ask repo sync` 在根级别的快捷方式。
 
-**目录结构**:
 ```
 cmd/
-├── root.go              # 根命令与配置
-├── init.go              # 项目初始化
-├── skill.go             # 技能父命令
-├── search.go            # 技能搜索
-├── install.go           # 技能安装
-├── uninstall.go         # 技能卸载
-├── update.go            # 技能更新
-├── outdated.go          # 检查过期技能
-├── list.go              # 列出已安装技能
-├── info.go              # 技能详情
-├── create.go            # 创建技能模板
-├── repo.go              # 仓库管理
-├── completion.go        # Shell 补全
-├── audit.go             # 安全审计报告
-├── benchmark.go         # 性能基准测试
-├── check.go             # 安全扫描
-├── doctor.go            # 系统诊断
-├── gui.go               # 桌面应用启动
-├── lock_install.go      # 锁定文件安装
-├── prompt.go            # 系统提示生成
-├── publish.go           # 技能发布
-├── quickstart.go        # 快速入门套件
+├── root.go              # 根命令、全局参数（--global、--offline、--log-level）、帮助
+├── skill.go, repo.go    # 父命令
+├── install.go           # 安装 / 恢复（调用 internal/installer）
+├── lock_install.go      # 严格按锁文件恢复（类似 npm ci）
+├── update.go, outdated.go
+├── uninstall.go, list.go, info.go, search.go, sync.go
+├── check.go             # 安全扫描、报告、退出码
+├── audit.go             # 已安装技能的审计
 ├── score.go             # 信任评分
-├── serve.go             # Web UI 服务
-├── service.go           # 服务管理
-├── service_unix.go      # Unix 服务支持
-├── service_windows.go   # Windows 服务支持
-├── sync.go              # 仓库同步
-├── test.go              # 技能验证测试
-├── utils.go             # 共享工具函数
-└── version.go           # 版本显示
+├── create.go, test.go, prompt.go, publish.go
+├── init.go, quickstart.go, doctor.go, benchmark.go
+├── serve.go, service*.go, gui*.go   # Web 服务器、后台服务、桌面版
+├── completion.go, version.go
+└── utils.go             # 信号处理（退出码 130）、交互确认、信任门禁参数
 ```
 
-**命令流程**:
-```mermaid
-sequenceDiagram
-    participant User
-    participant CLI
-    participant Config
-    participant Internal
+### 2. 内部包（`internal/`）
 
-    User->>CLI: ask skill install browser-use
-    CLI->>Config: Load ask.yaml
-    Config-->>CLI: Configuration loaded
-    CLI->>Internal: Execute install logic
-    Internal->>GitHub: Clone repository
-    GitHub-->>Internal: Repository downloaded
-    Internal->>Config: Update ask.yaml & ask.lock
-    Config-->>CLI: Config saved
-    CLI-->>User: Installation complete
-```
+| 包 | 职责 |
+| :--- | :--- |
+| `repository` | **来源解析器**：把任意输入转换为规范的 `Source`；仓库列举以及注册表 / SkillHub 抓取 |
+| `installer` | **安装流水线**：锁文件比对、抓取计划、校验、暂存、原子替换、链接、记录；更新检查 |
+| `git` | 统一的加固 git 执行器：精确提交的稀疏抓取、`ls-remote`、路径限制、凭据注入 |
+| `github` | 来源描述解析、GitHub API 客户端（trees、仓库信息、限流）、运行时令牌解析 |
+| `config` | `ask.yaml`、`ask.lock`（v1 与 v2）、Agent 定义、企业策略、`~/.ask/locks` |
+| `filesystem` | 内容哈希（`h1:`）、进程间文件锁、原子目录替换、安全复制（绝不复制 `.git`） |
+| `skill` | SKILL.md 解析与校验、扫描器及其规则、抑制机制、信任评分、JSON/SARIF/HTML/Markdown 报告 |
+| `cache` | 支持按条目 TTL 的 API 响应缓存；仓库克隆缓存与索引（`~/.ask/repos`） |
+| `skillhub` | SkillHub 搜索与查询客户端 |
+| `server` | Web UI 与桌面应用使用的 HTTP 服务器 |
+| `service` | 后台服务的 PID 管理与进程校验 |
+| `app` | Wails 桌面应用的胶水代码（仅桌面构建） |
+| `ui` | 进度条、日志，以及用于打印不可信文本的 `Sanitize` |
 
-### 2. 内部包 (`internal/`)
+## 来源解析
 
-#### 配置管理 (`internal/config/`)
-
-处理配置文件和锁定文件。
-
-**关键文件**:
-- `config.go`: 主配置逻辑
-- `lock.go`: 版本锁定机制
-
-**配置流程**:
-```mermaid
-graph LR
-    A[Load ask.yaml] --> B{Exists?}
-    B -->|Yes| C[Parse YAML]
-    B -->|No| D[Create Default]
-    C --> E[Merge Default Repos]
-    D --> E
-    E --> F[Return Config]
-```
-
-#### GitHub 集成 (`internal/github/`)
-
-处理 GitHub API 交互以进行技能发现。
-
-**特性**:
-- 基于主题的搜索 (GitHub topics)
-- 基于目录的搜索 (仓库子目录)
-- 结果缓存以提高性能
-
-#### Git 操作 (`internal/git/`)
-
-处理所有 Git 相关操作。
-
-**关键功能**:
-- `Clone()`: 标准 git clone
-- `SparseClone()`: 高效的子目录克隆
-- `InstallSubdir()`: 从仓库子目录安装
-- `GetLatestTag()`: 获取最新版本标签
-- `Checkout()`: 切换到指定版本
-- `GetCurrentCommit()`: 获取 commit SHA 用于锁定
-
-**稀疏检出优化的理由**:
-- **速度**: 仅下载所需文件
-- **磁盘空间**: 占用更小
-- **带宽**: 减少网络使用
-
-对于像 `anthropics/skills` 这样的 monorepo，这比完整克隆快 10-100 倍。
-
-#### 技能解析 (`internal/skill/`)
-
-解析 `SKILL.md` 文件以获取元数据。
-
-**SKILL.md 格式**:
-```yaml
----
-name: browser-use
-description: Browser automation for AI agents
-version: 1.0.0
-author: browser-use
-tags:
-  - browser
-  - automation
-dependencies:
-  - playwright
----
-
-# Browser Use
-
-技能详细说明...
-```
-
-#### 依赖解析 (`internal/deps/`)
-
-按拓扑顺序解析技能依赖。
-
-#### UI 组件 (`internal/ui/`)
-
-提供进度条和加载动画。
-
-#### 缓存 (`internal/cache/`)
-
-基于时间过期的搜索结果缓存。
-
-- **TTL**: 1小时 (可配置)
-- **存储**: 内存 (可持久化)
-
-#### 服务器 (`internal/server/`)
-
-用于 Web UI 和桌面应用的嵌入式 HTTP 服务器。
-
-**结构**:
-- `server.go`: 服务器生命周期和路由
-- `handlers_skill.go`: 技能管理 API
-- `handlers_repo.go`: 仓库管理 API
-- `handlers_system.go`: 系统配置 API
-
-#### 服务管理 (`internal/service/`)
-
-服务器的后台进程管理。
-
-**特性**:
-- PID 文件管理
-- 进程状态检查
-- 服务生命周期控制
-
-## 数据与操作生命周期
-
-下图展示了 ASK 的完整数据与操作生命周期，包括各命令对配置文件、技能存储路径的读写操作，以及与云端数据源的交互关系。
+所有指定技能的方式都经过 `repository.Resolver.Resolve`，产出一个 `Source`：类型（`git` 或 `local`）、规范克隆 URL、主机/所有者/仓库、仓库内路径、ref，以及该名称是否经远程解析。
 
 ```mermaid
-flowchart TB
-    %% 节点样式定义
-    classDef cmdGroup fill:#e3f2fd,stroke:#1565c0,stroke-width:2px,color:#0d47a1
-    classDef configNode fill:#fff9c4,stroke:#fbc02d,stroke-width:2px,color:#f57f17
-    classDef storageNode fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
-    classDef cloudNode fill:#f3e5f5,stroke:#7b1fa2,stroke-width:2px,color:#4a148c
-    classDef outputNode fill:#e0f7fa,stroke:#006064,stroke-width:2px,color:#006064
-
-    %% --- 顶层：目标环境 (Agent Environment) ---
-    subgraph Env [Agent 运行环境]
-        direction LR
-        skills_dir[".agent/skills/\n~/.ask/skills/\nAgent专用目录"]:::storageNode
-        report[安全报告 HTML]:::outputNode
-        template[SKILL.md 模板]:::outputNode
-    end
-
-    %% --- 底层：操作与资源来源 ---
-    subgraph Sources [操作与资源层]
-        direction LR
-        
-        %% 左下：CLI 命令
-        subgraph Commands [CLI 操作入口]
-            direction TB
-            
-            subgraph WriteCmds [修改类]
-                direction TB
-                install[ask skill install]
-                uninstall[ask skill uninstall]
-                update[ask skill update]
-            end
-
-            subgraph ReadCmds [查询类]
-                direction TB
-                search[ask skill search]
-                list[ask skill list]
-                info[ask skill info]
-                outdated[ask skill outdated]
-                check[ask check]
-            end
-
-            subgraph ConfigCmds [配置类]
-                direction TB
-                init[ask init]
-                repo[ask repo add/rm]
-                create[ask skill create]
-            end
-        end
-
-        %% 中下：配置与缓存
-        subgraph Core [配置核心]
-            direction TB
-            ask_yaml(ask.yaml / config.yaml):::configNode
-            ask_lock(ask.lock):::configNode
-            cache[(搜索缓存)]:::configNode
-        end
-
-        %% 右下：云端资源
-        subgraph Cloud [云端生态]
-            direction TB
-            github[GitHub API]:::cloudNode
-            git_repo[GitHub 仓库]:::cloudNode
-        end
-    end
-
-    %% --- 连线逻辑 (自底向上) ---
-
-    %% 1. 内部交互 (底层横向)
-    %% 配置读写
-    init & repo --> ask_yaml
-    install & uninstall & update --> ask_yaml & ask_lock
-    outdated --> ask_lock
-
-    %% 搜索与缓存
-    search <--> cache
-    search <--> github
-    
-    %% 2. 跨层交互 (向上流动)
-    %% 技能获取 (连接云端和本地)
-    install & update <--> git_repo
-    install & update --下载--> skills_dir
-    search -.-> git_repo
-    outdated -.-> git_repo
-
-    %% 技能管理 (直接操作本地)
-    uninstall --删除--> skills_dir
-    list & info & check --读取--> skills_dir
-    
-    %% 产物生成
-    check --> report
-    create --> template
-
-    %% 样式应用
-    class install,uninstall,update,search,list,info,outdated,check,init,repo,create cmdGroup
+graph TD
+    In[Input] --> L{Local path?}
+    L -->|./, ../, ~/, /| Local[Local directory<br/>must contain SKILL.md]
+    L -->|no| U{URL?}
+    U -->|https://, git@, github.com/| Spec[Parse URL<br/>tree/blob ref and path]
+    U -->|no| S{Contains '/'?}
+    S -->|yes| C{Configured repo name?}
+    C -->|exact, longest match| Repo[Locate skill via index or trees API]
+    C -->|no| GH[owner/repo/path@ref]
+    S -->|no| B{Exactly one match<br/>in local index?}
+    B -->|yes| Repo
+    B -->|several| Amb[Error: list candidates]
+    B -->|none| Hub[SkillHub lookup<br/>Remote = needs confirmation]
 ```
 
-**图例说明**：
-- **深蓝 (命令)**: 位于左下，操作发起点
-- **浅黄 (核心)**: 位于中下，配置与缓存层
-- **浅紫 (云端)**: 位于右下，远程资源层
-- **浅绿 (环境)**: 位于顶层，目标运行环境（Agent 技能目录）
-- **浅蓝 (产物)**: 位于顶层，生成的文件
-- **实线箭头**: 默认操作流/强依赖（自底向上）
-- **虚线箭头**: 辅助信息流/弱依赖
+它取代了早期版本中几处各自拼接 URL 的代码，那些代码可能记录下无法克隆、甚至可被攻击者抢注的 URL。只有当输入与已配置仓库的名称或 URL 完全一致时，才会安装整个仓库。缓存中过期（超过 24 小时）的仓库在使用前会通过共享的缓存克隆刷新。
 
-## 数据流
-
-### 技能安装流程
+## 安装流水线
 
 ```mermaid
 sequenceDiagram
     participant U as User
-    participant C as CLI
-    participant G as GitHub
-    participant Git as Git Ops
+    participant R as Resolver
+    participant P as Installer
+    participant G as Git
+    participant S as Scanner
     participant FS as File System
-    participant Cfg as Config
+    participant L as ask.yaml / ask.lock
 
-    U->>C: ask skill install browser-use
-    C->>Cfg: Load config
-    C->>G: Resolve skill source
-    G-->>C: Repository URL
-    C->>Git: Clone repository
-    Git->>FS: Download to .agent/skills/
-    Git-->>C: Clone complete
-    C->>FS: Parse SKILL.md
-    FS-->>C: Skill metadata
-    C->>Cfg: Update ask.yaml
-    C->>Cfg: Add to ask.lock
-    Cfg-->>C: Saved
-    C-->>U: Installation complete
+    U->>R: ask install anthropics/pdf
+    R-->>P: Source{url, path, ref}
+    P->>L: Compare with lock (no-op / conflict / pin)
+    P->>P: Enterprise policy, SkillHub confirmation
+    P->>G: Fetch once per (repo, ref): shallow, sparse, exact commit
+    G-->>P: Checkout at commit
+    P->>P: Verify path containment, SKILL.md, integrity vs lock
+    P->>FS: Copy into staging dir (.ask-staging, no .git)
+    P->>S: Trust score of the staged files
+    S-->>P: Grade (F always blocks)
+    P->>FS: Atomic rename into .agent/skills/<name>
+    P->>FS: Link into agent directories
+    P->>L: Record source and pin commit + h1 hash (under ~/.ask/locks)
+    P-->>U: Installed (exit 0) / failed (exit 1) / interrupted (exit 130)
 ```
+
+关键特性：
+
+- **可复现。** `ask.lock` v2 锁定克隆 URL、路径、ref、完整提交以及 `h1:` 内容哈希。恢复操作（不带参数的 `ask install`、`ask lock-install`）会抓取锁定的提交并校验哈希；名称永远不会被重新远程解析。
+- **精确。** ref 不存在即报错，绝不回退到 `HEAD`。抓取会按仓库/ref 分组，即使安装很多技能，每个仓库/ref 也只抓取一次。
+- **原子。** 文件先暂存在技能目录内隐藏的 `.ask-staging` 文件夹中（同一文件系统），再重命名到位；旧版本会被移到一旁，任何步骤失败都会恢复。失败或 Ctrl-C 不会留下残缺目录；过期的暂存目录会在之后被清理。
+- **幂等。** 相同来源和版本的重复安装不做任何改动，`ask.lock` 保持不变；同名但来源或版本不同时需要 `--force`。
+- **串行化。** 更新 `ask.yaml` / `ask.lock` 时会在 `~/.ask/locks` 下获取进程间锁（Unix 上使用 flock，其他平台使用独占锁文件）。仓库缓存克隆也有各自的锁。
+
+`ask update` 和 `ask outdated` 读取 `ask.lock`，并行使用 `git ls-remote` 查询远程（无需克隆，也不在已安装技能中运行 git），再通过同一条流水线安装更新。
+
+### Git 加固
+
+所有 git 命令都经由同一个执行器：不弹出终端提示（`GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、不使用 askpass、SSH 批处理模式），禁用仓库钩子和 fsmonitor，不做 CRLF 转换，并把 stderr 整理成可操作的错误信息。令牌只通过限定在环境中的 `http.<host>.extraHeader` 传递，并从输出中隐去。除测试外只接受 `https://` 远程地址。
+
+### 凭据
+
+令牌在运行时解析，绝不写入磁盘。由一条规则决定哪个主机可以拿到哪种凭据：GitHub 令牌（`ASK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN`、`gh auth token`）只发送给 `github.com`、`api.github.com` 和 `raw.githubusercontent.com`；Enterprise 令牌（`GH_ENTERPRISE_TOKEN`、`GITHUB_ENTERPRISE_TOKEN`、`gh auth token --hostname`）只发送给通过全局 `~/.ask/config.yaml`、`ASK_GIT_HOSTS` 或当前命令行明确信任的主机；其他主机一律拿不到任何凭据。主机按精确匹配（含端口），仿冒的主机名拿不到任何东西。旧版 `ask.yaml` 中的令牌只在本次运行中使用，并在下次保存时删除。
+
+## 安全扫描器与信任评分
+
+```mermaid
+graph LR
+    D[Skill dir] --> W[Walk: skip only .git]
+    W --> T{Entry type}
+    T -->|symlink| SL[FILE-SYMLINK*]
+    T -->|FIFO/device| SP[FILE-SPECIAL, never opened]
+    T -->|regular| K[Sniff content]
+    K -->|text / UTF-16| R[54 rules, line by line,<br/>long lines in windows]
+    K -->|executable| EX[FILE-EXECUTABLE-BINARY<br/>FILE-DISGUISED-BINARY]
+    K -->|archive / media| AR[Not scanned, reported]
+    R --> SUP[Suppressions:<br/>trusted config, bundled INFO, inline]
+    SUP --> RES[CheckResult: findings + suppressed]
+    RES --> REP[console / JSON / SARIF / HTML / Markdown]
+    RES --> SC[Trust score]
+```
+
+- `ask check`、`ask audit`、`ask skill score` 和安装门禁共用同一个扫描器。每条规则都有 ID、级别、分类、说明和修复建议，见[安全规则](security-rules_zh.md)。
+- 防绕过：按内容识别二进制文件；除 `.git` 外不跳过任何目录；长行以重叠窗口扫描；64 MiB / 50,000 个文件的扫描预算，超出即为 CRITICAL；单个文件的错误以发现形式报告。
+- 配置的信任模型：技能目录内的 `.askcheck.yaml` 不受信任（只能添加规则和屏蔽 INFO 规则）；受信任的配置来自 `--config`、项目根目录或当前目录，或 `~/.ask/askcheck.yaml`。被抑制的发现始终会报告。信任评分忽略一切抑制。
+- 信任评分 = 安全（45%）、透明度（20%）、质量（20%）和发布者（15%，未知时跳过）的加权平均。任何 CRITICAL 发现或扫描失败都会强制评级为 F，总分封顶 59。除非使用 `--allow-untrusted`，评级 F 始终阻止安装。
+- 密钥在扫描时即被脱敏，每个报告渲染器还会再次脱敏。
+
+## Web UI 服务器
+
+`ask serve`（以及桌面应用）内嵌了 Web UI。浏览器本身不执行任何 CLI 逻辑：API 处理器在项目根目录中以子进程方式调用 `ask`，因此 Web UI 同样经过解析器、信任门禁和锁文件处理。
+
+```mermaid
+graph LR
+    L[Login link ?token=] -->|session cookie| B[Browser page<br/>served by this process]
+    B -->|X-Ask-Token + same Origin| M[Middleware]
+    M --> H[Host check<br/>loopback only]
+    H --> O[Origin allowlist]
+    O --> T[API token<br/>constant-time]
+    T --> API[/api/* handlers/]
+    API -->|subprocess, 5 min timeout| CLI[ask CLI]
+```
+
+| 层 | 作用 |
+| :--- | :--- |
+| 仅绑定回环地址 | 只监听 `127.0.0.1`；先绑定成功再公布 URL |
+| 登录链接 | `/?token=<启动令牌>` 设置 `HttpOnly`、`SameSite=Strict` 的会话 Cookie；只有带该 Cookie 的请求才能拿到携带 API 令牌的 `index.html` |
+| Host 校验 | 拒绝非回环的 `Host` 头（防 DNS 重绑定） |
+| Origin 白名单 | 只允许本服务器自身（或 Wails WebView）的源，其他一律拒绝 |
+| API 令牌 | 每次启动生成 32 字节随机令牌，嵌入 `index.html`，每个 `/api/` 调用都必须在 `X-Ask-Token` 中携带 |
+| 安全响应头 | 严格的 CSP（仅 `'self'`，禁止内联脚本）、`frame-ancestors 'none'`、`nosniff`、COOP/CORP 同源 |
+| 处理器 | 只接受不超过 1 MiB 的 JSON 请求体；路径限制会解析符号链接；错误 `detail` 经过清理和脱敏 |
+
+项目根目录是服务器状态（不做进程级 `chdir`）；在 UI 中切换根目录不会创建 `ask.yaml`。`GET /healthz` 返回 `status`、`version` 和 `pid`，`ask service start` 据此确认正在监听端口的正是自己启动的进程；`ask service stop/status` 在发送信号前会确认该 PID 仍属于 ASK 服务。
+
+## 技能来源
+
+```mermaid
+graph TB
+    Sources[Skill Sources]
+    Sources --> Registry[registry: JSON index]
+    Sources --> Dir[dir: path in a Git repo]
+    Sources --> Topic[topic: GitHub search]
+    Sources --> Hub[skillhub: SkillHub API]
+
+    Registry --> R1[featured]
+    Dir --> D1[anthropics]
+    Dir --> D2[openai]
+    Dir --> D3[composio]
+    Dir --> D4[vercel]
+    Dir --> D5[openclaw]
+
+    style Registry fill:#ffd93d
+    style Dir fill:#90ee90
+```
+
+`dir` 类型仓库会被克隆一次到 `~/.ask/repos`（先克隆到临时目录再重命名到位，每个仓库单独加锁，损坏时重新克隆），并建立索引用于离线搜索和名称解析。远程列举只需一次 Git Trees API 调用，再并行抓取原始 `SKILL.md`；API 响应（包括“未找到”）按明确的 TTL 缓存。注册表索引从 `main` 或 `master` 分支获取。
 
 ## 文件结构
 
@@ -365,79 +244,64 @@ sequenceDiagram
 
 ```
 my-agent-project/
-├── ask.yaml              # 项目配置
-├── ask.lock              # 版本锁定文件
-├── main.py               # 你的 Agent 代码
-└── .agent/
-    └── skills/           # 已安装技能
-        ├── browser-use/
-        │   ├── SKILL.md
-        │   ├── scripts/
-        │   └── references/
-        └── web-surfer/
-            ├── SKILL.md
-            └── ...
+├── ask.yaml              # 您请求的内容（来源）
+├── ask.lock              # 实际安装的内容（提交 + 哈希）
+├── .askcheck.yaml        # 可选的受信任扫描配置
+├── .agent/
+│   └── skills/           # 已安装技能的中心副本
+│       ├── pdf/
+│       └── mcp-builder/
+├── .claude/skills/pdf -> ../../.agent/skills/pdf
+└── .cursor/skills/pdf -> ../../.agent/skills/pdf
 ```
 
-**Agent 专属路径:**
-- **Claude**: `.claude/skills/`
-- **Cursor**: `.cursor/skills/`
-- **Codex**: `.codex/skills/`
+不支持符号链接时，技能会被复制到各 Agent 目录。
 
-### ASK 安装路径
+### 用户目录
 
 ```
-/usr/local/bin/
-└── ask                   # 单一二进制文件 (Go 编译)
-
-~/.cache/ask/             # 可选缓存目录
-└── search-cache.db       # 搜索结果缓存
+~/.ask/
+├── config.yaml, ask.lock, skills/   # 全局范围（--global）
+├── repos/                           # 仓库缓存与索引（内含 .locks/）
+├── cache/                           # GitHub API / 搜索缓存
+├── locks/                           # 进程间锁
+├── askcheck.yaml                    # 个人的受信任扫描配置（可选）
+└── ask.pid, ask.log                 # 后台服务
 ```
 
-## 性能优化
+## 构建、测试与发布
 
-1. **并行搜索**: 使用 goroutines 并发扫描多个来源
-2. **稀疏检出**: 仅下载所需的子目录
-3. **缓存**: 搜索结果缓存 1 小时
-4. **单一二进制**: 无运行时依赖，启动快
+- **工具链：** `go.mod` 声明 `go 1.26.0` 并固定 `toolchain go1.27.4`；CI 从 `go.mod` 读取 Go 版本。
+- **Make 目标：** `build`（`-trimpath -ldflags "-s -w"`）、`test` 与 `coverage`（带 `-race`）、`lint`（固定版本的 golangci-lint）、`vuln`（govulncheck）、`sec`（gosec，排除项均经过审计）、`check-js`（对 Web UI 执行 `node --check`）、`tidy-check`，以及汇总 CI 全部检查的 `ci`。
+- **CI（`ci.yml`）：** 在 Ubuntu、macOS 和 Windows 上带 `-race` 运行测试；lint（`go mod tidy -diff`、golangci-lint）；Web UI JavaScript 检查。`security.yml` 在推送、拉取请求和每周定时运行 `make vuln` 和 `make sec`。所有第三方 Action 都按提交 SHA 固定。
+- **发布（`release.yml`）：** 先由 verify 任务检查标签与 `ask version` 一致并运行测试，再由固定版本的 GoReleaser 发布二进制文件、`.deb`/`.rpm` 软件包、校验和以及 Homebrew cask。桌面应用分别为 Linux、Windows 和 macOS（通用二进制）构建。工作流默认无任何权限，每个任务只申请所需权限。
+- **GitHub Action：** `.github/actions/ask-check` 为当前 runner（Linux/macOS，x64/ARM64）下载发布包，用 `checksums.txt` 校验，运行 `ask check --ci`，从 SARIF 报告中得出输出，并可上传到 Code Scanning。
 
-## 安全考量
+## 技术决策
 
-### 信任模型
+### 为什么选择 Go？
 
-```mermaid
-graph TB
-    A[User Trusts] --> B[Repository Source]
-    B --> C{Verified?}
-    C -->|Official| D[anthropics, openai, MCP]
-    C -->|Community| E[GitHub Topics]
-    D --> F[Higher Trust]
-    E --> G[User Verification Needed]
-```
+1. **单一二进制**：分发简单，除 git 外无运行时依赖
+2. **快速**：编译型语言，用 goroutine 并行抓取、搜索和检查更新
+3. **跨平台**：一套代码支持 macOS、Linux 和 Windows
+4. **优先使用标准库**：哈希、加锁和 HTTP 安全都无需额外依赖
 
-**安全实践**:
-1. 安装前阅读 `SKILL.md`
-2. 审查 `scripts/` 目录内容
-3. 检查仓库的 Star 数和活跃度
-4. 使用版本锁定确保可复现性
-5. 审计依赖项
+### 为什么选择 Git（以及 GitHub）？
 
-## 扩展性
+1. **普及**：绝大多数技能已经托管在 Git 仓库中
+2. **版本精确**：提交是不可变的标识，可以锁定和校验
+3. **高效**：浅克隆、稀疏、不下载多余 blob 的抓取只下载技能目录
 
-### 自定义仓库
+### 为什么选择 SKILL.md？
 
-用户可以添加自定义源：
-
-```yaml
-repos:
-  - name: my-team
-    type: dir
-    url: my-org/internal-skills/skills
-```
+1. **可读**：安装前便于审查
+2. **标准化**：遵循 Agent Skills 规范
+3. **结构化**：YAML frontmatter 存放元数据，Markdown 存放说明
 
 ---
 
-更多详细信息，请参阅：
+更多细节请参阅：
 - [配置指南](configuration_zh.md)
-- [SKILL.md 格式规范](skill-format_zh.md)
+- [安全规则](security-rules_zh.md)
+- [SKILL.md 格式](skill-format_zh.md)
 - [开发指南](../CONTRIBUTING.md)

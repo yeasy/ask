@@ -5,7 +5,6 @@ run:
   tests: true
 
 linters:
-
   enable:
     - govet
     - staticcheck
@@ -53,6 +52,10 @@ linters:
           severity: warning
         - name: redefines-builtin-id
           severity: warning
+
+formatters:
+  enable:
+    - gofmt
 
 issues:
   max-issues-per-linter: 0

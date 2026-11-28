@@ -9,9 +9,18 @@ updates:
     labels:
       - "dependencies"
       - "go"
+    groups:
+      golang-x:
+        patterns:
+          - "golang.org/x/*"
 
+  # Workflows pin actions by commit SHA with a `# vX.Y.Z` comment; Dependabot
+  # bumps the SHA and the comment together. The composite action under
+  # .github/actions is not scanned unless listed explicitly.
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/ask-check"
     schedule:
       interval: "weekly"
     commit-message:
@@ -19,3 +28,7 @@ updates:
     labels:
       - "dependencies"
       - "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

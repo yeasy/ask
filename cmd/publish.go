@@ -4,16 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/skill"
+	"github.com/yeasy/ask/internal/ui"
 )
 
 const (
@@ -84,30 +85,41 @@ func runPublish(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
-	validationErrors := validateSkillMeta(meta)
-	if len(validationErrors) > 0 {
-		color.Red("FAIL")
-		for _, e := range validationErrors {
-			fmt.Printf("    - %s\n", e)
+	formatOK := true
+	var formatWarnings []string
+	for _, ve := range skill.ValidateMeta(meta, filepath.Base(targetPath)) {
+		if ve.Severity == skill.SeverityCritical {
+			if formatOK {
+				color.Red("FAIL")
+			}
+			formatOK = false
+			fmt.Printf("    - %s\n", ui.Sanitize(ve.Message))
+		} else {
+			formatWarnings = append(formatWarnings, ve.Message)
 		}
-		allPassed = false
-	} else {
+	}
+	if formatOK {
 		color.Green("OK")
+	} else {
+		allPassed = false
+	}
+	for _, w := range formatWarnings {
+		fmt.Printf("    ! %s\n", ui.Sanitize(w))
 	}
 
 	// Step 3: Version check (semver)
 	fmt.Print("  Checking version (semver)... ")
 	if meta.Version == "" {
 		color.Yellow("MISSING (add version to SKILL.md frontmatter)")
-	} else if !isValidSemver(meta.Version) {
-		color.Yellow("WARN (not valid semver: %s)", meta.Version)
+	} else if !skill.IsValidSemver(meta.Version) {
+		color.Yellow("WARN (not valid semver: %s)", ui.Sanitize(meta.Version))
 	} else {
-		color.Green("OK (%s)", meta.Version)
+		color.Green("OK (%s)", ui.Sanitize(meta.Version))
 	}
 
 	// Step 4: Security scan
 	fmt.Print("  Running security scan... ")
-	result, err := skill.CheckSafety(targetPath)
+	result, err := skill.CheckSafetyWithOptions(targetPath, skill.ScanOptions{HonorInline: true})
 	if err != nil {
 		color.Red("FAIL")
 		fmt.Fprintf(os.Stderr, "    %v\n", err)
@@ -117,6 +129,9 @@ func runPublish(cmd *cobra.Command, args []string) {
 	criticals := 0
 	warnings := 0
 	for _, f := range result.Findings {
+		if !f.IsSecurity() {
+			continue // format problems were reported above
+		}
 		switch f.Severity {
 		case skill.SeverityCritical:
 			criticals++
@@ -128,8 +143,8 @@ func runPublish(cmd *cobra.Command, args []string) {
 	if criticals > 0 {
 		color.Red("FAIL (%d critical)", criticals)
 		for _, f := range result.Findings {
-			if f.Severity == skill.SeverityCritical {
-				fmt.Printf("    - %s: %s (%s:%d)\n", f.RuleID, f.Description, f.File, f.Line)
+			if f.Severity == skill.SeverityCritical && f.IsSecurity() {
+				fmt.Printf("    - %s: %s (%s:%d)\n", ui.Sanitize(f.RuleID), ui.Sanitize(f.Description), ui.Sanitize(f.File), f.Line)
 			}
 		}
 		allPassed = false
@@ -174,17 +189,18 @@ func runPublish(cmd *cobra.Command, args []string) {
 
 	// Step 8: Check git tag
 	fmt.Print("  Checking git tag... ")
+	tag := releaseTag(meta.Version)
 	if meta.Version != "" {
 		tagCtx, tagCancel := context.WithTimeout(context.Background(), publishGitTimeout)
 		defer tagCancel()
-		tagCmd := exec.CommandContext(tagCtx, "git", "-C", targetPath, "tag", "-l", "v"+meta.Version)
+		tagCmd := exec.CommandContext(tagCtx, "git", "-C", targetPath, "tag", "-l", "--", tag)
 		tagOutput, tagErr := tagCmd.Output()
 		if tagErr != nil {
 			color.Yellow("SKIP (not a git repo)")
 		} else if strings.TrimSpace(string(tagOutput)) == "" {
-			color.Yellow("MISSING (run: git tag v%s)", meta.Version)
+			color.Yellow("MISSING (run: git tag %s)", ui.Sanitize(tag))
 		} else {
-			color.Green("OK (v%s)", meta.Version)
+			color.Green("OK (%s)", ui.Sanitize(tag))
 		}
 	} else {
 		color.Yellow("SKIP (no version)")
@@ -197,7 +213,7 @@ func runPublish(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
-	color.Green("✓ Skill '%s' is ready for publishing!\n", meta.Name)
+	color.Green("✓ Skill '%s' is ready for publishing!\n", ui.Sanitize(meta.Name))
 
 	// Generate registry entry
 	entry := generateRegistryEntry(meta, targetPath, gitRemote)
@@ -229,7 +245,7 @@ func runPublish(cmd *cobra.Command, args []string) {
 	fmt.Println("Next steps:")
 	fmt.Println("  1. Push your skill to a public GitHub repository")
 	if meta.Version != "" {
-		fmt.Printf("  2. Tag your release: git tag v%s && git push --tags\n", meta.Version)
+		fmt.Printf("  2. Tag your release: git tag %s && git push --tags\n", ui.Sanitize(tag))
 	}
 	fmt.Println("  3. Submit to registry: https://github.com/yeasy/awesome-agent-skills")
 }
@@ -247,22 +263,27 @@ type registryEntry struct {
 	InstallCmd  string   `json:"install_cmd"`
 }
 
+// releaseTag returns the git tag for a version, adding a "v" prefix only if missing.
+func releaseTag(version string) string {
+	if version == "" || strings.HasPrefix(version, "v") {
+		return version
+	}
+	return "v" + version
+}
+
 func generateRegistryEntry(meta *skill.Meta, skillPath, gitRemote string) registryEntry {
 	source := filepath.Base(skillPath)
 	skillURL := ""
 	installCmd := "ask install " + meta.Name
 
-	if gitRemote != "" {
-		owner := parseOwnerFromRemote(gitRemote)
-		if owner != "" {
-			source = owner
+	if remote, ok := parseGitRemote(gitRemote); ok {
+		source = remote.owner
+		skillURL = remote.webURL()
+		if remote.host == "github.com" {
+			installCmd = "ask install " + remote.owner + "/" + remote.repo
+		} else {
+			installCmd = "ask install " + skillURL
 		}
-		skillURL = gitRemote
-		skillURL = strings.TrimSuffix(skillURL, ".git")
-		if strings.HasPrefix(skillURL, "git@github.com:") {
-			skillURL = "https://github.com/" + strings.TrimPrefix(skillURL, "git@github.com:")
-		}
-		installCmd = "ask install " + strings.TrimPrefix(skillURL, "https://github.com/")
 	}
 
 	category := "general"
@@ -304,41 +325,54 @@ func getGitRemote(path string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func parseOwnerFromRemote(remote string) string {
-	if strings.HasPrefix(remote, "git@github.com:") {
-		parts := strings.SplitN(strings.TrimPrefix(remote, "git@github.com:"), "/", 2)
-		if len(parts) > 0 {
-			return parts[0]
+// gitRemote is a parsed git remote with credentials removed.
+type gitRemote struct {
+	host, owner, repo string
+}
+
+func (r gitRemote) webURL() string {
+	return "https://" + r.host + "/" + r.owner + "/" + r.repo
+}
+
+// parseGitRemote parses https://[user[:token]@]host/owner/repo[.git],
+// ssh://git@host[:port]/owner/repo[.git] and scp-like git@host:owner/repo[.git]
+// remotes. Any userinfo (which may hold a token) is discarded.
+func parseGitRemote(remote string) (gitRemote, bool) {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		return gitRemote{}, false
+	}
+	var host, path string
+	if strings.Contains(remote, "://") {
+		u, err := url.Parse(remote)
+		if err != nil || u.Hostname() == "" {
+			return gitRemote{}, false
 		}
+		host, path = strings.ToLower(u.Hostname()), u.Path
+	} else if at := strings.Index(remote, "@"); at >= 0 && strings.Contains(remote[at:], ":") {
+		rest := remote[at+1:]
+		colon := strings.Index(rest, ":")
+		host, path = strings.ToLower(rest[:colon]), rest[colon+1:]
+	} else {
+		return gitRemote{}, false
 	}
-	remote = strings.TrimSuffix(remote, ".git")
-	remote = strings.TrimPrefix(remote, "https://github.com/")
-	remote = strings.TrimPrefix(remote, "http://github.com/")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return gitRemote{}, false
+	}
+	repo := strings.TrimSuffix(parts[len(parts)-1], ".git")
+	owner := strings.Join(parts[:len(parts)-1], "/")
+	return gitRemote{host: host, owner: owner, repo: repo}, true
+}
+
+// parseOwnerFromRemote returns the owner (user or organization) of a remote.
+func parseOwnerFromRemote(remote string) string {
+	if r, ok := parseGitRemote(remote); ok {
+		return r.owner
+	}
+	remote = strings.TrimSuffix(strings.TrimSpace(remote), ".git")
 	parts := strings.SplitN(remote, "/", 2)
-	if len(parts) > 0 {
-		return parts[0]
-	}
-	return ""
-}
-
-var semverRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$`)
-
-func isValidSemver(v string) bool {
-	return semverRe.MatchString(v)
-}
-
-func validateSkillMeta(meta *skill.Meta) []string {
-	var validationErrors []string
-	if meta == nil {
-		return []string{"failed to parse SKILL.md metadata"}
-	}
-	if meta.Name == "" {
-		validationErrors = append(validationErrors, "name is required in SKILL.md frontmatter")
-	}
-	if meta.Description == "" {
-		validationErrors = append(validationErrors, "description is required in SKILL.md frontmatter")
-	}
-	return validationErrors
+	return parts[0]
 }
 
 func init() {

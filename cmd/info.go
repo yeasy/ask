@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/filesystem"
 	"github.com/yeasy/ask/internal/skill"
 )
 
@@ -31,6 +33,10 @@ Use --global to check global skills.`,
 			}
 		}
 
+		if err := config.ValidateSkillName(skillName); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 		skillsDir, err := config.GetSkillsDirByScope(global)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -63,6 +69,12 @@ Use --global to check global skills.`,
 			Path         string   `json:"path"`
 			Scope        string   `json:"scope"`
 			Files        []string `json:"files,omitempty"`
+			Source       string   `json:"source,omitempty"`
+			Ref          string   `json:"ref,omitempty"`
+			Commit       string   `json:"commit,omitempty"`
+			Integrity    string   `json:"integrity,omitempty"`
+			// Verified is "ok", "modified" or "unknown" (no hash in ask.lock).
+			Verified string `json:"verified,omitempty"`
 		}
 
 		info := SkillInfo{
@@ -85,6 +97,25 @@ Use --global to check global skills.`,
 				info.Author = meta.Author
 				info.Dependencies = meta.Dependencies
 				info.Tags = meta.Tags
+			}
+		}
+
+		// Provenance from ask.lock, and verification of the installed files.
+		if lf, lerr := config.LoadLockFileByScope(global); lerr == nil {
+			if e := lf.GetEntry(skillName); e != nil {
+				info.Source = e.URL
+				if e.Path != "" {
+					info.Source = strings.TrimSuffix(e.URL, ".git") + "/" + e.Path
+				}
+				info.Ref, info.Commit, info.Integrity = e.Ref, e.Commit, e.Integrity
+				info.Verified = "unknown"
+				if e.Integrity != "" {
+					if h, herr := filesystem.HashDir(skillPath); herr == nil && h == e.Integrity {
+						info.Verified = "ok"
+					} else {
+						info.Verified = "modified"
+					}
+				}
 			}
 		}
 
@@ -135,6 +166,26 @@ Use --global to check global skills.`,
 		} else {
 			if !skill.FindSkillMD(skillPath) {
 				fmt.Println("  No SKILL.md found.")
+			}
+		}
+
+		if info.Source != "" {
+			fmt.Println()
+			fmt.Printf("  Source:      %s\n", info.Source)
+			if info.Ref != "" {
+				fmt.Printf("  Ref:         %s\n", info.Ref)
+			}
+			if info.Commit != "" {
+				fmt.Printf("  Commit:      %s\n", info.Commit)
+			}
+			if info.Integrity != "" {
+				fmt.Printf("  Integrity:   %s\n", info.Integrity)
+			}
+			switch info.Verified {
+			case "ok":
+				fmt.Println("  Verified:    files match ask.lock")
+			case "modified":
+				fmt.Println("  Verified:    files DIFFER from ask.lock (modified locally; `ask lock-install` restores them)")
 			}
 		}
 

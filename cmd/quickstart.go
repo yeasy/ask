@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/installer"
+	"github.com/yeasy/ask/internal/repository"
 )
 
 // Skill packs for quickstart
@@ -16,15 +17,17 @@ var skillPacks = []struct {
 	Description string
 	Skills      []string
 }{
+	// Explicit repository paths (verified to exist in anthropics/skills), so
+	// packs do not depend on configured repository names or the local index.
 	{
 		Name:        "essentials",
-		Description: "Essential skills for any agent (browser-use, pdf, filesystem)",
-		Skills:      []string{"anthropics/browser-use", "anthropics/pdf", "anthropics/filesystem"},
+		Description: "Document essentials for any agent (pdf, docx, xlsx)",
+		Skills:      []string{"anthropics/skills/skills/pdf", "anthropics/skills/skills/docx", "anthropics/skills/skills/xlsx"},
 	},
 	{
 		Name:        "developer",
-		Description: "Developer productivity skills (code-review, git-helper, testing)",
-		Skills:      []string{"anthropics/code-review", "anthropics/git-helper", "anthropics/testing"},
+		Description: "Developer productivity skills (mcp-builder, webapp-testing, skill-creator)",
+		Skills:      []string{"anthropics/skills/skills/mcp-builder", "anthropics/skills/skills/webapp-testing", "anthropics/skills/skills/skill-creator"},
 	},
 }
 
@@ -78,48 +81,57 @@ If no pack is specified, lists all available packs.`,
 			os.Exit(1)
 		}
 
-		// Ensure initialized
-		if !ensureInitialized() {
-			return
-		}
-
 		global, _ := cmd.Flags().GetBool("global")
 		agents, _ := cmd.Flags().GetStringSlice("agent")
 
-		cfg, err := config.LoadConfig()
+		// Ensure initialized
+		if !global && !ensureInitialized() {
+			os.Exit(1)
+		}
+
+		cfg, err := config.LoadConfigByScope(global)
 		if err != nil {
 			def := config.DefaultConfig()
 			cfg = &def
 		}
 
+		ctx, stop := signalContext()
+		defer stop()
 		opts := installer.InstallOptions{
-			Global: global,
-			Agents: agents,
-			Config: cfg,
+			Global:  global,
+			Agents:  agents,
+			Config:  cfg,
+			Context: ctx,
 		}
+		trustOptions(cmd, &opts)
 
 		fmt.Printf("Installing %s pack (%d skills)...\n\n", selectedPack.Name, len(selectedPack.Skills))
 
-		var succeeded, failed int
-		for _, skillInput := range selectedPack.Skills {
-			err := installer.Install(skillInput, opts)
+		resolver := repository.NewResolver(cfg)
+		var reqs []installer.Request
+		failed := 0
+		for _, input := range selectedPack.Skills {
+			src, err := resolver.Resolve(ctx, input)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "  ✗ Failed: %s (%v)\n", skillInput, err)
+				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", input, err)
 				failed++
-			} else {
-				fmt.Printf("  ✓ Installed: %s\n", skillInput)
-				succeeded++
+				continue
 			}
+			reqs = append(reqs, installer.Request{Source: src, Input: input})
 		}
-
-		fmt.Printf("\nDone! %d installed, %d failed.\n", succeeded, failed)
-		if succeeded > 0 {
-			fmt.Println("\nUse 'ask list' to see installed skills.")
+		// Skills from the same repository are fetched with a single clone.
+		failed += printOutcomes(installer.InstallMany(reqs, opts), nil, true)
+		exitIfInterrupted(ctx)
+		if failed > 0 {
+			fmt.Fprintf(os.Stderr, "%d of %d skills in the %s pack failed to install.\n", failed, len(selectedPack.Skills), selectedPack.Name)
+			os.Exit(1)
 		}
+		fmt.Println("\nUse 'ask list' to see installed skills.")
 	},
 }
 
 func init() {
 	rootCmd.AddCommand(quickstartCmd)
 	quickstartCmd.Flags().StringSliceP("agent", "a", []string{}, "Target agent(s)")
+	registerTrustFlags(quickstartCmd)
 }

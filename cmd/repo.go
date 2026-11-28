@@ -2,13 +2,11 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -16,25 +14,14 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/git"
 	"github.com/yeasy/ask/internal/github"
 	"github.com/yeasy/ask/internal/repository"
 	"github.com/yeasy/ask/internal/ui"
 )
 
-const (
-	maxResponseBodySize = 5 * 1024 * 1024 // 5MB
-	repoHTTPTimeout     = 10 * time.Second
-)
-
-var (
-	githubAPIBaseURL = "https://api.github.com"
-	githubHTTPClient = &http.Client{Timeout: repoHTTPTimeout}
-)
-
-type githubRepoContent struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-}
+// repoValidateTimeout bounds the remote validation done by `repo add`.
+const repoValidateTimeout = 30 * time.Second
 
 // repoCmd represents the repo command
 var repoCmd = &cobra.Command{
@@ -53,48 +40,63 @@ var repoCmd = &cobra.Command{
 
 // repoAddCmd represents the repo add command
 var repoAddCmd = &cobra.Command{
-	Use:   "add <owner/repo|URL>",
+	Use:   "add <owner/repo[/path]|URL>",
 	Short: "Add a skill repository",
 	Long: `Add a GitHub repository as a skill source.
-Format: owner/repo or full URL
+Format: owner/repo, owner/repo/path/to/skills, or a full https:// URL.
+
+The repository is named "owner/repo" (use --name to choose another name).
+Access tokens are never stored: for private repositories, provide
+credentials via GITHUB_TOKEN / GH_TOKEN or ` + "`gh auth login`" + `.
 
 Examples:
   ask repo add anthropics/skills
-  ask repo add browser-use/browser-use
-  ask repo add openai/skills`,
+  ask repo add https://github.com/openai/skills
+  ask repo add my-org/agent-skills --private`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		input := args[0]
+		baseURL, _ := cmd.Flags().GetString("base-url")
+		private, _ := cmd.Flags().GetBool("private")
+		name, _ := cmd.Flags().GetString("name")
+		if token, _ := cmd.Flags().GetString("token"); token != "" {
+			// Never persisted: use it for this process only.
+			ui.Warn("--token is used for this command only and is not saved; export GITHUB_TOKEN (or run `gh auth login`) for later commands")
+			_ = os.Setenv("ASK_GITHUB_TOKEN", token)
+		}
 
-		// Parse username/repo format
-		parts := strings.Split(input, "/")
-		if len(parts) < 2 {
-			fmt.Fprintln(os.Stderr, "Error: Invalid format. Use: owner/repo")
+		spec, err := github.ParseSpec(input)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\nUse: ask repo add owner/repo[/path] or a full https:// URL\n", err)
+			os.Exit(1)
+		}
+		if spec.Ref != "" {
+			fmt.Fprintln(os.Stderr, "Error: repositories are tracked at their default branch; remove the @version suffix")
+			os.Exit(1)
+		}
+		if baseURL != "" {
+			if !strings.HasPrefix(baseURL, "https://") {
+				fmt.Fprintln(os.Stderr, "Error: --base-url must be an https:// URL (e.g. https://ghe.example.com/api/v3)")
+				os.Exit(1)
+			}
+			if spec.IsGitHub() && !github.LooksLikeURL(input) {
+				spec.Host = github.EnterpriseHost(baseURL)
+			}
+		}
+
+		ui.Debug(fmt.Sprintf("Validating repository %s...", spec.Slug()))
+		detectedPath, err := validateSkillsRepo(spec, private)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
 
-		owner := parts[0]
-		repo := parts[1]
-
-		// Optional path within repo (if more than 2 parts)
-		path := ""
-		if len(parts) > 2 {
-			path = strings.Join(parts[2:], "/")
-		}
-
-		ui.Debug(fmt.Sprintf("Validating repository %s/%s...", owner, repo))
-
-		// Validate repository exists and is a valid skills repo
-		valid, repoType, detectedPath := validateSkillsRepo(owner, repo, path)
-		if !valid {
-			fmt.Fprintln(os.Stderr, "Error: Repository does not appear to be a valid skills repository.")
-			fmt.Fprintln(os.Stderr, "A valid skills repo should contain:")
-			fmt.Fprintln(os.Stderr, "  - A 'skills/' directory with skill folders, or")
-			fmt.Fprintln(os.Stderr, "  - Skills directly at root with SKILL.md files")
+		unlock, err := config.LockScope(context.Background(), false)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-
-		// Load or create config
+		defer unlock()
 		cfg, err := config.LoadConfig()
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -106,68 +108,65 @@ Examples:
 			}
 		}
 
-		// Create repo entry
-		repoName := repo
-		repoURL := fmt.Sprintf("%s/%s", owner, repo)
+		repoURL := spec.Slug()
+		if !spec.IsGitHub() && baseURL == "" {
+			repoURL = strings.TrimSuffix(spec.CloneURL(), ".git")
+		}
 		if detectedPath != "" {
-			repoURL = fmt.Sprintf("%s/%s/%s", owner, repo, detectedPath)
+			repoURL += "/" + detectedPath
+		}
+		if name == "" {
+			name = spec.Slug()
 		}
 
-		// Check if repo already exists
+		// Duplicate detection by canonical repository + path, then by name.
+		newSpec := spec
+		newSpec.Subdir = detectedPath
 		for _, r := range cfg.Repos {
-			if r.URL == repoURL || r.Name == repoName {
-				ui.Warn(fmt.Sprintf("Repo '%s' already exists.", repoName))
+			if r.Type != "dir" {
+				continue
+			}
+			if existing, err := repository.RepoSpec(r); err == nil && existing.RepoKey() == newSpec.RepoKey() && existing.Subdir == newSpec.Subdir {
+				ui.Warn(fmt.Sprintf("Repository %s is already configured as '%s'.", repoURL, r.Name))
 				return
 			}
 		}
-
-		// Get private repo flags
-		token, _ := cmd.Flags().GetString("token")
-		baseURL, _ := cmd.Flags().GetString("base-url")
-		private, _ := cmd.Flags().GetBool("private")
-
-		// Auto-detect token from gh auth if private and no token provided
-		if private && token == "" {
-			token = detectGHToken()
+		if cfg.FindRepo(name) != nil {
+			fmt.Fprintf(os.Stderr, "Error: a repository named '%s' already exists; choose another with --name\n", name)
+			os.Exit(1)
 		}
 
-		// Add repo
-		newRepo := config.Repo{
-			Name:    repoName,
-			Type:    repoType,
+		cfg.Repos = append(cfg.Repos, config.Repo{
+			Name:    name,
+			Type:    "dir",
 			URL:     repoURL,
-			Token:   token,
 			BaseURL: baseURL,
 			Private: private,
-		}
-		cfg.Repos = append(cfg.Repos, newRepo)
-
+		})
+		cfg.EnableDefaultRepo(name)
 		if err := cfg.Save(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
 			os.Exit(1)
 		}
+		unlock()
 
-		fmt.Printf("✓ Added repo '%s' (type: %s)\n", repoName, repoType)
+		fmt.Printf("✓ Added repo '%s' (type: dir)\n", name)
 		fmt.Printf("  URL: %s\n", repoURL)
+		fmt.Printf("  Install its skills with: ask install %s/<skill>\n", name)
 
-		// Handle --sync flag
-		if sync, _ := cmd.Flags().GetBool("sync"); sync {
-			fmt.Printf("Syncing repo '%s'...\n", repoName)
-			// Trigger sync command logic
-			// Locate the executable
+		if doSync, _ := cmd.Flags().GetBool("sync"); doSync {
+			fmt.Printf("Syncing repo '%s'...\n", name)
 			exe, err := os.Executable()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to locate executable for sync: %v\n", err)
 				return
 			}
-
-			// We can run sync in foreground here since user explicitly asked for it
-			syncCmd := exec.Command(exe, "repo", "sync", repoName)
+			// #nosec G204 -- re-invokes this binary with a validated repo name.
+			syncCmd := exec.Command(exe, "repo", "sync", "--", name)
 			syncCmd.Stdout = os.Stdout
 			syncCmd.Stderr = os.Stderr
 			if err := syncCmd.Run(); err != nil {
-				fmt.Fprintf(os.Stderr, "Error syncing repo: %v\n", err)
-				// Don't exit 1, as add was successful
+				fmt.Fprintf(os.Stderr, "Error syncing repo: %v (run `ask repo sync %s` to retry)\n", err, name)
 			}
 		} else {
 			fmt.Println("Run 'ask repo sync' to download content.")
@@ -222,21 +221,22 @@ Examples:
 			_, _ = fmt.Fprintln(w, "NAME\tTYPE\tSTARS\tURL")
 			_, _ = fmt.Fprintln(w, "----\t----\t-----\t---")
 			for _, r := range cfg.Repos {
-				// Build full GitHub URL
-				var fullURL string
-				var stars string
-				if r.Type == "topic" {
-					fullURL = fmt.Sprintf("https://github.com/topics/%s", r.URL)
-					stars = "-" // Topics don't have star counts
-				} else {
-					fullURL = fmt.Sprintf("https://github.com/%s", r.URL)
-					// Use cached star count
-					repoName := buildRepoName(r.URL)
-					if cachedStars, ok := starCache[repoName]; ok && cachedStars > 0 {
-						stars = fmt.Sprintf("%d", cachedStars)
-					} else {
-						stars = "-"
+				fullURL, stars := r.URL, "-"
+				switch r.Type {
+				case "topic":
+					fullURL = "https://github.com/topics/" + r.URL
+				case "dir":
+					if spec, err := repository.RepoSpec(r); err == nil {
+						fullURL = "https://" + spec.Host + "/" + spec.Slug()
+						if spec.Subdir != "" {
+							fullURL += "/tree/HEAD/" + spec.Subdir
+						}
 					}
+					if cachedStars, ok := starCache[cache.DirName(repository.CacheName(r))]; ok && cachedStars > 0 {
+						stars = fmt.Sprintf("%d", cachedStars)
+					}
+				case "registry":
+					fullURL = "https://github.com/" + r.URL
 				}
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.Name, r.Type, stars, fullURL)
 			}
@@ -341,137 +341,72 @@ Examples:
 	},
 }
 
-func githubAPIURL(path string) string {
-	return strings.TrimRight(githubAPIBaseURL, "/") + path
+// validateSkillsRepo checks that the repository exists and contains skills,
+// returning the directory skills live under ("" = root or mixed). It costs
+// one git-trees API call on github.com; other hosts are checked with
+// git ls-remote.
+func validateSkillsRepo(spec github.Spec, private bool) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), repoValidateTimeout)
+	defer cancel()
+
+	if !spec.IsGitHub() {
+		var creds *git.Credentials
+		if private {
+			creds = github.CredentialsFor(spec.Host)
+		}
+		if _, err := git.RemoteRefs(ctx, spec.CloneURL(), creds); err != nil {
+			return "", fmt.Errorf("cannot access %s: %w (for private repositories set GH_ENTERPRISE_TOKEN or run `gh auth login --hostname %s`)", spec.CloneURL(), err, spec.Host)
+		}
+		ui.Warn("Skill layout is not verified for non-GitHub hosts; run `ask repo sync` to index it.")
+		return spec.Subdir, nil
+	}
+
+	dirs, err := github.ListSkillDirs(ctx, spec.Owner, spec.Repo, "")
+	if err != nil {
+		var rl *github.RateLimitError
+		if errors.As(err, &rl) {
+			return "", err
+		}
+		if github.IsNotFound(err) {
+			return "", fmt.Errorf("repository %s was not found on GitHub (check the name; for private repositories set GITHUB_TOKEN or run `gh auth login`)", spec.Slug())
+		}
+		return "", fmt.Errorf("could not inspect %s: %w", spec.Slug(), err)
+	}
+	return detectSkillsPath(dirs, spec.Subdir, spec.Slug())
 }
 
-func fetchRepoContents(owner, repo, path string) ([]githubRepoContent, error) {
-	apiPath := fmt.Sprintf("/repos/%s/%s/contents", url.PathEscape(owner), url.PathEscape(repo))
-	if path != "" {
-		segments := strings.Split(strings.Trim(path, "/"), "/")
-		escapedSegments := make([]string, 0, len(segments))
-		for _, segment := range segments {
-			if segment == "" {
-				continue
+// detectSkillsPath picks the base directory for a repository given the
+// directories that contain SKILL.md.
+func detectSkillsPath(dirs []string, requested, slug string) (string, error) {
+	under := func(base string) int {
+		n := 0
+		for _, d := range dirs {
+			if base == "" || d == base || strings.HasPrefix(d, base+"/") {
+				n++
 			}
-			escapedSegments = append(escapedSegments, url.PathEscape(segment))
 		}
-		if len(escapedSegments) > 0 {
-			apiPath += "/" + strings.Join(escapedSegments, "/")
+		return n
+	}
+	if requested != "" {
+		if under(requested) == 0 {
+			return "", fmt.Errorf("%s/%s contains no skills (no SKILL.md files found under it)", slug, requested)
 		}
+		return requested, nil
 	}
-
-	req, err := http.NewRequest(http.MethodGet, githubAPIURL(apiPath), nil)
-	if err != nil {
-		return nil, err
+	if len(dirs) == 0 {
+		return "", fmt.Errorf("%s does not look like a skills repository: no SKILL.md files found. A skills repository has skill folders (each with a SKILL.md), at the root or under skills/", slug)
 	}
-	if token := github.GetTokenForRepo(config.Repo{}); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := githubHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %d", resp.StatusCode)
-	}
-
-	var contents []githubRepoContent
-	if err := json.NewDecoder(limitedBody).Decode(&contents); err != nil {
-		return nil, err
-	}
-
-	return contents, nil
-}
-
-func hasSkillManifest(contents []githubRepoContent) bool {
-	for _, item := range contents {
-		if item.Type == "file" && strings.EqualFold(item.Name, "SKILL.md") {
-			return true
+	for _, candidate := range []string{"skills", "src"} {
+		if n := under(candidate); n > 0 && n == len(dirs) {
+			return candidate, nil
 		}
 	}
-	return false
-}
-
-func directoryLooksLikeSkills(owner, repo, basePath string, contents []githubRepoContent) bool {
-	if hasSkillManifest(contents) {
-		return true
+	// Mixed layout: keep the root. Report the common parent if there is one.
+	parent := path.Dir(dirs[0])
+	if parent != "." && under(parent) == len(dirs) && len(dirs) > 1 {
+		return parent, nil
 	}
-
-	for _, item := range contents {
-		if item.Type != "dir" {
-			continue
-		}
-		childPath := item.Name
-		if basePath != "" {
-			childPath = basePath + "/" + item.Name
-		}
-		childContents, err := fetchRepoContents(owner, repo, childPath)
-		if err != nil {
-			continue
-		}
-		if hasSkillManifest(childContents) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// validateSkillsRepo checks if a GitHub repo is a valid skills repository
-func validateSkillsRepo(owner, repo, path string) (bool, string, string) {
-	// First, check if the repo exists
-	req, err := http.NewRequest(http.MethodGet, githubAPIURL(fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))), nil)
-	if err != nil {
-		return false, "", ""
-	}
-	if token := github.GetTokenForRepo(config.Repo{}); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	req.Header.Set("User-Agent", "ask-cli")
-
-	resp, err := githubHTTPClient.Do(req)
-	if err != nil {
-		return false, "", ""
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode != http.StatusOK {
-		return false, "", ""
-	}
-
-	// Check for common skills directory patterns
-	pathsToCheck := []string{}
-	if path != "" {
-		pathsToCheck = append(pathsToCheck, path)
-	} else {
-		pathsToCheck = append(pathsToCheck, "skills", "src", "")
-	}
-
-	for _, p := range pathsToCheck {
-		contents, err := fetchRepoContents(owner, repo, p)
-		if err != nil {
-			continue
-		}
-		if directoryLooksLikeSkills(owner, repo, p, contents) {
-			return true, "dir", p
-		}
-	}
-
-	return false, "", ""
+	return "", nil
 }
 
 // repoRemoveCmd represents the repo remove command
@@ -482,6 +417,12 @@ var repoRemoveCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	Run: func(_ *cobra.Command, args []string) {
 		name := args[0]
+		unlock, err := config.LockScope(context.Background(), false)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		defer unlock()
 		cfg, err := config.LoadConfig()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
@@ -504,6 +445,8 @@ var repoRemoveCmd = &cobra.Command{
 		}
 
 		cfg.Repos = newRepos
+		// Remember removed built-in defaults so they are not re-added on load.
+		cfg.DisableDefaultRepo(name)
 		if err := cfg.Save(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
 			os.Exit(1)
@@ -517,20 +460,10 @@ func init() {
 	rootCmd.AddCommand(repoCmd)
 	repoCmd.AddCommand(repoAddCmd)
 	repoAddCmd.Flags().Bool("sync", false, "sync repository immediately after adding")
-	repoAddCmd.Flags().String("token", "", "authentication token for private repositories")
-	repoAddCmd.Flags().String("base-url", "", "GitHub Enterprise API base URL")
-	repoAddCmd.Flags().Bool("private", false, "mark repository as private (auto-detects gh auth token)")
+	repoAddCmd.Flags().String("name", "", "name for the repository (default: owner/repo)")
+	repoAddCmd.Flags().String("token", "", "access token for this command only (never stored; prefer GITHUB_TOKEN or `gh auth login`)")
+	repoAddCmd.Flags().String("base-url", "", "GitHub Enterprise API base URL (e.g. https://ghe.example.com/api/v3)")
+	repoAddCmd.Flags().Bool("private", false, "private repository: authenticate from the first request (token from GITHUB_TOKEN/GH_TOKEN or gh auth)")
 	repoCmd.AddCommand(repoListCmd)
 	repoCmd.AddCommand(repoRemoveCmd)
-}
-
-// detectGHToken attempts to get a GitHub token from the gh CLI
-func detectGHToken() string {
-	ctx, cancel := context.WithTimeout(context.Background(), repoHTTPTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "auth", "token").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }

@@ -2,6 +2,7 @@ package skillhub
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,67 +86,99 @@ func TestSearch_APIError(t *testing.T) {
 	}
 }
 
-func TestResolve_Success(t *testing.T) {
+func TestLookup_StructuredAPI(t *testing.T) {
 	tests := []struct {
-		name    string
-		body    string
-		wantURL string
-		wantErr bool
+		name     string
+		body     string
+		ctype    string
+		wantURL  string
+		wantHint string
+		wantErr  bool
 	}{
 		{
-			name:    "href pattern",
-			body:    `<a href="https://github.com/owner/repo">GitHub</a>`,
-			wantURL: "https://github.com/owner/repo",
+			name:     "repo with path fragment",
+			body:     `{"skill":{"name":"pdf","slug":"anthropics-skills-pdf","repo_url":"https://github.com/anthropics/skills#skills-pdf"}}`,
+			wantURL:  "https://github.com/anthropics/skills",
+			wantHint: "skills-pdf",
 		},
 		{
-			name:    "repoUrl JSON pattern",
-			body:    `{"repoUrl":"https://github.com/owner/repo2"}`,
-			wantURL: "https://github.com/owner/repo2",
+			name:    "repo root",
+			body:    `{"skill":{"name":"tool","slug":"o-tool","repo_url":"https://github.com/o/tool.git"}}`,
+			wantURL: "https://github.com/o/tool",
 		},
-		{
-			name:    "escaped repoUrl pattern",
-			body:    `\"repoUrl\":\"https://github.com/owner/repo3\"`,
-			wantURL: "https://github.com/owner/repo3",
-		},
-		{
-			name:    "href with fragment",
-			body:    `<a href="https://github.com/owner/repo#readme">GitHub</a>`,
-			wantURL: "https://github.com/owner/repo",
-		},
-		{
-			name:    "no GitHub URL",
-			body:    `<html><body>No links here</body></html>`,
-			wantErr: true,
-		},
+		{name: "non-github host", body: `{"skill":{"slug":"x","repo_url":"https://evil.example/o/r"}}`, wantErr: true},
+		{name: "credentials in URL", body: `{"skill":{"slug":"x","repo_url":"https://u:p@github.com/o/r"}}`, wantErr: true},
+		{name: "deep path instead of repo", body: `{"skill":{"slug":"x","repo_url":"https://github.com/o/r/tree/main/x"}}`, wantErr: true},
+		{name: "missing skill", body: `{}`, wantErr: true},
+		{name: "html instead of json", body: `<a href="https://github.com/o/r">x</a>`, ctype: "text/html", wantErr: true},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !strings.HasPrefix(r.URL.Path, "/skills/") {
+				if r.URL.Path != "/api/v1/skills/test-skill" {
 					t.Errorf("unexpected path: %s", r.URL.Path)
 				}
-				w.Header().Set("Content-Type", "text/html")
+				ct := tt.ctype
+				if ct == "" {
+					ct = "application/json"
+				}
+				w.Header().Set("Content-Type", ct)
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer srv.Close()
 
 			c := &Client{HTTPClient: srv.Client(), BaseURL: srv.URL}
-			gotURL, err := c.Resolve("test-skill")
-
+			d, err := c.Lookup("test-skill")
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("expected error, got URL %q", gotURL)
+					t.Errorf("expected error, got %+v", d)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("Resolve failed: %v", err)
+				t.Fatalf("Lookup failed: %v", err)
 			}
-			if gotURL != tt.wantURL {
-				t.Errorf("got URL %q, want %q", gotURL, tt.wantURL)
+			if d.RepoURL != tt.wantURL || d.PathHint != tt.wantHint {
+				t.Errorf("got (%q, %q), want (%q, %q)", d.RepoURL, d.PathHint, tt.wantURL, tt.wantHint)
+			}
+			if u, err := c.Resolve("test-skill"); err != nil || u != tt.wantURL {
+				t.Errorf("Resolve = %q, %v", u, err)
 			}
 		})
+	}
+}
+
+func TestFindByName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/skills/o-unique":
+			_, _ = w.Write([]byte(`{"skill":{"name":"unique","slug":"o-unique","repo_url":"https://github.com/o/r#skills-unique"}}`))
+		case strings.HasPrefix(r.URL.Path, "/api/v1/skills/"):
+			w.WriteHeader(http.StatusNotFound)
+		case r.URL.Path == "/api/search/quick":
+			switch r.URL.Query().Get("q") {
+			case "unique":
+				_, _ = w.Write([]byte(`{"skills":[{"name":"unique","slug":"o-unique","author":"o"},{"name":"unique-ish","slug":"z"}]}`))
+			case "dup":
+				_, _ = w.Write([]byte(`{"skills":[{"name":"dup","slug":"a-dup","author":"a"},{"name":"dup","slug":"b-dup","author":"b"}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"skills":[]}`))
+			}
+		}
+	}))
+	defer srv.Close()
+	c := &Client{HTTPClient: srv.Client(), BaseURL: srv.URL}
+
+	d, err := c.FindByName("unique")
+	if err != nil || d.Slug != "o-unique" || d.PathHint != "skills-unique" {
+		t.Fatalf("FindByName(unique) = %+v, %v", d, err)
+	}
+	if _, err := c.FindByName("dup"); err == nil || !strings.Contains(err.Error(), "a-dup") || !strings.Contains(err.Error(), "b-dup") {
+		t.Fatalf("ambiguous names must list candidates, got %v", err)
+	}
+	if _, err := c.FindByName("typo-name"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
 
@@ -156,7 +189,7 @@ func TestValidateResolvedURL(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "valid GitHub URL", url: "https://github.com/owner/repo", wantErr: false},
-		{name: "valid GitHub URL with path", url: "https://github.com/owner/repo/tree/main/path", wantErr: false},
+		{name: "GitHub URL with extra path", url: "https://github.com/owner/repo/tree/main/path", wantErr: true},
 		{name: "HTTP not HTTPS", url: "http://github.com/owner/repo", wantErr: true},
 		{name: "not github.com", url: "https://evil.com/owner/repo", wantErr: true},
 		{name: "no repo path", url: "https://github.com/owner", wantErr: true},

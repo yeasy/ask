@@ -7,17 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
+	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/git"
 	"github.com/yeasy/ask/internal/github"
 	"github.com/yeasy/ask/internal/skill"
 	"github.com/yeasy/ask/internal/skillhub"
+	"github.com/yeasy/ask/internal/ui"
 )
-
-// gitCloneTimeout is the maximum time allowed for a git clone operation.
-const gitCloneTimeout = 5 * time.Minute
 
 // FetchSkills returns a list of skills available in the given repository
 func FetchSkills(repo config.Repo) ([]github.Repository, error) {
@@ -25,24 +23,26 @@ func FetchSkills(repo config.Repo) ([]github.Repository, error) {
 	case "topic":
 		return github.SearchTopic(repo.URL, "")
 	case "dir":
-		// Try git-based discovery first (recursive and more reliable for deep structures)
-		skills, err := FetchSkillsViaGit(repo)
-		if err == nil && len(skills) > 0 {
+		// Prefer the local cache clone (no API rate limits, finds nested skills).
+		skills, gitErr := FetchSkillsViaGit(repo)
+		if gitErr == nil && len(skills) > 0 {
 			return skills, nil
 		}
-
-		// Fallback to API if git failed (e.g. no git installed) or found nothing
-		parts := strings.Split(repo.URL, "/")
-		if len(parts) >= 2 {
-			owner := parts[0]
-			name := parts[1]
-			path := ""
-			if len(parts) >= 3 {
-				path = strings.Join(parts[2:], "/")
-			}
-			return github.SearchDir(owner, name, path)
+		spec, err := RepoSpec(repo)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("invalid repository URL format: %s", repo.URL)
+		if !spec.IsGitHub() {
+			if gitErr != nil {
+				return nil, gitErr
+			}
+			return skills, nil
+		}
+		apiSkills, apiErr := github.SearchDir(spec.Owner, spec.Repo, spec.Subdir)
+		if apiErr != nil && gitErr != nil {
+			return nil, fmt.Errorf("%w (git: %v)", apiErr, gitErr)
+		}
+		return apiSkills, apiErr
 	case "registry":
 		return FetchSkillsFromRegistry(repo.URL, "")
 	case "skillhub":
@@ -52,49 +52,65 @@ func FetchSkills(repo config.Repo) ([]github.Repository, error) {
 	}
 }
 
-// FetchSkillsViaGit clones a repo and discovers skills locally (no API needed)
+// FetchSkillsViaGit discovers skills in a "dir" repository from its clone in
+// the local repository cache (~/.ask/repos), cloning or refreshing it first
+// when missing or stale. Only one clone is made per repository, shared with
+// `ask repo sync` and name resolution.
 func FetchSkillsViaGit(repo config.Repo) ([]github.Repository, error) {
 	if repo.Type != "dir" {
 		return nil, fmt.Errorf("git fetch only supports 'dir' type repos")
 	}
-
-	parts := strings.Split(repo.URL, "/")
-	if len(parts) < 2 {
-		return nil, fmt.Errorf("invalid repository URL format: %s", repo.URL)
-	}
-
-	owner := parts[0]
-	repoName := parts[1]
-	subPath := ""
-	if len(parts) > 2 {
-		subPath = strings.Join(parts[2:], "/")
-	}
-
-	cloneURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, repoName)
-
-	// Create temp dir
-	tempDir, err := os.MkdirTemp("", "ask-discovery-*")
+	spec, err := RepoSpec(repo)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create temp dir: %w", err)
+		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(tempDir) }()
-
-	// Clone repo with timeout to prevent indefinite hangs
-	cloneCtx, cloneCancel := context.WithTimeout(context.Background(), gitCloneTimeout)
-	defer cloneCancel()
-	if err := git.Clone(cloneCtx, cloneURL, tempDir); err != nil {
-		return nil, fmt.Errorf("failed to clone repo: %w", err)
+	rc, err := cache.NewReposCache()
+	if err != nil {
+		return nil, err
 	}
-
-	// Scan for skills recursively
-	return ScanSkills(tempDir, subPath, owner, repoName)
+	name := CacheName(repo)
+	if !rc.HasRepo(name) || (!config.IsOffline() && rc.IsStale(name, cacheStaleAfter)) {
+		if config.IsOffline() {
+			return nil, fmt.Errorf("repository %q is not cached and ask is offline; run `ask repo sync %s` when online", repo.Name, repo.Name)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), git.CloneTimeout)
+		defer cancel()
+		var creds *git.Credentials
+		if repo.Private {
+			creds = github.CredentialsFor(spec.Host)
+		}
+		url := spec.CloneURL()
+		err := rc.CloneOrPullAuth(ctx, url, name, creds)
+		if err != nil && creds == nil && git.IsAuthError(err) {
+			if creds = github.CredentialsFor(spec.Host); creds != nil {
+				err = rc.CloneOrPullAuth(ctx, url, name, creds)
+			}
+		}
+		if err != nil {
+			if !rc.HasRepo(name) {
+				return nil, fmt.Errorf("clone %s: %w", spec.Slug(), err)
+			}
+			ui.Debug(fmt.Sprintf("refresh of %q failed, using cached copy: %v", name, err))
+		} else if err := rc.MarkSynced(name, url); err != nil {
+			ui.Debug(fmt.Sprintf("could not update repository index: %v", err))
+		}
+	}
+	return ScanSkills(rc.RepoPath(name), spec.Subdir, spec.Owner, spec.Repo)
 }
 
 // ScanSkills scans a directory recursively for skills
 func ScanSkills(baseDir, subPath, owner, repoName string) ([]github.Repository, error) {
 	baseSearchPath := baseDir
 	if subPath != "" {
-		baseSearchPath = filepath.Join(baseDir, subPath)
+		// Resolve symlinks and require the search root to stay inside baseDir.
+		p, err := git.ContainedPath(baseDir, subPath)
+		if err != nil {
+			return nil, err
+		}
+		baseSearchPath = p
+		if resolved, err := filepath.EvalSymlinks(baseDir); err == nil {
+			baseDir = resolved
+		}
 	}
 
 	// Helper to create a repository entry from a skill path

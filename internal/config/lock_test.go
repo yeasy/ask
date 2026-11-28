@@ -294,8 +294,8 @@ func TestLoadLockFile_Nonexistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error for nonexistent file, got %v", err)
 	}
-	if lf.Version != 1 {
-		t.Fatalf("expected Version=1, got %d", lf.Version)
+	if lf.Version != LockVersion {
+		t.Fatalf("expected Version=%d, got %d", LockVersion, lf.Version)
 	}
 	if len(lf.Skills) != 0 {
 		t.Fatalf("expected empty skills, got %d", len(lf.Skills))
@@ -376,8 +376,8 @@ func TestLoadLockFileByScope_Global(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadLockFileByScope(true) failed: %v", err)
 	}
-	if loaded.Version != 1 {
-		t.Fatalf("expected Version=1, got %d", loaded.Version)
+	if loaded.Version != LockVersion {
+		t.Fatalf("expected Version=%d, got %d", LockVersion, loaded.Version)
 	}
 	if len(loaded.Skills) != 0 {
 		t.Fatalf("expected 0 skills, got %d", len(loaded.Skills))

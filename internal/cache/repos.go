@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/yeasy/ask/internal/filesystem"
+	"github.com/yeasy/ask/internal/git"
 )
 
 // ReposCache manages local git repository cache for skill discovery
@@ -52,6 +52,14 @@ func NewReposCache() (*ReposCache, error) {
 	return &ReposCache{baseDir: baseDir}, nil
 }
 
+// NewReposCacheAt returns a cache rooted at dir (used by tests and tools).
+func NewReposCacheAt(dir string) (*ReposCache, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("failed to create repos cache dir: %w", err)
+	}
+	return &ReposCache{baseDir: dir}, nil
+}
+
 // GetReposCacheDir returns the repos cache directory path
 func GetReposCacheDir() string {
 	homeDir, err := os.UserHomeDir()
@@ -72,45 +80,112 @@ func (c *ReposCache) HasRepo(repoName string) bool {
 	return fi.Mode()&os.ModeSymlink == 0
 }
 
+// MarkSynced records a successful sync of one repository in the index
+// (URL and last-sync time), preserving all other entries.
+func (c *ReposCache) MarkSynced(repoName, repoURL string) error {
+	return c.SaveIndexWithStars(nil, map[string]string{repoName: repoURL}, map[string]bool{repoName: true})
+}
+
 // IsStale checks if a repository's cache is older than the ttl
 func (c *ReposCache) IsStale(repoName string, ttl time.Duration) bool {
 	infos, err := c.LoadIndex()
 	if err != nil {
 		return true
 	}
+	name := sanitizeRepoName(repoName)
 	for _, info := range infos {
-		if info.Name == repoName {
+		if info.Name == repoName || info.Name == name {
 			return time.Since(info.LastSyncedAt) > ttl
 		}
 	}
 	return true
 }
 
-// CloneOrPull clones a repo if not exists, or pulls if exists
+// cacheLockTimeout bounds how long a sync waits for another process that is
+// updating the same cached repository.
+const cacheLockTimeout = 5 * time.Minute
+
+// RepoPath returns the on-disk path of a cached repository.
+func (c *ReposCache) RepoPath(repoName string) string {
+	return filepath.Join(c.baseDir, sanitizeRepoName(repoName))
+}
+
+func (c *ReposCache) lockPath(name string) string {
+	return filepath.Join(c.baseDir, ".locks", name+".lock")
+}
+
+// CloneOrPull clones a repo if not cached, or updates it to the remote's
+// default branch head. It is safe against concurrent ask processes (per-repo
+// file lock) and against interruption: new clones are made in a temporary
+// directory and renamed into place, and a cached copy that cannot be updated
+// (corrupt, partial, or pointing at a different URL) is re-cloned.
 func (c *ReposCache) CloneOrPull(ctx context.Context, repoURL, repoName string) error {
-	repoPath := filepath.Join(c.baseDir, sanitizeRepoName(repoName))
+	return c.CloneOrPullAuth(ctx, repoURL, repoName, nil)
+}
 
-	if _, err := os.Stat(repoPath); os.IsNotExist(err) {
-		// Validate URL scheme to prevent cloning arbitrary local paths
-		if !strings.HasPrefix(repoURL, "https://") {
-			return fmt.Errorf("repository URL must use HTTPS: %s", repoURL)
-		}
-		// Clone with depth=1 for speed
-		cmd := exec.CommandContext(ctx, "git", "clone", "--depth=1", "--", repoURL, repoPath)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("git clone failed: %w\nOutput: %s", err, string(output))
-		}
-		return nil
+// CloneOrPullAuth is CloneOrPull with optional credentials for private repositories.
+func (c *ReposCache) CloneOrPullAuth(ctx context.Context, repoURL, repoName string, creds *git.Credentials) error {
+	if err := git.ValidateRemoteURL(repoURL); err != nil {
+		return fmt.Errorf("repository URL must use HTTPS: %w", err)
 	}
-
-	// Pull latest
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "pull", "--ff-only")
-	output, err := cmd.CombinedOutput()
+	name := sanitizeRepoName(repoName)
+	lockCtx, cancel := context.WithTimeout(ctx, cacheLockTimeout)
+	defer cancel()
+	unlock, err := filesystem.Lock(lockCtx, c.lockPath(name))
 	if err != nil {
-		return fmt.Errorf("git pull failed: %w\nOutput: %s", err, string(output))
+		return err
 	}
-	return nil
+	defer unlock()
+
+	repoPath := filepath.Join(c.baseDir, name)
+	if fi, err := os.Lstat(repoPath); err == nil {
+		if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+			err := updateCachedRepo(ctx, repoPath, repoURL, creds)
+			if err == nil {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return err
+			}
+		}
+		// Unusable cache entry: fall through and replace it with a fresh clone.
+	}
+	return c.freshClone(ctx, repoURL, name, creds)
+}
+
+// updateCachedRepo moves a shallow cached clone to the remote HEAD.
+// `pull --ff-only` cannot be used: an older shallow commit is not an
+// ancestor of a newly fetched shallow commit, so the merge would be refused.
+func updateCachedRepo(ctx context.Context, repoPath, repoURL string, creds *git.Credentials) error {
+	origin, err := git.Run(ctx, repoPath, nil, "remote", "get-url", "origin")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(origin) != repoURL {
+		return fmt.Errorf("cached repository points at %s, not %s", strings.TrimSpace(origin), repoURL)
+	}
+	if _, err := git.Run(ctx, repoPath, creds, "fetch", "--quiet", "--no-tags", "--depth", "1", "origin", "HEAD"); err != nil {
+		return err
+	}
+	if _, err := git.Run(ctx, repoPath, creds, "reset", "--quiet", "--hard", "FETCH_HEAD"); err != nil {
+		return err
+	}
+	_, err = git.Run(ctx, repoPath, nil, "clean", "-qffdx")
+	return err
+}
+
+// freshClone clones into a temporary sibling directory and atomically swaps
+// it into place, so an interrupted clone never leaves a partial cache entry.
+func (c *ReposCache) freshClone(ctx context.Context, repoURL, name string, creds *git.Credentials) error {
+	tmp, err := os.MkdirTemp(c.baseDir, ".tmp-"+name+"-")
+	if err != nil {
+		return fmt.Errorf("create temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	if _, err := git.Fetch(ctx, git.FetchOptions{URL: repoURL, Dest: tmp, Auth: creds}); err != nil {
+		return fmt.Errorf("clone %s: %w", repoURL, err)
+	}
+	return filesystem.ReplaceDir(tmp, filepath.Join(c.baseDir, name))
 }
 
 // ListSkills lists all skills in a cached repo
@@ -172,7 +247,7 @@ func (c *ReposCache) SearchSkills(keyword string) ([]SkillEntry, error) {
 	}
 
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 
@@ -192,6 +267,10 @@ func (c *ReposCache) SearchSkills(keyword string) ([]SkillEntry, error) {
 	return results, nil
 }
 
+// DirName returns the on-disk directory name used for a configured repository
+// name (e.g. "owner/repo" -> "owner-repo").
+func DirName(repoName string) string { return sanitizeRepoName(repoName) }
+
 // GetCachedRepos returns list of cached repo names
 func (c *ReposCache) GetCachedRepos() []string {
 	var repos []string
@@ -200,7 +279,8 @@ func (c *ReposCache) GetCachedRepos() []string {
 		return repos
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && entry.Name() != ".git" {
+		// Skip internal entries (.locks, in-progress .tmp-* clones).
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
 			repos = append(repos, entry.Name())
 		}
 	}
@@ -292,6 +372,14 @@ func extractDescription(skillMDPath string) string {
 // not left permanently stale. A repo present in starCounts is also treated as
 // synced, since a fresh star count can only come from a successful sync.
 func (c *ReposCache) SaveIndexWithStars(starCounts map[string]int, urls map[string]string, synced map[string]bool) error {
+	lockCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	unlock, err := filesystem.Lock(lockCtx, c.lockPath("index"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	indexPath := filepath.Join(c.baseDir, "index.json")
 	repos := c.GetCachedRepos()
 

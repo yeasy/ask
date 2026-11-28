@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -14,46 +15,50 @@ import (
 
 // installCmd represents the install command
 var installCmd = &cobra.Command{
-	Use:               "install [url...]",
+	Use:               "install [source...]",
 	Aliases:           []string{"add", "i"},
 	ValidArgsFunction: completeSkillNames,
 	Short:             "Install one or more skills from git repositories",
-	Long: `Download and install skills into agent-specific directories. 
-You can provide full git URLs or GitHub shorthands (owner/repo).
-You can also specify versions: owner/repo@v1.0.0
+	Long: `Download and install skills into agent-specific directories.
 
-If no arguments are provided, it will attempt to restore skills from ask.lock or ask.yaml in the current directory.
+A source can be:
+  owner/repo                         a repository whose root is a skill
+  owner/repo/path/to/skill           a skill directory inside a repository
+  owner/repo/path@v1.2.0             a specific tag, branch or full commit SHA
+  https://github.com/owner/repo/tree/<ref>/path   a GitHub browser URL
+  <repo>/<skill>                     a skill in a configured repository (ask repo list)
+  <skill>                            a skill name from the local index (ask repo sync);
+                                     names found only on SkillHub require confirmation
+  ./path/to/skill                    a local directory
+
+Installed skills are recorded in ask.yaml and pinned in ask.lock (exact commit
+and content hash). With no arguments, skills are restored from ask.lock
+(or ask.yaml when there is no lock file).
+
+Installing a skill that is already installed from the same source is a no-op.
+Installing a different source or version under an existing name fails unless
+--force is given.
 
 Use --agent (-a) to specify target agents (e.g., claude, cursor, codex).
-Multiple agents can be specified by repeating the flag.
-If no agent is specified, skills are installed to .agent/skills/ by default.`,
-	Example: `  # Install from GitHub shorthand
+If no agent is specified, skills are installed to .agent/skills/ and linked
+into detected agent directories.`,
+	Example: `  # Install a skill from a configured repository
   ask skill install anthropics/pdf
-  
+
+  # Install by explicit path, pinned to a tag
+  ask skill install anthropics/skills/skills/pdf@v1.0.0
+
   # Restore skills from ask.lock or ask.yaml
   ask skill install
 
   # Install to specific agents
   ask skill install pdf --agent claude --agent cursor
-  ask skill install pdf -a claude -a cursor
-  
-  # Install globally for an agent
-  ask skill install pdf --agent claude --global
-  
-  # Install multiple skills at once
-  ask skill install pdf docx mcp-builder
-  
-  # Install specific version
-  ask skill install browser-use/browser-use@v0.1.0
-  
-  # Install from subdirectory
-  ask skill install anthropics/skills/skills/pdf
-  
-  # Install from GitHub browser URL
+
+  # Install from a GitHub browser URL
   ask skill install https://github.com/anthropics/skills/tree/main/skills/pdf
-  
-  # Install from full URL
-  ask skill install https://github.com/browser-use/browser-use.git`,
+
+  # Replace an installed skill with another source or version
+  ask skill install anthropics/skills/skills/pdf@v2.0.0 --force`,
 	Args: cobra.MinimumNArgs(0), // Allow 0 args to support restoring from lock/yaml
 	Run:  runInstall,
 }
@@ -67,13 +72,8 @@ func runInstall(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
-	// Check for global flag
 	global, _ := cmd.Flags().GetBool("global")
-
-	// Get agent targets
 	agents, _ := cmd.Flags().GetStringSlice("agent")
-
-	// Validate agent names
 	for _, agent := range agents {
 		if !config.IsValidAgent(agent) {
 			fmt.Fprintf(os.Stderr, "Error: Unknown agent '%s'. Supported agents: %s\n",
@@ -85,17 +85,13 @@ func runInstall(cmd *cobra.Command, args []string) {
 	// Ensure project is initialized for non-global, non-agent-specific operations
 	if !global && len(agents) == 0 {
 		if !ensureInitialized() {
-			return
+			os.Exit(1)
 		}
 	}
 
-	// Track installation results
-	var succeeded, failed []string
-
-	// Pre-process args to separate skills and agents
+	// Separate positional agent names (when --agent was given) from sources.
 	var skillArgs []string
 	agentFlagChanged := cmd.Flags().Changed("agent")
-
 	for _, arg := range args {
 		if agentFlagChanged && config.IsValidAgent(arg) {
 			agents = append(agents, arg)
@@ -104,295 +100,176 @@ func runInstall(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	// If no skills specified and no repo flag, try to restore from lock file or config file
-	repoFlag, _ := cmd.Flags().GetString("repo")
-	if len(skillArgs) == 0 && repoFlag == "" {
-		// Only try restore if not in global mode (unless we want to support global restore later)
-		// For now, let's support restore in local context primarily
-
-		// 1. Try ask.lock first
-		lockFile, err := config.LoadLockFile()
-		if err == nil && len(lockFile.Skills) > 0 {
-			fmt.Printf("Restoring %d skills from ask.lock...\n", len(lockFile.Skills))
-			for _, s := range lockFile.Skills {
-				// Use the URL from lock file as it contains the specific version/commit info if available
-				// Or construct it from Name/Source?
-				// The lock file stores: Name, URL, Version, Commit.
-				// We should ideally use the URL or Name@Version if possible.
-				// For now, using Name should trigger resolution, but might not be exact version
-				// if we don't handle version pinning in install logic yet.
-				// But wait, the lock file URL is what we want to re-install.
-				if s.URL != "" {
-					skillArgs = append(skillArgs, s.URL)
-				} else {
-					skillArgs = append(skillArgs, s.Name)
-				}
-			}
-		} else {
-			// 2. Try ask.yaml
-			cfg, err := config.LoadConfig()
-			if err == nil {
-				count := 0
-				// Add from new skills_info
-				for _, s := range cfg.SkillsInfo {
-					skillArgs = append(skillArgs, s.Name)
-					count++
-				}
-				// Add from legacy skills list if not duplicate
-				seen := make(map[string]bool, len(skillArgs))
-				for _, existing := range skillArgs {
-					seen[existing] = true
-				}
-				for _, s := range cfg.Skills {
-					if !seen[s] {
-						skillArgs = append(skillArgs, s)
-						seen[s] = true
-						count++
-					}
-				}
-
-				if count > 0 {
-					fmt.Printf("Restoring %d skills from ask.yaml...\n", count)
-				}
-			}
-		}
-
-		if len(skillArgs) == 0 {
-			fmt.Fprintln(os.Stderr, "No skills specified and no ask.lock or ask.yaml found with skills.")
-			os.Exit(1)
-		}
-	}
-
-	// Load config
-	cfg, err := config.LoadConfig()
+	cfg, err := config.LoadConfigByScope(global)
 	if err != nil {
 		def := config.DefaultConfig()
 		cfg = &def
 	}
 
-	var expandedArgs []string
-	// Check for repo flag
-	repoName, _ := cmd.Flags().GetString("repo")
+	ctx, stop := signalContext()
+	defer stop()
 
-	// If repo flag is set, fetch skills from that repo
-	if repoName != "" {
-		// Find the repo in config
-		var targetRepo *config.Repo
-		for i := range cfg.Repos {
-			if cfg.Repos[i].Name == repoName {
-				targetRepo = &cfg.Repos[i]
-				break
-			}
-		}
+	force, _ := cmd.Flags().GetBool("force")
+	yes, _ := cmd.Flags().GetBool("yes")
+	opts := installer.InstallOptions{
+		Global:  global,
+		Agents:  agents,
+		Config:  cfg,
+		Force:   force,
+		Yes:     yes,
+		Confirm: confirmFunc(),
+		Context: ctx,
+	}
+	trustOptions(cmd, &opts)
 
-		if targetRepo == nil {
-			fmt.Fprintf(os.Stderr, "Error: Repository '%s' not found in configuration. Use 'ask repo list' to see available repositories.\n", repoName)
+	repoFlag, _ := cmd.Flags().GetString("repo")
+	if len(skillArgs) == 0 && repoFlag == "" {
+		failed := restoreSkills(ctx, opts, false)
+		exitIfInterrupted(ctx)
+		if failed > 0 {
 			os.Exit(1)
 		}
+		return
+	}
 
-		fmt.Printf("Fetching skills from repo '%s'...\n", repoName)
+	resolver := repository.NewResolver(cfg)
+	var reqs []installer.Request
+	var earlier []string
 
-		var repos []github.Repository
-		var err error
-
-		if targetRepo.Type == "dir" {
-			repos, err = repository.FetchSkillsViaGit(*targetRepo)
-		} else {
-			repos, err = repository.FetchSkills(*targetRepo)
+	if repoFlag != "" {
+		repo := cfg.FindRepo(repoFlag)
+		if repo == nil {
+			fmt.Fprintf(os.Stderr, "Error: Repository '%s' not found in configuration. Use 'ask repo list' to see available repositories.\n", repoFlag)
+			os.Exit(1)
 		}
-
+		repoReqs, err := repoRequests(ctx, *repo, skillArgs)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to fetch skills from repo '%s': %v\n", repoName, err)
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-
-		if len(repos) == 0 {
-			fmt.Printf("No skills found in repo '%s'\n", repoName)
-			return
-		}
-
-		// Filter skills if args provided
-		if len(skillArgs) > 0 {
-			for _, wanted := range skillArgs {
-				found := false
-				for _, r := range repos {
-					if r.Name == wanted {
-						expandedArgs = append(expandedArgs, r.HTMLURL)
-						found = true
-						break
-					}
-				}
-				if !found {
-					fmt.Fprintf(os.Stderr, "Warning: Skill '%s' not found in repo '%s'\n", wanted, repoName)
-					failed = append(failed, wanted)
-				}
-			}
-		} else {
-			// Install all skills from repo
-			fmt.Printf("Found %d skills in repo '%s'. Queueing all for installation...\n", len(repos), repoName)
-			for _, r := range repos {
-				expandedArgs = append(expandedArgs, r.HTMLURL)
-			}
-		}
+		reqs = repoReqs
 	} else {
-		// Existing logic for mixed args (repo matched or skill matched)
 		for _, input := range skillArgs {
 			if len(input) > maxInputLength {
-				fmt.Fprintf(os.Stderr, "Error: Input '%s...' is too long (max %d chars)\n", input[:20], maxInputLength)
-				failed = append(failed, input)
+				fmt.Fprintf(os.Stderr, "✗ %s...: input is too long (max %d characters)\n", input[:20], maxInputLength)
+				earlier = append(earlier, input[:20]+"...")
 				continue
 			}
-
-			// Check if input matches a configured repository name
-			var targetRepo *config.Repo
-			for i := range cfg.Repos {
-				r := &cfg.Repos[i]
-				if r.Name == input {
-					targetRepo = r
-					break
-				}
-				if strings.Contains(r.URL, input) {
-					if strings.HasPrefix(r.URL, input) || strings.Contains(r.URL, "/"+input) {
-						targetRepo = r
-						break
-					}
-				}
-			}
-
-			if targetRepo != nil {
-				fmt.Printf("Fetching skills from repo '%s'...\n", input)
-
-				var repos []github.Repository
-				var err error
-
-				if targetRepo.Type == "dir" {
-					repos, err = repository.FetchSkillsViaGit(*targetRepo)
-					if err != nil {
-						// Fallback to API-based fetch
-						repos, err = repository.FetchSkills(*targetRepo)
-					}
-				} else {
-					repos, err = repository.FetchSkills(*targetRepo)
-				}
-
+			// A whole configured repository: exact name or exact URL only.
+			if repo := matchRepoExactly(cfg, input); repo != nil {
+				repoReqs, err := repoRequests(ctx, *repo, nil)
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "Failed to fetch skills from repo '%s': %v\n", input, err)
-					failed = append(failed, input)
+					fmt.Fprintf(os.Stderr, "✗ %s: %v\n", input, err)
+					earlier = append(earlier, input)
 					continue
 				}
-
-				if len(repos) == 0 {
-					fmt.Printf("No skills found in repo '%s'\n", input)
-					continue
-				}
-
-				fmt.Printf("Found %d skills in repo '%s'. Queueing for installation...\n", len(repos), input)
-				for _, r := range repos {
-					expandedArgs = append(expandedArgs, r.HTMLURL)
-				}
-			} else {
-				expandedArgs = append(expandedArgs, input)
+				reqs = append(reqs, repoReqs...)
+				continue
 			}
+			src, err := resolver.Resolve(ctx, input)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", input, err)
+				earlier = append(earlier, input)
+				continue
+			}
+			if src.Origin != "" && src.Origin != "URL" && src.Origin != "GitHub" {
+				fmt.Printf("Resolved %s → %s (via %s)\n", input, src.Display(), src.Origin)
+			}
+			reqs = append(reqs, installer.Request{Source: src, Input: input})
 		}
 	}
 
-	// Enterprise policy enforcement
-	if cfg.Enterprise != nil {
-		// Enforce lock file requirement
-		if cfg.Enterprise.RequireLock {
-			lockFile, lockErr := config.LoadLockFile()
-			if lockErr != nil || len(lockFile.Skills) == 0 {
-				fmt.Fprintln(os.Stderr, "Enterprise policy: ask.lock is required. Run 'ask lock-install' instead.")
-				os.Exit(1)
-			}
-		}
-
-		// Enforce allowed sources
-		if len(cfg.Enterprise.AllowedSources) > 0 {
-			var blocked []string
-			for _, input := range expandedArgs {
-				if !config.IsSourceAllowed(input, cfg.Enterprise.AllowedSources) {
-					blocked = append(blocked, input)
-				}
-			}
-			if len(blocked) > 0 {
-				fmt.Fprintf(os.Stderr, "Enterprise policy: the following sources are not allowed:\n")
-				for _, b := range blocked {
-					fmt.Fprintf(os.Stderr, "  - %s\n", b)
-				}
-				fmt.Fprintf(os.Stderr, "Allowed sources: %s\n", strings.Join(cfg.Enterprise.AllowedSources, ", "))
-				os.Exit(1)
-			}
-		}
-	}
-
-	skipScore, _ := cmd.Flags().GetBool("skip-score")
-	minScore, _ := cmd.Flags().GetString("min-score")
-
-	opts := installer.InstallOptions{
-		Global:    global,
-		Agents:    agents,
-		Config:    cfg,
-		SkipScore: skipScore,
-		MinScore:  minScore,
-	}
-
-	// Install each expanded skill
-	for _, input := range expandedArgs {
-		err := installer.Install(input, opts)
-		if err != nil {
-			failed = append(failed, input)
-			fmt.Fprintf(os.Stderr, "Failed to install %s: %v\n", input, err)
-		} else {
-			succeeded = append(succeeded, input)
-		}
-	}
-
-	// Print summary
-	if len(expandedArgs) > 1 {
-		fmt.Println()
-		fmt.Println("Installation Summary:")
-
-		var targetDisplay string
-		if len(agents) > 0 {
-			targetDisplay = strings.Join(agents, ", ")
-		} else if global {
-			targetDisplay = "global"
-		} else {
-			wd, wdErr := os.Getwd()
-			detected := []config.ToolTarget{}
-			if wdErr == nil {
-				detected = config.DetectExistingToolDirs(wd)
-			}
-			if len(detected) > 0 {
-				var names []string
-				for _, t := range detected {
-					names = append(names, t.Name)
-				}
-				targetDisplay = strings.Join(names, ", ")
-			} else {
-				targetDisplay = ".agent/skills"
-			}
-		}
-
-		if len(succeeded) > 0 {
-			fmt.Printf("  ✓ Succeeded: %d (%s) -> to: %s\n", len(succeeded), strings.Join(succeeded, ", "), targetDisplay)
-		}
-		if len(failed) > 0 {
-			fmt.Printf("  ✗ Failed: %d (%s)\n", len(failed), strings.Join(failed, ", "))
-		}
-	}
-
-	if len(failed) > 0 {
+	outcomes := installer.InstallMany(reqs, opts)
+	failed := len(earlier) + printOutcomes(outcomes, earlier, false)
+	exitIfInterrupted(ctx)
+	if failed > 0 {
 		os.Exit(1)
 	}
 }
 
+// matchRepoExactly returns the configured "dir" repository whose name equals
+// input, or whose URL is exactly the same repository and path as input.
+func matchRepoExactly(cfg *config.Config, input string) *config.Repo {
+	if repo := cfg.FindRepo(input); repo != nil {
+		if repo.Type == "dir" {
+			return repo
+		}
+		return nil
+	}
+	in, err := github.ParseSpec(input)
+	if err != nil || in.Ref != "" {
+		return nil
+	}
+	for i := range cfg.Repos {
+		r := &cfg.Repos[i]
+		if r.Type != "dir" {
+			continue
+		}
+		spec, err := repository.RepoSpec(*r)
+		if err != nil {
+			continue
+		}
+		if spec.RepoKey() == in.RepoKey() && spec.Subdir == in.Subdir {
+			return r
+		}
+	}
+	return nil
+}
+
+// repoRequests lists the skills of a configured repository (one clone in the
+// shared cache) and builds install requests; all of them are then installed
+// from a single fetch. If names is non-empty only those skills are included.
+func repoRequests(_ context.Context, repo config.Repo, names []string) ([]installer.Request, error) {
+	if repo.Type != "dir" {
+		return nil, fmt.Errorf("repository %q has type %q; only 'dir' repositories can be installed as a whole", repo.Name, repo.Type)
+	}
+	fmt.Printf("Fetching skill list from repo '%s'...\n", repo.Name)
+	skills, err := repository.FetchSkills(repo)
+	if err != nil {
+		return nil, fmt.Errorf("list skills in repo %q: %w", repo.Name, err)
+	}
+	spec, err := repository.RepoSpec(repo)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	var reqs []installer.Request
+	for _, s := range skills {
+		if len(want) > 0 && !want[s.Name] {
+			continue
+		}
+		delete(want, s.Name)
+		sub, err := github.ParseSpec(s.HTMLURL)
+		if err != nil || sub.RepoKey() != spec.RepoKey() {
+			continue
+		}
+		src, err := repository.SourceFromRecord(config.SourceGit, spec.CloneURL(), sub.Subdir, "")
+		if err != nil {
+			continue
+		}
+		src.Private = repo.Private
+		src.Origin = fmt.Sprintf("repo %q", repo.Name)
+		reqs = append(reqs, installer.Request{Source: src, Input: s.Name})
+	}
+	for n := range want {
+		return nil, fmt.Errorf("skill %q not found in repo %q; list its skills with `ask repo list %s`", n, repo.Name, repo.Name)
+	}
+	if len(reqs) == 0 {
+		return nil, fmt.Errorf("no skills found in repo %q", repo.Name)
+	}
+	fmt.Printf("Found %d skills in repo '%s'.\n", len(reqs), repo.Name)
+	return reqs, nil
+}
+
 func registerInstallFlags(cmd *cobra.Command) {
 	cmd.Flags().StringSliceP("agent", "a", []string{}, "Target agent(s) to install for (e.g. claude, cursor)")
-	cmd.Flags().StringP("repo", "r", "", "Install skill(s) from a specific repository")
-	cmd.Flags().Bool("skip-score", false, "Skip trust score check before installing")
-	cmd.Flags().String("min-score", "D", "Minimum acceptable trust grade (A/B/C/D/F)")
+	cmd.Flags().StringP("repo", "r", "", "Install skill(s) from a specific configured repository")
+	cmd.Flags().Bool("force", false, "Replace an installed skill from a different source or version")
+	cmd.Flags().BoolP("yes", "y", false, "Do not prompt; confirm installing skills resolved via a remote registry (SkillHub)")
+	registerTrustFlags(cmd)
 }
 
 func init() {

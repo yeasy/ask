@@ -3,6 +3,7 @@ package skillhub
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +15,8 @@ import (
 	"github.com/yeasy/ask/internal/config"
 )
 
-// searchURL is the endpoint for quick search
-const searchURL = "https://www.skillhub.club/api/search/quick"
+// defaultBaseURL is the SkillHub site; its JSON API lives under /api.
+const defaultBaseURL = "https://www.skillhub.club"
 
 const (
 	// maxResponseBodySize is the maximum number of bytes read from HTTP responses.
@@ -26,12 +27,11 @@ const (
 	httpClientTimeout = 30 * time.Second
 )
 
-// Pre-compiled regexes for Resolve()
-var (
-	reGitHubHref    = regexp.MustCompile(`href="(https://github\.com/[^"]+)"`)
-	reRepoURLJSON   = regexp.MustCompile(`"repoUrl":"(https://github\.com/[^"]+)"`)
-	reRepoURLEscape = regexp.MustCompile(`\\?"repoUrl\\?":\\?"(https://github\.com/[^"\\]+)\\?"`)
-)
+// slugRe restricts slugs to the characters SkillHub uses.
+var slugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$`)
+
+// ErrNotFound is returned when SkillHub has no skill with the given slug or name.
+var ErrNotFound = errors.New("skill not found on SkillHub")
 
 // Skill represents a skill from SkillHub search
 type Skill struct {
@@ -49,10 +49,31 @@ type searchResponse struct {
 	Skills []Skill `json:"skills"`
 }
 
+// Detail is the structured record returned by GET /api/v1/skills/<slug>.
+type Detail struct {
+	Name        string `json:"name"`
+	Slug        string `json:"slug"`
+	Author      string `json:"author"`
+	Description string `json:"description"`
+	Stars       int    `json:"github_stars"`
+	RawRepoURL  string `json:"repo_url"`
+
+	// RepoURL is the validated https://github.com/owner/repo URL (no fragment).
+	RepoURL string `json:"-"`
+	// PathHint is the URL fragment SkillHub appends to repo_url to identify the
+	// skill inside the repository: the skill's directory with "/" replaced by
+	// "-" (e.g. "skills-pdf" for skills/pdf). Empty means the repository root.
+	PathHint string `json:"-"`
+}
+
+type detailResponse struct {
+	Skill *Detail `json:"skill"`
+}
+
 // Client handles interaction with SkillHub
 type Client struct {
 	HTTPClient *http.Client
-	BaseURL    string // override for testing; empty means use default searchURL
+	BaseURL    string // override for testing; empty means the public SkillHub site
 }
 
 // NewClient creates a new SkillHub client
@@ -64,25 +85,54 @@ func NewClient() *Client {
 	}
 }
 
+func (c *Client) base() string {
+	if c.BaseURL != "" {
+		return strings.TrimRight(c.BaseURL, "/")
+	}
+	return defaultBaseURL
+}
+
+func (c *Client) getJSON(rawURL string, v any) error {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "ask-cli")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("contact SkillHub: %w", err)
+	}
+	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
+	defer func() {
+		_, _ = io.Copy(io.Discard, limitedBody)
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("SkillHub API returned status: %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "json") {
+		return fmt.Errorf("SkillHub API returned unexpected content type %q", ct)
+	}
+	if err := json.NewDecoder(limitedBody).Decode(v); err != nil {
+		return fmt.Errorf("decode SkillHub response: %w", err)
+	}
+	return nil
+}
+
 // Search searches for skills on SkillHub
 func (c *Client) Search(query string) ([]Skill, error) {
-	// If query is empty, use a generic term or handle differently,
-	// but the API seems to require a query param or returns empty.
-	// For "list all", perhaps we need the catalog API, but that requires auth.
-	// Let's rely on search for now.
 	if query == "" {
-		query = "agent" // default search term if none provided?
+		query = "agent" // the quick-search API requires a non-empty query
 	}
-
 	if config.IsOffline() {
 		return nil, fmt.Errorf("search is not available in offline mode")
 	}
 
-	baseURL := searchURL
-	if c.BaseURL != "" {
-		baseURL = c.BaseURL + "/api/search/quick"
-	}
-	u, err := url.Parse(baseURL)
+	u, err := url.Parse(c.base() + "/api/search/quick")
 	if err != nil {
 		return nil, err
 	}
@@ -91,94 +141,98 @@ func (c *Client) Search(query string) ([]Skill, error) {
 	q.Set("limit", defaultSearchLimit)
 	u.RawQuery = q.Encode()
 
-	resp, err := c.HTTPClient.Get(u.String())
-	if err != nil {
-		return nil, err
-	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("SkillHub API returned status: %d", resp.StatusCode)
-	}
-
 	var result searchResponse
-	if err := json.NewDecoder(limitedBody).Decode(&result); err != nil {
+	if err := c.getJSON(u.String(), &result); err != nil {
 		return nil, err
 	}
-
 	return result.Skills, nil
 }
 
-// Resolve fetches the GitHub URL for a given skill slug
-func (c *Client) Resolve(slug string) (string, error) {
+// Lookup fetches a skill's structured record by slug from the SkillHub API
+// and validates the repository it points to.
+func (c *Client) Lookup(slug string) (*Detail, error) {
 	if config.IsOffline() {
-		return "", fmt.Errorf("skill resolution is not available in offline mode")
+		return nil, fmt.Errorf("skill resolution is not available in offline mode")
 	}
-	baseHost := "https://www.skillhub.club"
-	if c.BaseURL != "" {
-		baseHost = c.BaseURL
+	if !slugRe.MatchString(slug) {
+		return nil, fmt.Errorf("invalid SkillHub slug %q", slug)
 	}
-	skillURL := fmt.Sprintf("%s/skills/%s", baseHost, url.PathEscape(slug))
-	resp, err := c.HTTPClient.Get(skillURL)
+	var resp detailResponse
+	if err := c.getJSON(c.base()+"/api/v1/skills/"+url.PathEscape(slug), &resp); err != nil {
+		return nil, err
+	}
+	if resp.Skill == nil {
+		return nil, ErrNotFound
+	}
+	d := resp.Skill
+	repoURL, hint, err := splitRepoURL(d.RawRepoURL)
+	if err != nil {
+		return nil, fmt.Errorf("SkillHub entry %q has an unusable repository URL: %w", slug, err)
+	}
+	d.RepoURL, d.PathHint = repoURL, hint
+	return d, nil
+}
+
+// FindByName resolves a bare skill name: an exact slug match wins; otherwise
+// the quick-search results must contain exactly one skill with that exact
+// name. Multiple matches return an error listing the candidate slugs.
+func (c *Client) FindByName(name string) (*Detail, error) {
+	if slugRe.MatchString(name) {
+		d, err := c.Lookup(name)
+		if err == nil {
+			return d, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+	}
+	results, err := c.Search(name)
+	if err != nil {
+		return nil, err
+	}
+	var matches []Skill
+	for _, s := range results {
+		if strings.EqualFold(s.Name, name) || strings.EqualFold(s.Slug, name) {
+			matches = append(matches, s)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, ErrNotFound
+	case 1:
+		return c.Lookup(matches[0].Slug)
+	default:
+		var opts []string
+		for i, m := range matches {
+			if i == 8 {
+				opts = append(opts, fmt.Sprintf("... and %d more", len(matches)-i))
+				break
+			}
+			opts = append(opts, fmt.Sprintf("%s (by %s)", m.Slug, m.Author))
+		}
+		return nil, fmt.Errorf("%d SkillHub skills are named %q: %s; install one by its slug or by owner/repo/path", len(matches), name, strings.Join(opts, ", "))
+	}
+}
+
+// Resolve returns the validated GitHub repository URL of a SkillHub slug.
+func (c *Client) Resolve(slug string) (string, error) {
+	d, err := c.Lookup(slug)
 	if err != nil {
 		return "", err
 	}
-	limitedBody := io.LimitReader(resp.Body, maxResponseBodySize)
-	defer func() {
-		_, _ = io.Copy(io.Discard, limitedBody)
-		_ = resp.Body.Close()
-	}()
+	return d.RepoURL, nil
+}
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to fetch skill page: %d", resp.StatusCode)
+// splitRepoURL validates a SkillHub repo_url and separates its fragment.
+func splitRepoURL(raw string) (repoURL, hint string, err error) {
+	base, frag, _ := strings.Cut(raw, "#")
+	if err := validateResolvedURL(base); err != nil {
+		return "", "", err
 	}
-
-	body, err := io.ReadAll(limitedBody)
-	if err != nil {
-		return "", err
+	if frag != "" && !slugRe.MatchString(frag) {
+		return "", "", fmt.Errorf("invalid path fragment %q", frag)
 	}
-
-	// Look for GitHub link in the page content
-	bodyStr := string(body)
-	matches := reGitHubHref.FindStringSubmatch(bodyStr)
-
-	if len(matches) > 1 {
-		rawURL := matches[1]
-		// clean fragments (e.g. #plugins...)
-		if idx := strings.Index(rawURL, "#"); idx != -1 {
-			rawURL = rawURL[:idx]
-		}
-		if err := validateResolvedURL(rawURL); err != nil {
-			return "", fmt.Errorf("resolved URL failed validation: %w", err)
-		}
-		return rawURL, nil
-	}
-
-	// Fallback: try to find repoUrl in Next.js hydration data or JSON
-	matchesJSON := reRepoURLJSON.FindStringSubmatch(bodyStr)
-	if len(matchesJSON) > 1 {
-		rawURL := strings.ReplaceAll(matchesJSON[1], `\/`, "/")
-		if err := validateResolvedURL(rawURL); err != nil {
-			return "", fmt.Errorf("resolved URL failed validation: %w", err)
-		}
-		return rawURL, nil
-	}
-
-	// Try one more pattern for escaped JSON
-	matchesEscaped := reRepoURLEscape.FindStringSubmatch(bodyStr)
-	if len(matchesEscaped) > 1 {
-		rawURL := matchesEscaped[1]
-		if err := validateResolvedURL(rawURL); err != nil {
-			return "", fmt.Errorf("resolved URL failed validation: %w", err)
-		}
-		return rawURL, nil
-	}
-
-	return "", fmt.Errorf("GitHub URL not found for skill: %s", slug)
+	return strings.TrimSuffix(strings.TrimSuffix(base, "/"), ".git"), frag, nil
 }
 
 // validateResolvedURL checks that a URL resolved from SkillHub is a valid GitHub repository URL.
@@ -194,14 +248,15 @@ func validateResolvedURL(rawURL string) error {
 	if parsed.Host != "github.com" {
 		return fmt.Errorf("URL must be from github.com, got %q", parsed.Host)
 	}
-	// Must have at least owner/repo in path
-	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return fmt.Errorf("URL must contain owner/repo path")
+	if parsed.User != nil || parsed.RawQuery != "" {
+		return fmt.Errorf("URL must not contain credentials or a query")
 	}
-	// Reject path traversal
 	if strings.Contains(parsed.Path, "..") {
 		return fmt.Errorf("URL path contains path traversal")
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return fmt.Errorf("URL must be exactly https://github.com/owner/repo")
 	}
 	return nil
 }

@@ -23,7 +23,7 @@ const (
 	cacheStalenessThreshold = 72 * time.Hour
 	maxConcurrentSearches   = 5
 	searchTimeout           = 60 * time.Second
-	backgroundSyncTimeout   = 5 * time.Minute
+	initialSyncTimeout      = 5 * time.Minute
 )
 
 // searchCmd represents the search command
@@ -127,12 +127,12 @@ func runSearch(cmd *cobra.Command, args []string) {
 		if err == nil {
 			repoInfos, err := reposCache.LoadIndex()
 			// Lazy Init: If cache is empty or index missing, sync automatically
-			if err != nil || len(repoInfos) == 0 {
+			if (err != nil || len(repoInfos) == 0) && !config.IsOffline() {
 				ui.Debug("Initializing local skill database (this may take a minute)...")
 				exe, err := os.Executable()
 				if err == nil {
 					// Run sync synchronously for the first time
-					syncCtx, syncCancel := context.WithTimeout(context.Background(), backgroundSyncTimeout)
+					syncCtx, syncCancel := context.WithTimeout(context.Background(), initialSyncTimeout)
 					defer syncCancel()
 					syncCmd := exec.CommandContext(syncCtx, exe, "repo", "sync")
 					syncCmd.Stdout = os.Stdout
@@ -162,24 +162,9 @@ func runSearch(cmd *cobra.Command, args []string) {
 					}
 				}
 
-				if time.Since(oldestSync) > cacheStalenessThreshold {
-					ui.Debug("Cache is stale, updating in background...")
-					exe, err := os.Executable()
-					if err == nil {
-						// Background sync: start child process and wait to prevent zombie
-						bgSyncCtx, bgSyncCancel := context.WithTimeout(context.Background(), backgroundSyncTimeout)
-						bgCmd := exec.CommandContext(bgSyncCtx, exe, "repo", "sync")
-						if err := bgCmd.Start(); err == nil {
-							go func() {
-								defer bgSyncCancel()
-								if waitErr := bgCmd.Wait(); waitErr != nil {
-									ui.Debug(fmt.Sprintf("Background sync failed: %v", waitErr))
-								}
-							}()
-						} else {
-							bgSyncCancel()
-						}
-					}
+				if time.Since(oldestSync) > cacheStalenessThreshold && !config.IsOffline() {
+					ui.Debug("Cache is stale, refreshing in the background...")
+					startBackgroundSync()
 				}
 			}
 
@@ -250,26 +235,25 @@ func runSearch(cmd *cobra.Command, args []string) {
 			case "topic":
 				repos, err = github.SearchTopic(r.URL, keyword)
 			case "dir":
-				parts := strings.Split(r.URL, "/")
-				if len(parts) >= 2 {
-					owner := parts[0]
-					repoName := parts[1]
-					path := ""
-					if len(parts) > 2 {
-						path = strings.Join(parts[2:], "/")
-					}
-					repos, err = github.SearchDir(owner, repoName, path)
-
-					// Filter client-side by keyword
-					if err == nil && keyword != "" {
-						var filtered []github.Repository
-						for _, rp := range repos {
-							if strings.Contains(strings.ToLower(rp.Name), strings.ToLower(keyword)) {
-								filtered = append(filtered, rp)
-							}
+				spec, specErr := repository.RepoSpec(r)
+				switch {
+				case specErr != nil:
+					err = specErr
+				case !spec.IsGitHub():
+					err = fmt.Errorf("remote search is only available for github.com; run `ask repo sync` to search %s locally", spec.Host)
+				default:
+					repos, err = github.SearchDir(spec.Owner, spec.Repo, spec.Subdir)
+				}
+				// Filter client-side by keyword
+				if err == nil && keyword != "" {
+					var filtered []github.Repository
+					kw := strings.ToLower(keyword)
+					for _, rp := range repos {
+						if strings.Contains(strings.ToLower(rp.Name), kw) || strings.Contains(strings.ToLower(rp.Description), kw) {
+							filtered = append(filtered, rp)
 						}
-						repos = filtered
 					}
+					repos = filtered
 				}
 			case "registry":
 				repos, err = repository.FetchSkillsFromRegistry(r.URL, keyword)
@@ -389,6 +373,25 @@ func displaySearchResults(repos []github.Repository, installedSkills map[string]
 	if source == "local" {
 		ui.Debug("(from local cache - run 'ask repo sync' to update)")
 	}
+}
+
+// startBackgroundSync launches `ask repo sync --background` detached from
+// this process. The child takes a non-blocking lock (so at most one
+// background refresh runs) and every cached repository is updated under its
+// own file lock, so it cannot race a foreground `ask repo sync`.
+func startBackgroundSync() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	// #nosec G204 -- re-invokes this binary with fixed arguments.
+	bg := exec.Command(exe, "repo", "sync", "--background")
+	bg.Stdin, bg.Stdout, bg.Stderr = nil, nil, nil
+	if err := bg.Start(); err != nil {
+		ui.Debug(fmt.Sprintf("Background sync could not start: %v", err))
+		return
+	}
+	_ = bg.Process.Release()
 }
 
 func registerSearchFlags(cmd *cobra.Command) {

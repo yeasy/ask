@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 )
 
 const maxCopyDepth = 20
@@ -18,7 +17,8 @@ const maxCopyFileSize = 100 * 1024 * 1024 // 100MB
 // CopyDir recursively copies a directory tree, attempting to preserve permissions.
 // Source directory must exist, destination directory must *not* exist.
 // Uses Lstat on the source root to reject symlinks and prevent following links
-// to attacker-controlled locations.
+// to attacker-controlled locations. Symlinks inside the tree and ".git"
+// entries (repository metadata) are never copied.
 func CopyDir(source string, destination string) error {
 	return copyDirRecursive(source, destination, 0)
 }
@@ -48,6 +48,11 @@ func copyDirRecursive(source, destination string, depth int) error {
 	for _, entry := range entries {
 		// Skip symlinks to prevent following links outside intended directory
 		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		// Never copy git metadata: an installed skill must not become an
+		// embedded repository inside the user's project.
+		if entry.Name() == ".git" {
 			continue
 		}
 
@@ -146,30 +151,12 @@ func CreateSymlinkOrCopy(source, target string) error {
 		relSource = source // Fallback to absolute if rel fails
 	}
 
-	// Debug print not available here without dependency cycle or logger injection
-	// Using generic symlink creation
-
-	err = os.Symlink(relSource, target)
-	if err == nil {
+	if err = os.Symlink(relSource, target); err == nil {
 		return nil
 	}
 
-	// Determine if we should fallback to copy
-	// On Windows, symlinks require special permissions.
-	// We can try a junction or just copy.
-	if runtime.GOOS == "windows" {
-		// Try deep copy; use Lstat to avoid following symlinks
-		fi, err := os.Lstat(source)
-		if err == nil && fi.IsDir() {
-			return CopyDir(source, target)
-		} else if err == nil {
-			return CopyFile(source, target)
-		}
-	}
-
-	// Fallback for other OS or file types
-	// If symlink failed (permission denied?), try copy
-	// Use Lstat to avoid following symlinks (CopyFile/CopyDir have their own symlink checks)
+	// Symlinks can fail (e.g. Windows without developer mode); fall back to a
+	// copy. Lstat avoids following symlinks (CopyFile/CopyDir check too).
 	fi, err := os.Lstat(source)
 	if err != nil {
 		return fmt.Errorf("failed to stat source %s: %w", source, err)

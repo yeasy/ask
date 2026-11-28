@@ -180,13 +180,7 @@ func init() {
 	rootCmd.AddCommand(syncRootCmd)
 	rootCmd.AddCommand(updateRootCmd)
 
-	// No specific flags to register for uninstall root shim as it uses uninstallCmd.Run directly?
-	// Actually uninstallCmd.Run uses flags so we should share flags definition or re-register.
-	// Since uninstallCmd is in another file, we can't easily reuse 'registerUninstallFlags' unless we export it.
-	// But uninstallCmd is exported. Let's see how registerListFlags works.
-	// It's likely defined in list.go.
-	// We should probably just copy flags setup here.
-	uninstallRootCmd.Flags().AddFlagSet(uninstallCmd.Flags())
+	registerUninstallFlags(uninstallRootCmd)
 	checkRootCmd.Flags().AddFlagSet(checkCmd.Flags())
 	// syncCmd doesn't have specific flags, but it might in future.
 	syncRootCmd.ValidArgsFunction = completeRepoNames

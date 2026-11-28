@@ -1,18 +1,18 @@
 package cmd
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
-	"github.com/yeasy/ask/internal/ui"
+	"github.com/yeasy/ask/internal/filesystem"
+	"github.com/yeasy/ask/internal/git"
+	"github.com/yeasy/ask/internal/installer"
+	"github.com/yeasy/ask/internal/repository"
 )
 
 // outdatedCmd represents the outdated command
@@ -20,169 +20,152 @@ var outdatedCmd = &cobra.Command{
 	Use:   "outdated",
 	Short: "Check for outdated skills",
 	Long: `Check which installed skills have updates available.
+
+For every skill in ask.lock, the remote is queried (in parallel, without
+cloning) and compared with the locked commit:
+
+  CURRENT  the installed version (ref and commit)
+  WANTED   what the recorded ref points to now (branch head or tag)
+  LATEST   the newest semver tag, or the default branch head
+
+Installed files are also verified against the locked content hash.
 Use --global to check global skills.`,
 	Run: func(cmd *cobra.Command, _ []string) {
 		global, _ := cmd.Flags().GetBool("global")
-
-		// Ensure project is initialized for non-global operations
-		if !global {
-			if !ensureInitialized() {
-				return
-			}
+		jsonOut, _ := cmd.Flags().GetBool("json")
+		if config.IsOffline() {
+			fmt.Fprintln(os.Stderr, "Error: cannot check for updates in offline mode.")
+			os.Exit(1)
+		}
+		if !global && !ensureInitialized() {
+			os.Exit(1)
 		}
 
 		cfg, err := config.LoadConfigByScope(global)
 		if err != nil {
-			ui.Debug(fmt.Sprintf("Error loading config: %v", err))
+			fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 			os.Exit(1)
 		}
-
-		if len(cfg.Skills) == 0 && len(cfg.SkillsInfo) == 0 {
+		lockFile, err := config.LoadLockFileByScope(global)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		entries, notes := selectLockEntries(cfg, lockFile, nil)
+		if len(entries) == 0 {
 			scopeLabel := "project"
 			if global {
 				scopeLabel = "global"
 			}
-			fmt.Printf("No %s skills installed.\n", scopeLabel)
+			fmt.Printf("No %s skills recorded in ask.lock.\n", scopeLabel)
+			for _, n := range notes {
+				fmt.Println(n)
+			}
 			return
 		}
 
-		// Build combined deduplicated skills list
-		allSkills := cfg.GetAllSkillNames()
-
-		lockFile, err := config.LoadLockFileByScope(global)
-		if err != nil || lockFile == nil {
-			lockFile = &config.LockFile{Version: 1, Skills: []config.LockEntry{}}
-		}
-
-		scopeLabel := "project"
-		if global {
-			scopeLabel = "global"
-		}
-		ui.Debug(fmt.Sprintf("Checking for updates (%s)...", scopeLabel))
-		fmt.Println()
-
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SKILL\tCURRENT\tLATEST\tSTATUS")
-
-		outdatedCount := 0
 		skillsDir, err := config.GetSkillsDirByScope(global)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
 
-		for _, skillName := range allSkills {
-			skillPath := filepath.Join(skillsDir, skillName)
+		ctx, stop := signalContext()
+		defer stop()
+		resolver := repository.NewResolver(cfg)
+		resolver.AllowRemote = false
+		infos := installer.CheckUpdates(ctx, entries, resolver)
+		exitIfInterrupted(ctx)
 
-			// Check if it's a git repository
-			gitDir := filepath.Join(skillPath, ".git")
-			if _, err := os.Stat(gitDir); os.IsNotExist(err) {
-				_, _ = fmt.Fprintf(w, "%s\t-\t-\tNot a git repo\n", skillName)
-				continue
-			}
-
-			// Get current commit
-			currentCommit := getShortCommit(skillPath)
-
-			// Fetch latest from remote (skip if offline)
-			remoteCommit := ""
-			status := "✓ Up to date"
-
-			isOffline := config.IsOffline()
-			if !isOffline {
-				fetchCtx, fetchCancel := context.WithTimeout(context.Background(), gitFetchTimeout)
-				fetchCmd := exec.CommandContext(fetchCtx, "git", "fetch", "--quiet")
-				fetchCmd.Dir = skillPath
-				fetchErr := fetchCmd.Run()
-				// Release the context immediately; deferring here would leak one
-				// context (and its watchdog goroutine) per skill until the whole
-				// command returns.
-				fetchCancel()
-				if fetchErr != nil {
-					ui.Debug(fmt.Sprintf("Failed to fetch %s: %v", skillName, fetchErr))
-				}
-
-				// Get remote HEAD commit
-				remoteCommit = getRemoteHeadCommit(skillPath)
+		type row struct {
+			Name    string `json:"name"`
+			Source  string `json:"source"`
+			Current string `json:"current"`
+			Wanted  string `json:"wanted"`
+			Latest  string `json:"latest"`
+			Status  string `json:"status"`
+		}
+		var rows []row
+		outdated, modified := 0, 0
+		for _, info := range infos {
+			e := info.Entry
+			r := row{Name: e.Name, Current: versionWithCommit(e.Ref, e.Commit), Wanted: "-", Latest: "-"}
+			if info.Source.URL != "" {
+				r.Source = info.Source.Display()
 			} else {
-				remoteCommit = "?"
-				status = "? Unknown (Offline)"
+				r.Source = e.URL
+			}
+			if info.Wanted != "" {
+				r.Wanted = versionWithCommit(e.Ref, info.Wanted)
+			}
+			if info.Latest != "" {
+				r.Latest = versionWithCommit(info.Latest, info.LatestCommit)
+			} else if info.Wanted != "" && (info.Kind == git.RefDefault || info.Kind == git.RefBranch) {
+				r.Latest = r.Wanted
 			}
 
-			// Get lock file info
-			lockEntry := lockFile.GetEntry(skillName)
-			lockedVersion := ""
-			if lockEntry != nil && lockEntry.Version != "" {
-				lockedVersion = lockEntry.Version
+			_, _, updatable := info.Target(false)
+			_, _, newerTag := info.Target(true)
+			switch {
+			case e.IsLocal():
+				r.Status = "local"
+			case info.Err != nil:
+				r.Status = "error: " + info.Err.Error()
+			case info.TagMoved():
+				r.Status = "tag moved!"
+			case updatable:
+				r.Status = "update available"
+				outdated++
+			case newerTag:
+				r.Status = "newer release (--latest)"
+				outdated++
+			default:
+				r.Status = "up to date"
 			}
-
-			// Compare local vs remote commit
-			if !isOffline {
-				status = "✓ Up to date"
-				if currentCommit != remoteCommit && remoteCommit != "" && remoteCommit != unknownCommit {
-					status = "⬆ Update available"
-					outdatedCount++
+			if e.Integrity != "" {
+				if h, err := filesystem.HashDir(filepath.Join(skillsDir, e.Name)); err != nil {
+					r.Status = "missing (run `ask install`)"
+				} else if h != e.Integrity {
+					r.Status += ", modified locally"
+					modified++
 				}
 			}
-
-			currentDisplay := currentCommit
-			if lockedVersion != "" {
-				currentDisplay = lockedVersion + " (" + currentCommit + ")"
-			}
-
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", skillName, currentDisplay, remoteCommit, status)
+			rows = append(rows, r)
 		}
 
-		_ = w.Flush()
+		if jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(rows)
+			return
+		}
 
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "SKILL\tCURRENT\tWANTED\tLATEST\tSTATUS")
+		for _, r := range rows {
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Current, r.Wanted, r.Latest, r.Status)
+		}
+		_ = w.Flush()
 		fmt.Println()
-		if outdatedCount > 0 {
-			updateCmd := "ask skill update"
+		for _, n := range notes {
+			fmt.Println(n)
+		}
+		if modified > 0 {
+			fmt.Printf("%d skill(s) differ from ask.lock; run 'ask lock-install' to restore the locked files.\n", modified)
+		}
+		if outdated > 0 {
+			updateHint := "ask update"
 			if global {
-				updateCmd = "ask skill update --global"
+				updateHint = "ask update --global"
 			}
-			fmt.Printf("%d skill(s) can be updated. Run '%s' to update all.\n", outdatedCount, updateCmd)
+			fmt.Printf("%d skill(s) can be updated. Run '%s' (add --latest for newer release tags).\n", outdated, updateHint)
 		} else {
 			fmt.Println("All skills are up to date.")
 		}
 	},
 }
 
-const (
-	gitFetchTimeout    = 30 * time.Second
-	gitRevParseTimeout = 10 * time.Second
-	unknownCommit      = "-"
-)
-
-// getShortCommit returns the short commit hash
-func getShortCommit(repoPath string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), gitRevParseTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--short", "HEAD")
-	cmd.Dir = repoPath
-	output, err := cmd.Output()
-	if err != nil {
-		return unknownCommit
-	}
-	return strings.TrimSpace(string(output))
-}
-
-// getRemoteHeadCommit returns the short commit hash of remote HEAD
-func getRemoteHeadCommit(repoPath string) string {
-	refs := []string{"origin/HEAD", "origin/main", "origin/master"}
-	for _, ref := range refs {
-		ctx, cancel := context.WithTimeout(context.Background(), gitRevParseTimeout)
-		cmd := exec.CommandContext(ctx, "git", "rev-parse", "--short", ref)
-		cmd.Dir = repoPath
-		output, err := cmd.Output()
-		cancel()
-		if err == nil {
-			return strings.TrimSpace(string(output))
-		}
-	}
-	return unknownCommit
-}
-
 func init() {
 	skillCmd.AddCommand(outdatedCmd)
+	outdatedCmd.Flags().Bool("json", false, "output results in JSON format")
 }

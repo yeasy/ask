@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,12 +51,11 @@ Use --all to remove both symlinks AND the source files in .agent/skills/.`,
 			}
 		}
 
-		targetName := filepath.Base(skillName)
+		targetName := skillName
 
 		// Validate skill name to prevent path traversal
-		if targetName == "." || targetName == ".." || targetName == "" ||
-			strings.ContainsAny(targetName, "/\\") {
-			fmt.Fprintf(os.Stderr, "Error: Invalid skill name '%s'\n", skillName)
+		if err := config.ValidateSkillName(targetName); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
 
@@ -132,7 +132,8 @@ Use --all to remove both symlinks AND the source files in .agent/skills/.`,
 				continue
 			}
 
-			if _, err := os.Stat(skillPath); err == nil {
+			// Lstat: a dangling symlink (target already removed) must still be removed.
+			if _, err := os.Lstat(skillPath); err == nil {
 				// Check if the path is a symlink
 				if filesystem.IsSymlink(skillPath) {
 					ui.Debug(fmt.Sprintf("Removing symlink %s...", skillPath))
@@ -160,7 +161,13 @@ Use --all to remove both symlinks AND the source files in .agent/skills/.`,
 
 		// Remove source from central storage if --all is specified
 		if removeAll {
-			if _, err := os.Stat(centralPath); err == nil {
+			unlock, lockErr := config.LockScope(context.Background(), global)
+			if lockErr != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", lockErr)
+				os.Exit(1)
+			}
+			defer unlock()
+			if _, err := os.Lstat(centralPath); err == nil {
 				ui.Debug(fmt.Sprintf("Removing source %s...", centralPath))
 				if err := os.RemoveAll(centralPath); err != nil {
 					ui.Warn(fmt.Sprintf("Failed to remove source: %v", err))
@@ -203,14 +210,17 @@ Use --all to remove both symlinks AND the source files in .agent/skills/.`,
 	},
 }
 
+// registerUninstallFlags defines the uninstall flags on cmd. It is used for
+// both `ask skill uninstall` and the root-level `ask uninstall` alias, so the
+// alias does not depend on file initialization order.
+func registerUninstallFlags(cmd *cobra.Command) {
+	cmd.Flags().StringSliceP("agent", "a", []string{}, "target agent(s) for uninstallation")
+	cmd.Flags().Bool("all", false, "remove source and all symlinks (complete removal)")
+	cmd.ValidArgsFunction = completeInstalledSkills
+	_ = cmd.RegisterFlagCompletionFunc("agent", completeAgentNames)
+}
+
 func init() {
 	skillCmd.AddCommand(uninstallCmd)
-	uninstallCmd.Flags().StringSliceP("agent", "a", []string{}, "target agent(s) for uninstallation")
-	uninstallCmd.Flags().Bool("all", false, "remove source and all symlinks (complete removal)")
-
-	// Register installed skill name completion
-	uninstallCmd.ValidArgsFunction = completeInstalledSkills
-
-	// Register agent flag completion
-	_ = uninstallCmd.RegisterFlagCompletionFunc("agent", completeAgentNames)
+	registerUninstallFlags(uninstallCmd)
 }

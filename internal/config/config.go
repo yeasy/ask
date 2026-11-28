@@ -28,12 +28,16 @@ func SetOffline(offline bool) {
 
 // Repo represents a skill repository
 type Repo struct {
-	Name    string `yaml:"name"`
-	Type    string `yaml:"type"`                     // "topic", "dir", "registry", or "skillhub"
-	URL     string `yaml:"url"`                      // GitHub topic or "owner/repo/path"
-	Token   string `yaml:"token,omitempty" json:"-"` // Per-repo auth token (private repos)
-	BaseURL string `yaml:"base_url,omitempty"`       // GitHub Enterprise base URL
-	Private bool   `yaml:"private,omitempty"`        // Whether the repo is private
+	Name string `yaml:"name"`
+	Type string `yaml:"type"` // "topic", "dir", "registry", or "skillhub"
+	URL  string `yaml:"url"`  // GitHub topic or "owner/repo/path"
+	// Token is a legacy plaintext per-repo token. It is still read from old
+	// ask.yaml files (and used for the current process), but never written
+	// back: tokens are resolved at runtime from GITHUB_TOKEN / GH_TOKEN or
+	// `gh auth token`.
+	Token   string `yaml:"token,omitempty" json:"-"`
+	BaseURL string `yaml:"base_url,omitempty"` // GitHub Enterprise API base URL (e.g. https://ghe.example.com/api/v3)
+	Private bool   `yaml:"private,omitempty"`  // Private repository: authenticate from the first request
 }
 
 // ToolTarget represents a supported AI coding tool
@@ -57,11 +61,15 @@ func DefaultToolTargets() []ToolTarget {
 	}
 }
 
-// SkillInfo represents an installed skill with metadata
+// SkillInfo represents an installed skill with metadata. URL, Path and Ref
+// record the requested source (the "manifest" constraint); the resolved
+// commit and content hash live in ask.lock.
 type SkillInfo struct {
 	Name        string `yaml:"name"`
 	Description string `yaml:"description,omitempty"`
-	URL         string `yaml:"url,omitempty"`
+	URL         string `yaml:"url,omitempty"`  // canonical clone URL (or local directory)
+	Path        string `yaml:"path,omitempty"` // skill directory inside the repository
+	Ref         string `yaml:"ref,omitempty"`  // requested tag/branch/commit ("" = default branch)
 }
 
 // EnterpriseConfig holds enterprise-level policy enforcement settings
@@ -82,6 +90,75 @@ type Config struct {
 	Repos           []Repo            `yaml:"repos,omitempty"`
 	Enterprise      *EnterpriseConfig `yaml:"enterprise,omitempty"`
 	LastProjectRoot string            `yaml:"last_project_root,omitempty"`
+	// DisabledDefaultRepos lists built-in default repositories the user
+	// removed with `ask repo remove`, so they are not re-added on load.
+	DisabledDefaultRepos []string `yaml:"disabled_default_repos,omitempty"`
+}
+
+// ValidateSkillName checks that a skill name (as stored in ask.yaml/ask.lock
+// or typed by the user) is a single safe path segment, so joining it to a
+// skills directory can never escape that directory.
+func ValidateSkillName(name string) error {
+	if name == "" || name == "." || name == ".." || len(name) > 255 ||
+		strings.ContainsAny(name, "/\\:\x00") || strings.HasPrefix(name, "-") || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("invalid skill name %q", name)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid skill name %q", name)
+		}
+	}
+	return nil
+}
+
+// FindRepo returns the configured repository with exactly the given name.
+func (c *Config) FindRepo(name string) *Repo {
+	if c == nil {
+		return nil
+	}
+	for i := range c.Repos {
+		if c.Repos[i].Name == name {
+			return &c.Repos[i]
+		}
+	}
+	return nil
+}
+
+// IsDefaultRepoName reports whether name is one of the built-in default repositories.
+func IsDefaultRepoName(name string) bool {
+	for _, r := range DefaultConfig().Repos {
+		if r.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// DisableDefaultRepo records that a built-in default repository was removed.
+func (c *Config) DisableDefaultRepo(name string) {
+	if !IsDefaultRepoName(name) {
+		return
+	}
+	for _, n := range c.DisabledDefaultRepos {
+		if n == name {
+			return
+		}
+	}
+	c.DisabledDefaultRepos = append(c.DisabledDefaultRepos, name)
+}
+
+// EnableDefaultRepo clears a previous DisableDefaultRepo.
+func (c *Config) EnableDefaultRepo(name string) {
+	out := c.DisabledDefaultRepos[:0]
+	for _, n := range c.DisabledDefaultRepos {
+		if n != name {
+			out = append(out, n)
+		}
+	}
+	c.DisabledDefaultRepos = out
+	if len(c.DisabledDefaultRepos) == 0 {
+		c.DisabledDefaultRepos = nil
+	}
 }
 
 // GetAllSkillNames returns a deduplicated list of skill names from both
@@ -315,17 +392,54 @@ func loadConfigFromPath(path string) (*Config, error) {
 		return nil, err
 	}
 
+	warnLegacyTokens(path, &cfg)
 	mergeDefaults(&cfg)
 	return &cfg, nil
 }
 
-// mergeDefaults merges default repos and tool targets into the config
+// legacyTokenWarned ensures the plaintext-token warning is printed once.
+var legacyTokenWarned atomic.Bool
+
+// warnLegacyTokens warns about plaintext tokens stored by older versions of
+// `ask repo add --private`. They are kept in memory for this run but are
+// dropped the next time the file is saved.
+func warnLegacyTokens(path string, cfg *Config) {
+	var names []string
+	for _, r := range cfg.Repos {
+		if r.Token != "" {
+			names = append(names, r.Name)
+		}
+	}
+	if len(names) == 0 || !legacyTokenWarned.CompareAndSwap(false, true) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Warning: %s contains a plaintext access token for repo(s) %s.\n"+
+		"  Tokens are no longer stored in config files; it will be removed the next time ask saves %s.\n"+
+		"  Revoke it if this file was ever shared, and provide credentials via GITHUB_TOKEN or `gh auth login` instead.\n",
+		path, strings.Join(names, ", "), filepath.Base(path))
+}
+
+// marshalConfig serializes a config, never writing secrets.
+func marshalConfig(c *Config) ([]byte, error) {
+	out := *c
+	out.Repos = make([]Repo, len(c.Repos))
+	for i, r := range c.Repos {
+		r.Token = ""
+		out.Repos[i] = r
+	}
+	return yaml.Marshal(&out)
+}
+
+// mergeDefaults merges default repos and tool targets into the config.
+// Default repositories the user explicitly removed are not re-added.
 func mergeDefaults(cfg *Config) {
-	// Merge default repos with existing (add missing defaults)
 	defaultRepos := DefaultConfig().Repos
 	existingNames := make(map[string]bool)
 	for _, r := range cfg.Repos {
 		existingNames[r.Name] = true
+	}
+	for _, n := range cfg.DisabledDefaultRepos {
+		existingNames[n] = true
 	}
 	for _, dr := range defaultRepos {
 		if !existingNames[dr.Name] {
@@ -353,7 +467,7 @@ func LoadConfig() (*Config, error) {
 
 // Save saves the configuration to ask.yaml atomically
 func (c *Config) Save() error {
-	data, err := yaml.Marshal(c)
+	data, err := marshalConfig(c)
 	if err != nil {
 		return err
 	}
@@ -475,7 +589,7 @@ func (c *Config) SaveGlobal() error {
 		return err
 	}
 
-	data, err := yaml.Marshal(c)
+	data, err := marshalConfig(c)
 	if err != nil {
 		return err
 	}

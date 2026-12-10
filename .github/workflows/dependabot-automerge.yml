@@ -1,0 +1,43 @@
+name: Dependency auto-merge
+
+on:
+  schedule:
+    - cron: '47 11 * * *'
+  workflow_run:
+    workflows: ["CI","Security"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report eligibility without merging
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: dependency-automerge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.repository_owner == 'yeasy' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: yeasy/AgentGo/.github/actions/dependency-automerge@7e264b13ce67ce1bcda82ea8d1016d15d4ee1a44
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          required-checks: '["Test (ubuntu-latest)","Test (macos-latest)","Test (windows-latest)","Lint","Web UI","Desktop build","govulncheck","gosec"]'
+          post-merge-workflows: '[]'
+          dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}

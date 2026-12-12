@@ -273,7 +273,7 @@ my-agent-project/
 
 ## 构建、测试与发布
 
-- **工具链：** `go.mod` 声明 `go 1.26.0` 并固定 `toolchain go1.27.4`；CI 从 `go.mod` 读取 Go 版本。
+- **工具链：** `go.mod` 声明 `go 1.26.0` 并固定 `toolchain go1.27.5`；CI 从 `go.mod` 读取 Go 版本。
 - **Make 目标：** `build`（`-trimpath -ldflags "-s -w"`）、`test` 与 `coverage`（带 `-race`）、`lint`（固定版本的 golangci-lint）、`vuln`（govulncheck）、`sec`（gosec，排除项均经过审计）、`check-js`（对 Web UI 执行 `node --check`）、`tidy-check`，以及汇总 CI 全部检查的 `ci`。
 - **CI（`ci.yml`）：** 在 Ubuntu、macOS 和 Windows 上带 `-race` 运行测试；lint（`go mod tidy -diff`、golangci-lint）；Web UI JavaScript 检查。`security.yml` 在推送、拉取请求和每周定时运行 `make vuln` 和 `make sec`。所有第三方 Action 都按提交 SHA 固定。
 - **发布（`release.yml`）：** 先由 verify 任务检查标签与 `ask version` 一致并运行测试，再由固定版本的 GoReleaser 发布二进制文件、`.deb`/`.rpm` 软件包、校验和以及 Homebrew cask。桌面应用分别为 Linux、Windows 和 macOS（通用二进制）构建，并在发布任何内容之前完成，随附各自的 `ask-desktop-checksums.txt`。工作流默认无任何权限，每个任务只申请所需权限。

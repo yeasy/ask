@@ -17,13 +17,14 @@ ASK 是一个用于管理 AI Agent 技能的命令行工具，类似于 Homebrew
 
 | 命令 | 功能 | 状态 |
 |------|------|------|
-| `ask init` | 初始化项目，创建 `ask.yaml` | ✅ |
+| `ask` | 显示常用操作，有锁定技能时提示恢复和检查更新。`ask --help` 列出完整命令 | ✅ |
+| `ask init` | 可选的交互式初始化，选择智能体和入门技能包，记录对已检测智能体的取消勾选 | ✅ |
 | **技能管理 (ask skill)** | | |
-| `ask skill search <keyword>` | 搜索技能（显示来源、标记已安装） | ✅ |
-| `ask skill install <skill>` | 安装技能（记录到 ask.lock） | ✅ |
-| `ask skill install skill@v1.0` | 版本锁定安装 | ✅ |
+| `ask skill search [keyword]` | 按相关性搜索，区分同名技能来源，标记已安装项。`--json` 提供可选的 `install_ref` | ✅ |
+| `ask skill install <skill>` | 首次安装自动初始化项目，将技能记录到 `ask.lock` | ✅ |
+| `ask skill install owner/repo/path@v1.0` | 版本锁定安装 | ✅ |
 | `ask skill uninstall <skill>` | 完全卸载技能（`--agent` 只取消某个 Agent 的链接，`--force` 删除非 ASK 创建的同名内容） | ✅ |
-| `ask skill list` | 列出已安装技能 | ✅ |
+| `ask skill list` | 列出技能和关联智能体，不初始化项目。清单缺失或未列出技能时查看所选范围的默认技能目录 | ✅ |
 | `ask skill info <skill>` | 显示技能详情 | ✅ |
 | `ask skill update [skill]` | 更新技能到最新版本 | ✅ |
 | `ask skill outdated` | 检查可更新的技能（根命令别名 `ask outdated`） | ✅ |
@@ -62,9 +63,9 @@ v0.5.0 已实现:
   - 全局配置文件: `~/.ask/config.yaml`
   - 全局锁定文件: `~/.ask/ask.lock`
 - [x] 多 Agent 支持 (`--agent` / `-a`)
-  - 支持将技能安装到特定 Agent 目录
+  - 项目默认链接到显式启用和新检测到的智能体，跳过显式禁用项。`--agent` 指定本次安装的目标
   - 支持的 Agent: Amp, Antigravity, Claude, ClawdBot, CodeBuddy, Codex, Copilot, Cursor, Droid, Gemini, Goose, Kilo, Kiro, Neovate, OpenClaw, OpenCode, Roo, Trae, Windsurf
-  - 示例: `ask skill install <skill> --agent claude --agent cursor`
+  - 示例: `ask skill install anthropics/pdf --agent claude --agent cursor`
 
 ### v0.6.0 已实现:
 - [x] 仓库详情查看 (`ask repo list [name]`)
@@ -266,7 +267,7 @@ ask/
 
 1. **并行搜索与更新检查**: 使用 goroutines 并行查询多个来源，`git ls-remote` 并行检查更新
 2. **精确的稀疏抓取**: 每个仓库/ref 只做一次浅克隆、稀疏、不下载多余 blob 的抓取
-3. **本地缓存**: `ask repo sync` 克隆到 `~/.ask/repos` 并建立索引，搜索与名称解析可离线完成
+3. **本地缓存与搜索**。`ask repo sync` 在 `~/.ask/repos` 建立索引。搜索默认优先查缓存，`--local` 或 `--offline` 不触发同步或远程查询。结果按名称完全匹配、前缀、包含关键词、其他匹配排序，组内按星标数降序。搜索和列表的 JSON 空结果均为 `[]`。
 4. **默认来源合并**: 加载配置时自动合并默认来源（`disabled_default_repos` 中的除外）
 
 ---
@@ -295,7 +296,7 @@ ask/
 ### Go 代码风格
 - 使用 `gofmt` 格式化，`make lint`（golangci-lint）检查
 - 公共函数需要注释
-- 构建需要 Go 1.26+（`go.mod` 固定 go1.27.4 工具链）
+- 构建需要 Go 1.26+（`go.mod` 固定 go1.27.5 工具链）
 
 ### 测试要求
 - 所有 internal 包需要测试文件

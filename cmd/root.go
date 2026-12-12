@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"os"
-
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -17,7 +16,7 @@ var logLevel string
 var rootHelpTemplate = `ASK v` + Version + `
 {{with (or .Long .Short)}}{{. | trimTrailingWhitespaces}}
 
-{{end}}{{if or .Runnable .HasSubCommands}}{{.UsageString}}{{end}}
+{{end}}{{if or .Runnable .HasSubCommands}}{{.UsageString}}{{end}}{{if not .HasParent}}
 Skill Commands (ask skill <command>):
   search      Search for skills across all sources
   install     Install one or more skills
@@ -53,7 +52,7 @@ System Commands:
   version      Show current version
 
 Supported Agents: %s
-`
+{{end}}`
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
@@ -63,17 +62,59 @@ var rootCmd = &cobra.Command{
 
 Discover, install, and manage capabilities for your AI Agents (Claude, Cursor, 
 Codex, etc.) with a familiar CLI experience, just like Homebrew or npm.`,
-	// Uncomment the following line if your bare application
-	// has an action associated with it:
-	// Run: func(cmd *cobra.Command, args []string) { },
-	// Version: "1.0.0",
+	Run: runWelcome,
 	PersistentPreRun: func(_ *cobra.Command, _ []string) {
 		ui.Setup(logLevel)
 	},
 }
 
+func runWelcome(cmd *cobra.Command, _ []string) {
+	global, _ := cmd.Flags().GetBool("global")
+	suffix := ""
+	if global {
+		suffix = " --global"
+	}
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintf(out, "ASK v%s · Agent Skills Kit\n\nUsage: ask [command]\n\n", Version)
+	hint := func(command, description string) {
+		_, _ = fmt.Fprintf(out, "  %-24s %s\n", command, description)
+	}
+	if lock, err := config.LoadLockFileByScope(global); err == nil && len(lock.Skills) > 0 {
+		hint("ask list"+suffix, "Show skills and connected agents")
+		hint("ask install"+suffix, "Restore skills from ask.lock")
+		hint("ask outdated"+suffix, "Check for updates")
+	} else {
+		var cfg *config.Config
+		if !global {
+			var err error
+			cfg, err = config.LoadConfig()
+			if os.IsNotExist(err) {
+				hint("ask init", "Choose agents for this project")
+				cfg = &config.Config{}
+			}
+		}
+		_, _ = fmt.Fprintln(out, "  "+installExample(cfg, global)+suffix)
+		hint("ask list"+suffix, "Show skills and connected agents")
+	}
+	hint("ask search pdf", "Find skills")
+	hint("ask serve", "Open the web UI")
+	hint("ask --help", "Show all commands")
+}
+
+// Keep the example from overriding the user's project agent choices.
+func installExample(cfg *config.Config, global bool) string {
+	if !global && cfg != nil {
+		for _, target := range cfg.ProjectTargets(".") {
+			if target.Enabled && config.IsValidAgent(target.Name) {
+				return firstInstall
+			}
+		}
+	}
+	return firstInstall + " --agent codex"
+}
+
 // Version is the current version of the application
-const Version = "1.12.4"
+const Version = "1.13.0"
 
 // Top-level aliases (Docker-style)
 var installRootCmd = &cobra.Command{

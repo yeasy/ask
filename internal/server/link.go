@@ -93,6 +93,9 @@ func (s *Server) handleSkillLink(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name  string `json:"name"`
 		Agent string `json:"agent"`
+		// The picker can stay open while another tab changes projects.
+		ProjectRoot string `json:"project_root"`
+		SkillsDir   string `json:"skills_dir"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -118,6 +121,11 @@ func (s *Server) handleSkillLink(w http.ResponseWriter, r *http.Request) {
 		} else {
 			jsonError(w, "Invalid agent name", http.StatusBadRequest)
 		}
+		return
+	}
+
+	if (req.ProjectRoot != "" && req.ProjectRoot != root) || (req.SkillsDir != "" && req.SkillsDir != target.SkillsDir) {
+		jsonError(w, "Project or agent directory changed. Refresh and review the selection again.", http.StatusConflict)
 		return
 	}
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -345,13 +347,20 @@ func (s *Server) handleSkillSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	reposDir := cache.GetReposCacheDir()
 	for _, e := range skills {
+		repo := repoInfos[e.RepoName]
+		if e.Path == filepath.Join(reposDir, cache.RepoDirName(e.RepoName)) {
+			if slug, ok := githubRepoSlug(repo.URL); ok {
+				_, e.Name, _ = strings.Cut(slug, "/")
+			}
+		}
 		if !matchSkill(e, query, repoFilter) {
 			continue
 		}
-		resp.Results = append(resp.Results, localSearchResult(e, repoInfos[e.RepoName], reposDir))
+		resp.Results = append(resp.Results, localSearchResult(e, repo, reposDir))
 	}
 	if len(resp.Results) > 0 {
 		resp.Source = "local"
+		sortResults(resp.Results, query)
 		jsonResponse(w, resp)
 		return
 	}
@@ -383,8 +392,17 @@ func (s *Server) handleSkillSearch(w http.ResponseWriter, r *http.Request) {
 	results, warnings := remoteSearch(ctx, repos, query)
 	resp.Source = "remote"
 	resp.Results = append(resp.Results, results...)
+	sortResults(resp.Results, query)
 	resp.Warnings = append(resp.Warnings, warnings...)
 	jsonResponse(w, resp)
+}
+
+func sortResults(results []SearchResult, query string) {
+	slices.SortFunc(results, func(a, b SearchResult) int {
+		return cmp.Or(cmp.Compare(repository.SearchRank(a.Name, query), repository.SearchRank(b.Name, query)),
+			cmp.Compare(b.Stars, a.Stars), cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.RepoName, b.RepoName), cmp.Compare(a.Install, b.Install))
+	})
 }
 
 // localSearchResult converts a cached skill into a search result with a
@@ -406,7 +424,10 @@ func localSearchResult(e cache.SkillEntry, repo cache.RepoInfo, reposDir string)
 	rel = filepath.ToSlash(rel)
 	if slug, ok := githubRepoSlug(repo.URL); ok {
 		res.URL = "https://github.com/" + slug
-		if rel != "" {
+		if rel == "." {
+			res.FullName = slug
+			res.Install = res.URL + "/tree/HEAD"
+		} else if rel != "" {
 			res.URL += "/tree/HEAD/" + rel
 			res.FullName = slug + "/" + rel
 			res.Install = res.FullName
@@ -453,12 +474,19 @@ func searchConfiguredRepos(ctx context.Context, repos []config.Repo, keyword str
 				if install == "" {
 					install = item.Name
 				}
+				browse := item.HTMLURL
+				if o.repo.Type == "dir" {
+					browse = githubBrowseURL(item.FullName, false)
+					if item.Path == "" && browse != "" {
+						install = browse + "/tree/HEAD"
+					}
+				}
 				results = append(results, SearchResult{
 					Name:        item.Name,
 					FullName:    item.FullName,
 					Description: item.Description,
 					Stars:       item.StargazersCount,
-					URL:         item.HTMLURL,
+					URL:         browse,
 					Source:      "remote",
 					RepoName:    o.repo.Name,
 					Install:     install,
@@ -552,7 +580,8 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 
 	extendWriteDeadline(w)
 	args = append(args[:2], append([]string{"--json"}, args[2:]...)...)
-	if doc, _, err := runCLIJSON(r, root, args...); err != nil {
+	doc, _, err := runCLIJSON(r, root, args...)
+	if err != nil {
 		if o, ok := parseInstallDoc(doc); ok && !req.Confirm && o.Code == cliCodeConfirmationRequired {
 			writeConfirmationRequired(w, o.Message)
 			return
@@ -560,10 +589,21 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, fmt.Sprintf("Failed to install %s", req.Name), err)
 		return
 	}
-	jsonResponse(w, map[string]string{
-		"status":  "success",
-		"message": fmt.Sprintf("Installed %s", req.Name),
-	})
+	resp := map[string]string{"status": "success", "message": "Installed " + req.Name}
+	// A configured repository can expand to several skills. Only offer a
+	// shortcut to the installed skill when the command resolved a single one.
+	var report cliInstallDoc
+	if json.Unmarshal(doc, &report) == nil && len(report.Skills) == 1 {
+		o := report.Skills[0]
+		resp["name"], resp["outcome"] = o.Name, o.Status
+		if isGrade(o.Grade) {
+			resp["grade"] = o.Grade
+		}
+		if o.Status == cliStatusUnchanged {
+			resp["message"] = o.Name + " is already installed"
+		}
+	}
+	jsonResponse(w, resp)
 }
 
 func (s *Server) handleSkillUninstall(w http.ResponseWriter, r *http.Request) {

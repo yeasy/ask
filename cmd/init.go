@@ -168,13 +168,7 @@ func runInteractiveInit(cmd *cobra.Command, _ []string) {
 	}
 
 	// --- Step 4: Next steps ---
-	fmt.Println()
-	color.Cyan("Next steps:")
-	fmt.Println("  ask search          Search for skills")
-	fmt.Println("  ask install <name>  Install a skill")
-	fmt.Println("  ask list            View installed skills")
-	fmt.Println("  ask doctor          Check your setup")
-	fmt.Println()
+	printInitNextSteps(len(selectedAgents) > 0, selectedPack != "skip")
 	if !packOK {
 		os.Exit(1)
 	}
@@ -203,24 +197,34 @@ func runNonInteractiveInit() {
 	fmt.Println("  Created: ask.yaml")
 	fmt.Printf("  Created: %s/\n", skillsDir)
 
-	if len(detected) > 0 {
-		names := make([]string, 0, len(detected))
-		for _, d := range detected {
-			if d.Name != config.StoreTargetName {
-				names = append(names, config.DisplayName(d.Name))
-			}
-		}
-		if len(names) > 0 {
-			fmt.Printf("  Detected agents: %s\n", strings.Join(names, ", "))
-			fmt.Println("  Skills will be linked into every detected agent automatically.")
+	names := make([]string, 0, len(detected))
+	for _, d := range detected {
+		if d.Name != config.StoreTargetName {
+			names = append(names, config.DisplayName(d.Name))
 		}
 	}
+	if len(names) > 0 {
+		fmt.Printf("  Detected agents: %s\n", strings.Join(names, ", "))
+		fmt.Println("  Skills will be linked into every detected agent automatically.")
+	}
+	printInitNextSteps(len(names) > 0, false)
+}
 
+const firstInstall = "ask install anthropics/pdf"
+
+func printInitNextSteps(hasAgents, triedPack bool) {
 	fmt.Println()
-	fmt.Println("Next steps:")
-	fmt.Println("  ask search          Browse available skills")
-	fmt.Println("  ask install <name>  Install a skill")
-	fmt.Println("  ask doctor          Check your setup")
+	color.Cyan("Next steps:")
+	if !triedPack {
+		if hasAgents {
+			fmt.Println("  " + firstInstall)
+		} else {
+			fmt.Println("  " + firstInstall + " --agent codex  # Replace codex with your agent")
+		}
+	}
+	fmt.Println("  ask list         Show skills and connected agents")
+	fmt.Println("  ask search pdf   Find more skills")
+	fmt.Println("  ask doctor       Check your setup")
 }
 
 // installStarterPack installs one of the quickstart packs into the new

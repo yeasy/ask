@@ -273,7 +273,7 @@ Where symlinks are not supported, skills are copied into agent directories inste
 
 ## Build, Test and Release
 
-- **Toolchain:** `go.mod` declares `go 1.26.0` and pins `toolchain go1.27.4`; CI reads the Go version from `go.mod`.
+- **Toolchain:** `go.mod` declares `go 1.26.0` and pins `toolchain go1.27.5`; CI reads the Go version from `go.mod`.
 - **Make targets:** `build` (`-trimpath -ldflags "-s -w"`), `test` and `coverage` (with `-race`), `lint` (golangci-lint, pinned), `vuln` (govulncheck), `sec` (gosec with audited exclusions), `check-js` (`node --check` on the web UI), `tidy-check`, and `ci`, which runs everything CI enforces.
 - **CI (`ci.yml`):** tests with `-race` on Ubuntu, macOS and Windows; lint (`go mod tidy -diff`, golangci-lint); web UI JavaScript check. `security.yml` runs `make vuln` and `make sec` on push, pull requests and weekly. All third-party actions are pinned by commit SHA.
 - **Release (`release.yml`):** a verify job checks that the tag matches `ask version` and runs the tests before GoReleaser (pinned) publishes binaries, `.deb`/`.rpm` packages, checksums and the Homebrew cask. Desktop apps are built for Linux, Windows and macOS (universal) before anything is published and attached with their own `ask-desktop-checksums.txt`. Workflow permissions default to none and each job requests only what it needs.

@@ -67,7 +67,19 @@
             agents: 'Agents',
             settings: 'Settings',
             dashboard_title: 'Welcome to ASK',
-            dashboard_desc: 'Overview of your agent skills environment.',
+            search_btn: 'Search', discover: 'Search available skills', scan: 'Scan',
+            scan_local: 'Scan Local Skills', import_disk: 'Import from disk',
+            browse: 'Browse Skills', explore: 'Explore available skills',
+            sync_repos: 'Sync Repos', update_sources: 'Update skill sources',
+            manage_agents: 'Manage Agents', integrations: 'Configure integrations',
+            installed: 'Installed', available: 'Available', more: 'Show more',
+            link_hint: 'Add project skills locally. Existing files are kept.', select_all: 'Select all',
+            add_skills: 'Add skills', adding: 'Adding…', linked: 'Added', failed: 'Failed', choose_agent: 'Choose an agent',
+            target_agent: 'Target agent', all_agents: 'All enabled agents', all_repos: 'All repos', filter_agents: 'All agents',
+            project_only: 'Project only', details: 'Details', conflict: 'Name in use', missing: 'Files missing',
+            first_skill: 'Choose your first skill', pdf: 'Work with PDFs', docx: 'Edit Word documents',
+            'webapp-testing': 'Test a web app', grade: 'Trust grade',
+            updated: 'Updated', unchanged: 'Already installed', installing: 'Installing…', view: 'Source ↗',
             installed_skills: 'Installed skills',
             configured_repos: 'Configured repos',
             synced_repos: 'Synced repos',
@@ -109,7 +121,19 @@
             agents: '智能体',
             settings: '系统设置',
             dashboard_title: '欢迎使用 ASK',
-            dashboard_desc: '智能体技能环境概览。',
+            search_btn: '搜索', discover: '搜索可安装的技能', scan: '扫描',
+            scan_local: '扫描本地技能', import_disk: '从本机导入',
+            browse: '浏览技能', explore: '发现可安装的技能',
+            sync_repos: '同步仓库', update_sources: '更新技能源',
+            manage_agents: '管理智能体', integrations: '选择要关联的智能体',
+            installed: '已安装', available: '可安装', more: '显示更多',
+            link_hint: '从当前项目关联技能，无需下载。已有文件会保留。', select_all: '全选',
+            add_skills: '关联技能', adding: '正在关联…', linked: '已关联', failed: '未能关联', choose_agent: '选择智能体',
+            target_agent: '目标智能体', all_agents: '所有已启用的智能体', all_repos: '全部仓库', filter_agents: '全部智能体',
+            project_only: '仅当前项目', details: '查看详情', conflict: '已存在同名技能', missing: '未找到文件',
+            first_skill: '选择第一个技能', pdf: '处理 PDF 文件', docx: '编辑 Word 文档',
+            'webapp-testing': '测试网页应用', grade: '信任评级',
+            updated: '已更新', unchanged: '已安装，无需更新', installing: '正在安装…', view: '查看来源 ↗',
             installed_skills: '已安装技能',
             configured_repos: '配置仓库',
             synced_repos: '已同步仓库',
@@ -149,6 +173,7 @@
     // ------------------------------------------------------------------
     // DOM helpers
     // ------------------------------------------------------------------
+    const tr = (key) => translations[state.settings.language][key];
     const byId = (id) => document.getElementById(id);
 
     // safeHref only lets http(s) and same-document links through.
@@ -385,7 +410,7 @@
 
     function closeModal(id) {
         const overlay = byId(id);
-        if (!overlay || overlay.hidden) return;
+        if (!overlay || overlay.hidden || overlay.getAttribute('aria-busy') === 'true') return;
         overlay.classList.remove('active');
         overlay.hidden = true;
         const idx = modalStack.findIndex((m) => m.id === id);
@@ -471,8 +496,15 @@
             const key = el.dataset.i18n;
             if (t[key]) el.textContent = t[key];
         });
-        const search = byId('skill-search');
-        if (search) search.placeholder = t.search_placeholder;
+        for (const [id, label] of [['skill-search', t.search_placeholder], ['dashboard-search', t.discover]]) {
+            byId(id).placeholder = label;
+            byId(id).setAttribute('aria-label', label);
+        }
+        document.querySelectorAll('.nav-item').forEach((el) => el.setAttribute('aria-label', t[el.dataset.view]));
+        for (const [action, label] of [['open-scan', t.scan], ['refresh-skills', t.refresh_btn]]) {
+            document.querySelector(`.skills-toolbar [data-action="${action}"]`).setAttribute('aria-label', label);
+        }
+        document.title = `ASK · ${t[state.view]}`;
     }
 
     function syncSettingsControls() {
@@ -489,7 +521,10 @@
     // ------------------------------------------------------------------
     function showView(view) {
         if (!VIEWS.includes(view)) view = 'dashboard';
+        if (view !== 'skills') cancelSearch();
         state.view = view;
+        document.title = `ASK · ${tr(view)}`;
+        byId('main').scrollTop = 0;
         prefs.set('ask-current-view', view);
         document.querySelectorAll('.nav-item').forEach((el) => {
             const active = el.dataset.view === view;
@@ -512,7 +547,7 @@
                 else loadSkills();
                 break;
             case 'repos': loadRepos(); break;
-            case 'agents': loadConfig().then(renderAgents); break;
+            case 'agents': loadAgents(); break;
             case 'settings': loadConfig(); syncSettingsControls(); break;
             default: break;
         }
@@ -527,6 +562,7 @@
             const version = state.config.version ? `v${state.config.version}` : '';
             byId('server-version').textContent = version;
             byId('system-version').textContent = version || 'unknown';
+            byId('dashboard-project').textContent = state.config.project_root_display || state.config.project_root;
             const rootInput = byId('system-project-root');
             if (rootInput && document.activeElement !== rootInput) rootInput.value = state.config.project_root_display || state.config.project_root || '';
         } catch (err) {
@@ -574,6 +610,9 @@
                 const res = await api('/api/config/update', { method: 'POST', body: { project_root: dir } });
                 if (res && (res.project_root_display || res.project_root)) input.value = res.project_root_display || res.project_root;
                 toast('Project root updated', { type: 'success' });
+                state.skills = [];
+                resetSkillSearch();
+                byId('dashboard-search').value = '';
                 state.skillsLoaded = false;
                 await Promise.all([loadConfig(), loadStats({ silent: true }), loadRepos({ silent: true })]);
             } catch (err) {
@@ -585,6 +624,98 @@
     // ------------------------------------------------------------------
     // Agents
     // ------------------------------------------------------------------
+    async function loadAgents(options) {
+        await Promise.all([loadConfig(options), fetchSkills(options)]);
+        renderAgents();
+    }
+
+    // Only the shared project store can supply an offline link. An existing
+    // name at the destination is left alone, even if its source differs.
+    function projectSkills() {
+        return state.skills.filter((s) => (s.agents || []).some(isStoreTarget));
+    }
+
+    function coverage(agent, skills, dashboard = false) {
+        if (!agent.enabled || isStoreTarget(agent.name) || !supportedAgents().has(agent.name) || !skills.length) return null;
+        const count = skills.filter((s) => s.agents.includes(agent.name)).length;
+        const label = `${dashboard ? agentLabel(agent.name) + ' ' : ''}${count}/${skills.length}`;
+        if (count === skills.length) return h('span', { class: 'sync-badge active', text: '✓ ' + label });
+        return button(label + ' · ' + tr('add_skills'), {
+            action: 'link-picker', data: { agent: agent.name }, size: 'sm',
+            aria: `${agentLabel(agent.name)} · ${tr('add_skills')}`,
+        });
+    }
+
+    function openLinkPicker(agent) {
+        const target = enabledTargets().find((t) => t.name === agent);
+        if (!target) return;
+        const modal = byId('link-modal');
+        const missing = projectSkills().filter((s) => !s.agents.includes(agent));
+        if (!missing.length) return;
+        modal.dataset.agent = agent;
+        modal.dataset.root = state.config.project_root;
+        modal.dataset.dir = target.skills_dir;
+        byId('link-title').textContent = agentLabel(agent) + ' · ' + tr('add_skills');
+        byId('link-destination').textContent = state.config.project_root_display + ' → ' + displayDir(target.skills_dir);
+        setChildren(byId('link-list'), missing.map((s) => h('label', { class: 'scan-result-item' },
+            h('input', { type: 'checkbox', value: s.name, dataset: { change: 'link-check' } }),
+            h('span', { class: 'scan-result-info' },
+                h('span', { class: 'scan-result-name', text: s.name }),
+                h('span', { class: 'scan-result-path', text: s.repo || '.agent/skills/' + s.name }),
+                h('span', { class: 'scan-result-note', hidden: true })))));
+        updateLinkSelection();
+        openModal('link-modal', '#link-all');
+    }
+
+    function updateLinkSelection(selectAll) {
+        const checks = Array.from(byId('link-list').querySelectorAll('input:enabled'));
+        if (selectAll !== undefined) checks.forEach((c) => { c.checked = selectAll; });
+        const count = checks.filter((c) => c.checked).length;
+        byId('link-all').indeterminate = count > 0 && count < checks.length;
+        byId('link-all').checked = count > 0 && count === checks.length;
+        byId('link-submit').disabled = !count;
+        byId('link-submit').textContent = `${tr('add_skills')} (${count})`;
+    }
+
+    async function linkSelected(form) {
+        const modal = byId('link-modal');
+        const { agent, root, dir } = modal.dataset;
+        const checks = Array.from(form.querySelectorAll('#link-list input:checked:enabled'));
+        if (!checks.length || modal.hasAttribute('aria-busy')) return;
+        modal.setAttribute('aria-busy', 'true');
+        const controls = form.querySelectorAll('input:enabled, button[type="button"]');
+        controls.forEach((el) => { el.disabled = true; });
+        let failed = 0;
+        await withBusy(byId('link-submit'), tr('adding'), async () => {
+            for (const check of checks) {
+                const row = check.closest('label');
+                const note = row.querySelector('.scan-result-note');
+                try {
+                    await api('/api/skills/link', { method: 'POST', body: {
+                        name: check.value, agent, project_root: root, skills_dir: dir,
+                    } });
+                    row.classList.add('is-done');
+                    check.checked = false;
+                    note.textContent = '✓ ' + tr('linked');
+                    note.classList.remove('is-error');
+                } catch (err) {
+                    failed++;
+                    note.classList.add('is-error');
+                    note.textContent = err.message;
+                }
+                note.hidden = false;
+            }
+            await refreshAfterSkillChange();
+            if (state.view === 'agents') renderAgents();
+        });
+        controls.forEach((el) => { el.disabled = Boolean(el.closest('.is-done')); });
+        modal.removeAttribute('aria-busy');
+        updateLinkSelection();
+        if (!failed) closeModal('link-modal');
+        toast(`${agentLabel(agent)} · ${tr('linked')} ${checks.length - failed}` + (failed ? ` · ${tr('failed')} ${failed}` : ''),
+            { type: failed ? 'error' : 'success' });
+    }
+
     function renderAgents() {
         const container = byId('agent-settings-list');
         if (!container) return;
@@ -599,9 +730,11 @@
         }
         // The path is shown below the name; don't repeat it in the label.
         const labelOf = (agent) => String(agent.display_name || agentLabel(agent.name)).replace(` (${agent.skills_dir})`, '');
-        // The project store first, then agents by name.
+        // Keep the project store and active agents above unused integrations.
         const sorted = agents.slice().sort((a, b) => (isStoreTarget(b.name) - isStoreTarget(a.name))
+            || Number(b.enabled) - Number(a.enabled)
             || labelOf(a).localeCompare(labelOf(b), undefined, { sensitivity: 'base' }));
+        const skills = projectSkills();
         setChildren(container, sorted.map((agent) => {
             const id = `agent-toggle-${agent.name.replace(/[^a-z0-9_-]/gi, '_')}`;
             const label = labelOf(agent);
@@ -609,6 +742,7 @@
                 h('div', { class: 'agent-info' },
                     h('label', { class: 'agent-name', for: id, text: label }),
                     h('span', { class: 'agent-path', text: displayDir(agent.skills_dir) }),
+                    coverage(agent, skills),
                     agent.shared_with && agent.shared_with.length
                         ? h('span', { class: 'agent-note', text: `Also used by ${agent.shared_with.join(', ')}` })
                         : null),
@@ -632,9 +766,9 @@
         state.pending++;
         try {
             await api('/api/config/update', { method: 'POST', body: { agent: name, enabled } });
-            toast(`${agentLabel(name)} ${enabled ? 'enabled' : 'disabled'}`, { type: 'success' });
-            state.skillsLoaded = false;
-            await loadConfig();
+            const status = state.settings.language === 'zh' ? (enabled ? '已启用' : '已停用') : (enabled ? 'enabled' : 'disabled');
+            toast(`${agentLabel(name)} ${status}`, { type: 'success' });
+            await Promise.all([loadConfig(), fetchSkills()]);
         } catch (err) {
             input.checked = !enabled;
             toastError(err, 'Failed to update agent');
@@ -667,18 +801,36 @@
 
     async function loadDashboard({ silent = false } = {}) {
         if (!state.skillsLoaded) setChildren(byId('recent-skills-list'), h('div', { class: 'empty-state-inline', text: 'Loading…' }));
-        await Promise.all([loadStats({ silent }), fetchSkills({ silent })]);
+        await Promise.all([loadStats({ silent }), fetchSkills({ silent }), loadConfig({ silent })]);
         renderRecentSkills();
+    }
+
+    function agentSummary(skill) {
+        if (!skill.path) return tr('missing');
+        return skillAgents(skill).map(agentLabel).join(', ') || tr('project_only');
     }
 
     function renderRecentSkills() {
         const container = byId('recent-skills-list');
         if (!container) return;
         const skills = state.skills || [];
-        if (!skills.length) {
-            setChildren(container, h('div', { class: 'empty-state-inline' },
-                'No skills installed yet. ',
-                h('button', { type: 'button', class: 'link-button', dataset: { action: 'browse-skills' } }, 'Browse available skills')));
+        const store = projectSkills();
+        const row = byId('dashboard-agents');
+        const badges = enabledTargets().map((t) => coverage(t, store, true)).filter(Boolean);
+        row.hidden = !store.length;
+        setChildren(row, badges, button(tr(badges.length ? 'manage_agents' : 'choose_agent'), {
+            action: 'navigate', data: { view: 'agents' }, size: 'sm',
+        }));
+        const starter = !skills.length && state.skillsLoaded;
+        byId('dashboard-skills-title').textContent = tr(starter ? 'first_skill' : 'installed_skills_title');
+        if (starter) {
+            setChildren(container, ['pdf', 'docx', 'webapp-testing'].map((name) => h('button', {
+                type: 'button', class: 'recent-skill-card',
+                dataset: { action: 'install', ref: 'anthropics/skills/skills/' + name },
+            }, h('span', { class: 'recent-skill-text' },
+                h('span', { class: 'recent-skill-name', text: tr(name) }),
+                h('span', { class: 'recent-skill-agents', text: 'anthropics/' + name })),
+            h('span', { class: 'starter-add', 'aria-hidden': 'true', text: '+' }))));
             return;
         }
         setChildren(container, skills.slice(0, 6).map((skill) => h('button', {
@@ -690,11 +842,11 @@
         skillIcon(skill, 'recent-skill-icon'),
         h('span', { class: 'recent-skill-text' },
             h('span', { class: 'recent-skill-name', text: skill.name }),
-            h('span', { class: 'recent-skill-agents', text: skillAgents(skill).length ? skillAgents(skill).map(agentLabel).join(', ') : 'Project only' })))));
+            h('span', { class: 'recent-skill-agents', text: agentSummary(skill) })))));
     }
 
     async function refreshDashboard(btn) {
-        await withSpin(btn, () => Promise.all([loadDashboard(), loadConfig({ silent: true })]));
+        await withSpin(btn, () => loadDashboard());
     }
 
     // ------------------------------------------------------------------
@@ -746,8 +898,8 @@
                 Array.from(values).sort().map((v) => h('option', { value: v }, labelFn ? labelFn(v) : v)));
             select.value = values.has(current) ? current : '';
         };
-        fill(agentSelect, agents, 'All Agents', agentLabel);
-        fill(repoSelect, repos, 'All Repos');
+        fill(agentSelect, agents, tr('filter_agents'), agentLabel);
+        fill(repoSelect, repos, tr('all_repos'));
         agentSelect.hidden = state.skillTab !== 'installed' || agents.size === 0;
         repoSelect.hidden = repos.size === 0;
     }
@@ -800,11 +952,12 @@
                         h('h3', { class: 'skill-name', text: skill.name }),
                         h('div', { class: 'skill-meta' },
                             skill.repo ? badge(skill.repo, 'repo') : null,
+                            !skill.path ? badge(tr('missing')) : null,
                             skillAgents(skill).map((a) => badge(agentLabel(a), 'agent')),
                             skill.version ? badge(`v${skill.version}`) : null)))),
             h('p', { class: 'skill-description', text: skill.description || 'No description available.' }),
             h('div', { class: 'skill-actions' },
-                button('Info', { action: 'skill-info', data: { name: skill.name }, aria: `Show details for ${skill.name}` }),
+                button(tr('details'), { action: 'skill-info', data: { name: skill.name }, aria: `Show details for ${skill.name}` }),
                 button('Uninstall', { variant: 'quiet-danger', action: 'uninstall', data: { name: skill.name }, aria: `Uninstall ${skill.name}` })));
     }
 
@@ -826,7 +979,7 @@
     }
 
     async function refreshAfterSkillChange() {
-        await Promise.all([fetchSkills({ silent: true }), loadStats({ silent: true })]);
+        await Promise.all([fetchSkills({ silent: true }), loadStats({ silent: true }), loadConfig({ silent: true })]);
         renderFilters();
         if (state.view === 'skills') {
             if (state.skillTab === 'installed') renderInstalled();
@@ -839,6 +992,12 @@
     // ------------------------------------------------------------------
     // Skills: available (search)
     // ------------------------------------------------------------------
+    function cancelSearch() {
+        clearTimeout(state.searchTimer);
+        if (state.searchController) state.searchController.abort();
+        state.searchController = null;
+    }
+
     function switchSkillTab(tab) {
         state.skillTab = tab === 'available' ? 'available' : 'installed';
         document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
@@ -848,7 +1007,8 @@
         });
         renderFilters();
         if (state.skillTab === 'installed') {
-            if (state.searchController) state.searchController.abort();
+            cancelSearch();
+            setNotice('');
             loadSkills();
         } else {
             runSearch();
@@ -864,8 +1024,7 @@
     }
 
     async function runSearch() {
-        clearTimeout(state.searchTimer);
-        if (state.searchController) state.searchController.abort();
+        cancelSearch();
         const controller = new AbortController();
         state.searchController = controller;
 
@@ -879,12 +1038,16 @@
         if (repo) params.set('repo', repo);
 
         try {
-            if (!state.skillsLoaded) await fetchSkills({ silent: true });
-            const data = await api(`/api/skills/search?${params}`, { signal: controller.signal });
+            const [data] = await Promise.all([
+                api(`/api/skills/search?${params}`, { signal: controller.signal }),
+                state.skillsLoaded ? null : fetchSkills({ silent: true }),
+                state.repos.length ? null : loadRepoNames(),
+            ]);
             if (controller !== state.searchController) return;
+            renderFilters();
             renderSearchResults(data || { results: [] });
         } catch (err) {
-            if (err && err.name === 'AbortError') return;
+            if (controller !== state.searchController || (err && err.name === 'AbortError')) return;
             setChildren(list, emptyState({
                 icon: '⚠️',
                 title: 'Search failed',
@@ -897,7 +1060,7 @@
     }
 
     function scheduleSearch() {
-        clearTimeout(state.searchTimer);
+        cancelSearch();
         state.searchTimer = setTimeout(runSearch, SEARCH_DEBOUNCE_MS);
     }
 
@@ -908,7 +1071,9 @@
 
         let notice = '';
         if (results.length) {
-            notice = data.source === 'local'
+            notice = state.settings.language === 'zh'
+                ? `从${data.source === 'local' ? '已同步仓库' : '在线技能源'}找到 ${results.length} 个技能`
+                : data.source === 'local'
                 ? `${results.length} skill${results.length === 1 ? '' : 's'} from synced repositories`
                 : `${results.length} result${results.length === 1 ? '' : 's'} from a live search of your sources`;
         }
@@ -930,9 +1095,10 @@
             return;
         }
 
-        const installed = new Set(state.skills.map((s) => s.name));
-        setChildren(list, results.map((item) => {
-            const isInstalled = installed.has(item.name);
+        const installed = new Map(state.skills.filter((s) => s.path).map((s) => [s.name, s]));
+        const card = (item) => {
+            const existing = installed.get(item.name);
+            const sameSource = existing && sameSkillSource(existing, item);
             const viewUrl = item.url && /^https:\/\//i.test(item.url) ? item.url : '';
             return h('article', { class: 'skill-card' },
                 h('div', { class: 'skill-header' },
@@ -945,11 +1111,44 @@
                                 item.stars ? h('span', { class: 'stars', 'aria-label': `${item.stars} stars` }, `★ ${Number(item.stars).toLocaleString()}`) : null)))),
                 h('p', { class: 'skill-description', text: item.description || 'No description available.' }),
                 h('div', { class: 'skill-actions' },
-                    isInstalled
-                        ? h('button', { type: 'button', class: 'btn btn-secondary', disabled: true }, '✓ Installed')
-                        : button('Install', { variant: 'primary', action: 'install', data: { ref: item.install || item.full_name || item.name }, aria: `Install ${item.name}` }),
-                    viewUrl ? h('a', { class: 'btn btn-secondary', href: viewUrl, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `View ${item.name} on GitHub` }, 'View ↗') : null));
-        }));
+                    existing
+                        ? button(sameSource ? '✓ ' + tr('details') : tr('conflict'), {
+                            action: 'skill-info', data: { name: existing.name }, title: agentSummary(existing),
+                        })
+                        : button(tr('btn_install'), { variant: 'primary', action: 'install', data: { ref: item.install || item.full_name || item.name }, aria: `${tr('btn_install')} ${item.name}` }),
+                    viewUrl ? h('a', { class: 'btn btn-secondary', href: viewUrl, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `${item.name} · ${tr('view')}` }, tr('view')) : null));
+        };
+
+        // Keep the initial DOM small even for repositories with hundreds of skills.
+        setChildren(list);
+        let shown = 0;
+        const more = button(tr('more'), {});
+        more.classList.add('show-more');
+        function appendPage() {
+            more.remove();
+            const page = results.slice(shown, shown + 30).map(card);
+            shown += page.length;
+            list.append(...page);
+            if (shown < results.length) {
+                more.textContent = `${tr('more')} (${shown}/${results.length})`;
+                list.append(more);
+            }
+            if (shown > page.length) page[0].querySelector('button').focus();
+        }
+        more.addEventListener('click', appendPage);
+        appendPage();
+    }
+
+    // Compare repository and directory, ignoring the installed revision.
+    function sameSkillSource(skill, item) {
+        const source = (url) => {
+            const m = /^https:\/\/(?:www\.)?github\.com\/([^/]+\/[^/]+)(?:\/tree\/[^/]+(?:\/(.+))?)?$/i.exec(url || '');
+            return m ? m[1].replace(/\.git$/, '').toLowerCase() + '/' + (m[2] || '') : '';
+        };
+        const installed = source(skill.install);
+        const candidate = source(item.url);
+        if (installed && candidate) return installed === candidate;
+        return Boolean(skill.repo && skill.repo === item.repo);
     }
 
     function clearSearch() {
@@ -968,22 +1167,20 @@
         clearSearch();
     }
 
-    async function viewRepoSkills(repoName) {
+    function resetSkillSearch(query = '', repo = '') {
+        byId('filter-agent').value = '';
+        renderFilters();
+        byId('filter-repo').value = repo;
+        byId('skill-search').value = state.query = query;
+        byId('search-clear').hidden = !query;
+    }
+
+    function showSkills(tab, query = '', repo = '') {
         showView('skills');
         applyViewMode();
-        if (!state.skillsLoaded) await fetchSkills({ silent: true });
-        state.skillTab = 'available';
-        document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
-            const active = b.dataset.tab === 'available';
-            b.classList.toggle('active', active);
-            b.setAttribute('aria-selected', String(active));
-        });
-        renderFilters();
-        byId('filter-repo').value = repoName;
-        byId('skill-search').value = '';
-        state.query = '';
-        byId('search-clear').hidden = true;
-        runSearch();
+        resetSkillSearch(query, repo);
+        switchSkillTab(tab);
+        byId('skill-search').focus();
     }
 
     function applyViewMode() {
@@ -1005,11 +1202,9 @@
 
     async function refreshSkills(btn) {
         await withSpin(btn, async () => {
+            state.skillsLoaded = false;
             if (state.skillTab === 'available') await runSearch();
-            else {
-                state.skillsLoaded = false;
-                await loadSkills();
-            }
+            else await loadSkills();
         });
     }
 
@@ -1017,14 +1212,18 @@
     // Install
     // ------------------------------------------------------------------
     async function openInstallModal(ref) {
-        if (!state.config) await loadConfig();
         byId('install-skill-name').value = ref || '';
+        await loadConfig();
         const select = byId('install-skill-agent');
+        if (!state.config) return;
+        byId('install-project').textContent = state.config.project_root_display || state.config.project_root;
         const supported = supportedAgents();
+        const targets = state.config.agent_targets.filter((t) => supported.has(t.name) && (t.enabled || !t.configured));
+        const active = targets.filter((t) => t.enabled).map((t) => agentLabel(t.name));
+        const defaultLabel = active.length ? `${tr('all_agents')} · ${active.join(', ')}` : tr('project_only');
         setChildren(select,
-            h('option', { value: '' }, 'All enabled agents'),
-            enabledTargets()
-                .filter((t) => supported.has(t.name))
+            h('option', { value: '' }, defaultLabel),
+            targets
                 .map((t) => h('option', { value: t.name }, `${agentLabel(t.name)} (${displayDir(t.skills_dir)})`)));
         openModal('install-skill-modal', ref ? 'button[type="submit"]' : '#install-skill-name');
     }
@@ -1056,14 +1255,19 @@
             toast('Enter a skill name, URL or owner/repo', { type: 'error' });
             return;
         }
-        await withBusy(form.querySelector('button[type="submit"]'), 'Installing…', async () => {
+        await withBusy(form.querySelector('button[type="submit"]'), tr('installing'), async () => {
             try {
                 const body = { name };
                 if (agent) body.agent = agent;
-                await installSkill(body);
+                const result = await installSkill(body);
                 closeModal('install-skill-modal');
-                toast(`Installed ${name}`, { type: 'success' });
                 await refreshAfterSkillChange();
+                const skill = state.skills.find((s) => s.name === result.name);
+                const detail = [skill && agentSummary(skill), result.grade && `${tr('grade')} ${result.grade}`].filter(Boolean).join(' · ');
+                toast(`${tr(result.outcome) || tr('installed')} ${result.name || name}`, {
+                    type: 'success', detail, timeout: 8000,
+                    action: skill ? { label: tr('details'), run: () => openDetailModal(skill.name) } : null,
+                });
             } catch (err) {
                 toastError(err, 'Installation failed');
             }
@@ -1878,7 +2082,7 @@
                 case 'dashboard': loadDashboard({ silent: true }); break;
                 case 'skills': if (state.skillTab === 'installed') loadSkills({ silent: true }); break;
                 case 'repos': loadRepos({ silent: true }); break;
-                case 'agents': loadConfig({ silent: true }).then(renderAgents); break;
+                case 'agents': loadAgents({ silent: true }); break;
                 default: break;
             }
         }, state.settings.refreshInterval);
@@ -1889,11 +2093,12 @@
     // ------------------------------------------------------------------
     const actions = {
         navigate: (el) => navigate(el.dataset.view),
-        'browse-skills': () => { showView('skills'); applyViewMode(); switchSkillTab('available'); },
+        'browse-skills': () => showSkills('available'),
+        'installed-skills': () => showSkills('installed'),
         'refresh-dashboard': (el) => refreshDashboard(el),
         'refresh-skills': (el) => refreshSkills(el),
         'refresh-repos': (el) => withSpin(el, () => loadRepos()),
-        'refresh-agents': (el) => withSpin(el, async () => { await loadConfig(); renderAgents(); }),
+        'refresh-agents': (el) => withSpin(el, () => loadAgents()),
         'skill-tab': (el) => switchSkillTab(el.dataset.tab),
         'view-mode': (el) => setViewMode(el.dataset.mode),
         'clear-search': () => clearSearch(),
@@ -1902,11 +2107,12 @@
         'open-add-repo': () => openModal('add-repo-modal', '#repo-url'),
         'sync-all': (el) => syncRepo('', el),
         'sync-repo': (el) => syncRepo(el.dataset.name, el),
-        'repo-skills': (el) => viewRepoSkills(el.dataset.name),
+        'repo-skills': (el) => showSkills('available', '', el.dataset.name),
         'remove-repo': (el) => removeRepo(el.dataset.name, el),
         'skill-info': (el) => openDetailModal(el.dataset.name),
         uninstall: (el) => uninstallSkill(el.dataset.name, el),
         install: (el) => openInstallModal(el.dataset.ref),
+        'link-picker': (el) => openLinkPicker(el.dataset.agent),
         'agent-sync': (el) => installForAgent(el.dataset.skill, el.dataset.agent, el),
         'detail-tab': (el) => switchDetailTab(el.dataset.detailTab),
         file: (el) => openFile(el),
@@ -1927,13 +2133,17 @@
         theme: (el) => changeTheme(el.value),
         language: (el) => changeLanguage(el.value),
         'refresh-interval': (el) => changeRefreshInterval(el.value),
+        'link-check': () => updateLinkSelection(),
+        'link-all': (el) => updateLinkSelection(el.checked),
         'agent-toggle': (el) => toggleAgent(el),
         'scan-check': () => updateImportButton(),
     };
 
     const submitHandlers = {
+        discover: () => showSkills('available', byId('dashboard-search').value.trim()),
         'project-root': (form) => saveProjectRoot(form),
         'add-repo': (form) => addRepo(form),
+        'link-selected': (form) => linkSelected(form),
         install: (form) => performInstall(form),
         scan: (form) => performScan(form),
     };
@@ -2012,7 +2222,7 @@
         if (!API_TOKEN || API_TOKEN.startsWith('__')) {
             toast('This page was not served by ASK, so it cannot talk to the server. Open it via `ask serve`.', { type: 'error', timeout: 0 });
         }
-        loadConfig({ silent: true });
+        if (['skills', 'repos'].includes(state.view)) loadConfig({ silent: true });
         navigate(state.view);
         setupAutoRefresh();
     }

@@ -25,7 +25,7 @@ If it still fails, download a binary from [Releases](https://github.com/yeasy/as
 
 **Problem**: `make build` or `go install` fails with a version error.
 
-ASK requires **Go 1.26 or newer** (`go.mod` declares `go 1.26.0` and pins the go1.27.4 toolchain, which Go downloads automatically when `GOTOOLCHAIN` allows it).
+ASK requires **Go 1.26 or newer** (`go.mod` declares `go 1.26.0` and pins the go1.27.5 toolchain, which Go downloads automatically when `GOTOOLCHAIN` allows it).
 
 ```bash
 go version

@@ -4,11 +4,13 @@ Complete reference for all ASK commands. Run `ask <command> --help` for the auth
 
 **Shortcuts.** `ask install` (aliases `ask add`, `ask i`), `ask list`, `ask search`, `ask uninstall`, `ask update`, `ask outdated` and `ask check` are shortcuts for the matching `ask skill …` command; `ask sync` is a shortcut for `ask repo sync`. `ask skills` is an alias for `ask skill`.
 
+In your project, run `ask install anthropics/pdf --agent codex`, then `ask list`. Look for `Codex` in the `AGENTS` column beside `pdf`. The first install initializes the project automatically. For a graphical interface, run `ask serve`. Running `ask` shows common actions, including restore and update checks when you have locked skills. Use `ask --help` for the full command list.
+
 ---
 
 ## ask init
 
-Initialize a new ASK project with interactive setup.
+Optional before the first install. Choose one or more agents and optionally install a starter pack.
 
 ```bash
 ask init        # Interactive setup
@@ -23,7 +25,7 @@ ask init --yes  # Non-interactive with defaults
 - Creates `ask.yaml` and the `.agent/skills/` directory in the current directory (does nothing if `ask.yaml` already exists)
 - Optionally installs a starter pack (`essentials` or `developer`, see [`ask quickstart`](#ask-quickstart)); exits non-zero if any skill of the pack fails to install
 
-Commands that modify a project (`ask install`, `ask update`, …) initialize it automatically when `ask.yaml` is missing.
+If you deselect a detected agent, ASK records it as disabled in `ask.yaml`. Selecting an agent works even before its directory exists. With `--yes`, ASK skips the prompts and uses automatic detection.
 
 ---
 
@@ -47,31 +49,21 @@ All skill commands are under `ask skill`:
 
 ### ask skill search
 
-Search for skills across all configured sources.
-
 ```bash
-ask skill search <keyword>
+ask search                       # Browse the first 20 results
+ask search mcp                   # Search the local index first
+ask search pdf --local           # Use the local cache only
+ask search pdf --remote          # Query configured remote sources
+ask search mcp --min-stars 100 --json
 ```
 
-**Examples:**
+By default, ASK searches the local cache, running `ask repo sync` on first use if the index is missing. If there are no matches, it queries up to five remote sources in parallel. Caches older than three days refresh in the background. With `--local` or `--offline`, even an empty or stale cache stays offline. Run `ask repo sync` when online to refresh it. Neither option can be combined with `--remote`.
 
-```bash
-ask skill search browser          # Local cache first, then remote sources
-ask skill search pdf --local      # Local cache only (offline, fastest)
-ask skill search pdf --remote     # Force a live query of the configured sources
-ask skill search mcp --min-stars 100 --json
-```
+Exact names rank first, followed by prefixes, other name matches and remaining matches. Within each group, higher GitHub star counts rank first. Use `--min-stars` to set a minimum.
 
-**Flags:**
-- `--local`: Search only the local cache (`ask repo sync`)
-- `--remote`: Force remote API search
-- `--min-stars`: Filter skills by minimum number of GitHub stars
-- `--json`: Output results in JSON format
-
-**What it does:**
-- Searches the synced repository cache first and falls back to the live sources (up to 5 in parallel)
-- Shows each skill's source and marks skills you already have as `[installed]`
-- If the cache is older than three days, refreshes it in the background with a locked sync that never races a foreground `ask repo sync`
+- `SOURCE` shows a GitHub install path when available, otherwise the source name. For skills with the same name, review the path and use it directly, for example `ask install github.com/anthropics/skills/skills/pdf`.
+- A ✓ in `INSTALLED` means the skill is recorded in the current scope. ASK also compares the repository and directory when the manifest records a source. Use `--global` to check global installations.
+- `--json` writes all matches as an array on stdout, or `[]` if empty. Entries include `name`, `source` (source name), `installed`, `stars` and `description`. The optional `install_ref` can be passed to `ask install` as a single argument. If it is absent, check the source first. Sync progress and warnings go to stderr.
 
 ---
 
@@ -106,11 +98,10 @@ A bare name must match exactly one skill in the local index; an ambiguous name l
 ask skill install anthropics/pdf                                   # From a configured repository
 ask skill install anthropics/skills/skills/pdf@v1.0.0              # Explicit path, pinned
 ask skill install https://github.com/anthropics/skills/tree/main/skills/pdf
-ask skill install pdf docx xlsx --agent claude --agent cursor      # Several skills, specific agents
+ask skill install --repo anthropics pdf docx xlsx --agent claude,cursor  # Several skills, specific agents
 ask skill install --repo anthropics pdf                            # One skill from a repository
 ask skill install --repo anthropics                                # Every skill in a repository
 ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # Replace with another version
-ask skill install some-name --yes                                  # Confirm a SkillHub-resolved name
 ```
 
 **Flags:**
@@ -125,13 +116,17 @@ ask skill install some-name --yes                                  # Confirm a S
 - `--json`: Print a JSON report of every skill's outcome on stdout (see below); the human output goes to stderr, and exit codes are unchanged
 
 **What it does:**
-1. Resolves each source and compares it with `ask.lock`. The same source and version is a no-op; a different source or version under an existing name, or an installed copy with local modifications, fails unless `--force` is given.
+1. Resolves each source and compares it with `ask.lock`. An unchanged install repairs missing agent links without fetching the skill again. Replacing a different source or version under an existing name requires `--force`.
 2. Fetches each repository/ref once with a shallow, sparse, blob-less fetch of exactly one commit. A missing tag, branch or commit is an error, never a silent fallback to the default branch.
 3. Verifies the staged files: path containment, `SKILL.md`, content hash and the [trust score](#ask-skill-score). Grade F (any CRITICAL finding) is always blocked unless `--allow-untrusted` is given.
 4. Renames the staged copy into `.agent/skills/<name>/` atomically and links it into every target agent directory. `.git` is never copied.
 5. Records the source in `ask.yaml` and pins the exact commit and content hash in `ask.lock`, under an inter-process lock.
 
-A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Skills always go to `.agent/skills/` (staged in `.agent/skills/.ask-staging/`) and are linked into the agent directories enabled in `ask.yaml`, or into the agents given with `--agent`. Project installs, with or without `--agent`, create `ask.yaml` if it is missing and always record the skill in `ask.lock`. Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.35 the whole commit is checked out instead of only the skill directory).
+A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Project installs stage files in `.agent/skills/.ask-staging/`, create `ask.yaml` if needed and record the skill in `ask.lock`.
+
+By default, ASK creates links for agents enabled in `ask.yaml` and newly detected agents. Explicitly disabled targets stay disabled. `--agent` selects the targets for this invocation. To link all locked skills to another agent, run `ask install --agent cursor` and verify with `ask list --agent cursor`. If the skill name is also an agent name, use `--` to separate it from the agent arguments. For a configured repository named `team` with a skill called `cursor`, use `ask install --repo team --agent codex -- cursor`.
+
+Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.35 the whole commit is checked out instead of only the skill directory).
 
 **Restoring (no arguments):** installs every skill exactly as recorded in `ask.lock` (falling back to `ask.yaml` when there is no lock file), at the locked commits and with content-hash verification. Names are never re-resolved remotely. Locally modified skills are reported and kept (exit 1) unless `--force` is given. See also [`ask lock-install`](#ask-lock-install).
 
@@ -211,7 +206,7 @@ Unlinked pdf from Cursor (kept the source; other agents still use it)
 
 ### ask skill list
 
-List installed skills.
+List skills without initializing a project. If the manifest is missing or lists no skills, ASK checks direct, non-hidden skill directories containing `SKILL.md` in `.agent/skills/` or `~/.ask/skills/` for the selected scope. An empty `--json` result is `[]`.
 
 ```bash
 ask skill list                   # Project skills

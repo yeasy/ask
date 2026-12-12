@@ -6,7 +6,7 @@ This guide covers all methods of installing ASK on your system.
 
 - **Operating system**: macOS, Linux or Windows (amd64 or arm64)
 - **Git 2.25+**: required at runtime to fetch skills and sync repositories; private repositories need 2.31+, and 2.35+ enables sparse checkouts (older versions fetch the whole commit)
-- **Go 1.26+**: only if you build from source (the repository pins the go1.27.4 toolchain, which `go` downloads automatically)
+- **Go 1.26+**: only if you build from source (the repository pins the go1.27.5 toolchain, which `go` downloads automatically)
 
 ---
 
@@ -28,7 +28,7 @@ The scripts download the latest release for your OS and architecture, verify it 
 
 | | Default location | Options |
 |---|---|---|
-| `install.sh` | `/usr/local/bin` if writable, otherwise `~/.local/bin` | `ASK_VERSION=1.12.4`, `ASK_INSTALL_DIR=<dir>` |
+| `install.sh` | `/usr/local/bin` if writable, otherwise `~/.local/bin` | `ASK_VERSION=1.13.0`, `ASK_INSTALL_DIR=<dir>` |
 | `install.ps1` | `%LOCALAPPDATA%\Programs\ask` (added to your user `PATH`) | `$env:ASK_VERSION`, `$env:ASK_INSTALL_DIR` |
 
 Run the same command again to upgrade.
@@ -60,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 Release archives are named `ask_<version>_<os>_<arch>.tar.gz` and listed in `checksums.txt`. Verify the download before installing:
 
 ```bash
-VERSION=1.12.4
+VERSION=1.13.0
 ARCH=amd64   # or arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
@@ -119,7 +119,7 @@ sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-mi
 Since 1.12.4 every archive, package and desktop app also has a signed **build provenance attestation**, which proves the file was built by ASK's release workflow from a specific commit of `yeasy/ask`. Verify it with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh attestation verify ask_1.12.4_darwin_arm64.tar.gz --repo yeasy/ask
+gh attestation verify ask_1.13.0_darwin_arm64.tar.gz --repo yeasy/ask
 ```
 
 The install scripts verify checksums automatically.

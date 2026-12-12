@@ -78,7 +78,7 @@
                         <img src="img/logo.png" alt="" class="brand-img">
                         <div>
                             <h1 id="dashboard-heading" data-i18n="dashboard_title">Welcome to ASK</h1>
-                            <p class="page-subtitle" data-i18n="dashboard_desc">Overview of your agent skills environment.</p>
+                            <p class="page-subtitle" id="dashboard-project"></p>
                         </div>
                     </div>
                 </div>
@@ -87,11 +87,30 @@
                         <svg class="refresh-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                         <span data-i18n="refresh_btn">Refresh</span>
                     </button>
+                    <button type="button" class="btn btn-primary" data-action="install" data-i18n="modal_install_skill_title">Install Skill</button>
+                </div>
+            </div>
+
+            <form role="search" class="search-container" data-submit="discover">
+                <div class="search-input-wrapper">
+                    <svg class="search-icon" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                    </svg>
+                    <input type="search" id="dashboard-search" class="search-input" autocomplete="off" spellcheck="false">
+                </div>
+                <button type="submit" class="btn btn-secondary" data-i18n="search_btn">Search</button>
+            </form>
+
+            <div class="dashboard-skills">
+                <h2 class="section-title" id="dashboard-skills-title">Installed Skills</h2>
+                <div id="dashboard-agents" class="link-row" hidden></div>
+                <div class="recent-skills" id="recent-skills-list">
+                    <div class="empty-state-inline">Loading…</div>
                 </div>
             </div>
 
             <div class="stats-grid">
-                <button type="button" class="stat-card" data-action="navigate" data-view="skills">
+                <button type="button" class="stat-card" data-action="installed-skills">
                     <span class="stat-icon" aria-hidden="true">🧩</span>
                     <span class="stat-content">
                         <span class="stat-title" data-i18n="installed_skills">INSTALLED SKILLS</span>
@@ -120,38 +139,31 @@
                     <button type="button" class="action-card" data-action="open-scan">
                         <span class="action-icon" aria-hidden="true">📂</span>
                         <span class="action-text">
-                            <span class="action-title">Scan Local Skills</span>
-                            <span class="action-desc">Import from disk</span>
+                            <span class="action-title" data-i18n="scan_local">Scan Local Skills</span>
+                            <span class="action-desc" data-i18n="import_disk">Import from disk</span>
                         </span>
                     </button>
                     <button type="button" class="action-card" data-action="browse-skills">
                         <span class="action-icon" aria-hidden="true">🔍</span>
                         <span class="action-text">
-                            <span class="action-title">Browse Skills</span>
-                            <span class="action-desc">Explore available skills</span>
+                            <span class="action-title" data-i18n="browse">Browse Skills</span>
+                            <span class="action-desc" data-i18n="explore">Explore available skills</span>
                         </span>
                     </button>
                     <button type="button" class="action-card" data-action="sync-all">
                         <span class="action-icon" aria-hidden="true">🔄</span>
                         <span class="action-text">
-                            <span class="action-title">Sync Repos</span>
-                            <span class="action-desc">Update skill sources</span>
+                            <span class="action-title" data-i18n="sync_repos">Sync Repos</span>
+                            <span class="action-desc" data-i18n="update_sources">Update skill sources</span>
                         </span>
                     </button>
                     <button type="button" class="action-card" data-action="navigate" data-view="agents">
                         <span class="action-icon" aria-hidden="true">🤖</span>
                         <span class="action-text">
-                            <span class="action-title">Manage Agents</span>
-                            <span class="action-desc">Configure integrations</span>
+                            <span class="action-title" data-i18n="manage_agents">Manage Agents</span>
+                            <span class="action-desc" data-i18n="integrations">Configure integrations</span>
                         </span>
                     </button>
-                </div>
-            </div>
-
-            <div class="dashboard-section">
-                <h2 class="section-title" data-i18n="installed_skills_title">Installed Skills</h2>
-                <div class="recent-skills" id="recent-skills-list">
-                    <div class="empty-state-inline">Loading…</div>
                 </div>
             </div>
         </section>
@@ -163,16 +175,17 @@
                     <h1 id="skills-heading" data-i18n="skills_title">Skills Manager</h1>
                     <p data-i18n="skills_desc">Find, install, and manage agent capabilities.</p>
                 </div>
+                <button type="button" class="btn btn-primary" data-action="install" data-i18n="modal_install_skill_title">Install Skill</button>
             </div>
             <div class="skills-toolbar">
                 <div class="tabs" role="tablist" aria-label="Skill lists">
-                    <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="installed" data-action="skill-tab">Installed</button>
-                    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="available" data-action="skill-tab">Available</button>
+                    <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="installed" data-action="skill-tab" data-i18n="installed">Installed</button>
+                    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="available" data-action="skill-tab" data-i18n="available">Available</button>
                 </div>
                 <div class="toolbar-actions">
                     <button type="button" class="btn btn-secondary" data-action="open-scan">
                         <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                        <span>Scan</span>
+                        <span data-i18n="scan">Scan</span>
                     </button>
                     <div class="skill-filters">
                         <label class="sr-only" for="filter-agent">Filter by agent</label>
@@ -391,6 +404,30 @@
         </form>
     </div>
 
+    <div class="modal-overlay" id="link-modal" hidden>
+        <form class="modal" role="dialog" aria-modal="true" aria-labelledby="link-title" data-submit="link-selected">
+            <div class="modal-header">
+                <h2 class="modal-title" id="link-title"></h2>
+                <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close">✕</button>
+            </div>
+            <div class="modal-body">
+                <p id="link-destination" class="install-project"></p>
+                <p data-i18n="link_hint">Add project skills locally. Existing files are kept.</p>
+                <div class="scan-results">
+                    <label class="scan-results-header">
+                        <span data-i18n="select_all">Select all</span>
+                        <input type="checkbox" id="link-all" data-change="link-all">
+                    </label>
+                    <div id="link-list" class="scan-list"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-action="close-modal" data-i18n="btn_close">Close</button>
+                <button type="submit" class="btn btn-primary" id="link-submit" disabled></button>
+            </div>
+        </form>
+    </div>
+
     <!-- Modal: Install Skill -->
     <div class="modal-overlay" id="install-skill-modal" hidden>
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="install-title" data-submit="install">
@@ -399,12 +436,13 @@
                 <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close" title="Close">✕</button>
             </div>
             <div class="modal-body">
+                <p class="install-project" id="install-project"></p>
                 <div class="form-group">
                     <label class="form-label" for="install-skill-name" data-i18n="modal_skill_label">Skill Name, URL, or Owner/Repo</label>
-                    <input type="text" id="install-skill-name" class="text-input" placeholder="e.g. browser-use or anthropics/skills/skills/pdf" autocomplete="off" spellcheck="false" required>
+                    <input type="text" id="install-skill-name" maxlength="255" class="text-input" placeholder="anthropics/pdf" autocomplete="off" spellcheck="false" required>
                 </div>
                 <div class="form-group">
-                    <label class="form-label" for="install-skill-agent">Target Agent</label>
+                    <label class="form-label" for="install-skill-agent" data-i18n="target_agent">Target Agent</label>
                     <select id="install-skill-agent" class="form-select">
                         <option value="">All enabled agents</option>
                     </select>
@@ -421,7 +459,7 @@
     <div class="modal-overlay" id="scan-skill-modal" hidden>
         <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="scan-title">
             <div class="modal-header">
-                <h2 class="modal-title" id="scan-title">Scan Local Skills</h2>
+                <h2 class="modal-title" id="scan-title" data-i18n="scan_local">Scan Local Skills</h2>
                 <button type="button" class="btn-icon modal-close" data-action="close-modal" aria-label="Close" title="Close">✕</button>
             </div>
             <div class="modal-body">

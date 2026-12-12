@@ -45,15 +45,19 @@ make build-desktop   # 产物位于 build/bin/
 ## 功能
 
 ### 1. 仪表盘
+- 直接搜索技能，或点**安装技能**粘贴地址。新项目还可以点选示例，核对来源、当前项目和目标智能体后再安装。
+- 换用 Cursor 时，如果看到 **Cursor 0/6**，表示项目共享目录里的 6 个技能在 Cursor 目录中都没有同名项。点**关联技能**，勾选需要的技能并确认即可。ASK 会使用本地副本，无需重新下载。遇到文件冲突，原文件会保留，对应行会显示原因，其余技能照常处理。
 - 一览**已安装技能**、**已配置仓库**和**已同步仓库**的数量。
 - **快捷操作：**扫描并导入本地技能、浏览技能、同步全部仓库、管理 Agent。
-- **扫描 → 导入** 通过真正的安装器安装本地技能文件夹，效果与 `ask install ./folder` 完全相同：会运行信任检查（F 级会被阻止，并显示导致阻止的发现），技能以 `source: local` 记录到 `ask.lock`，并且只链接到已经存在的 Agent 目录。已安装的技能或名称冲突会被报告，而不会覆盖任何内容。
+- **扫描 → 导入** 通过真正的安装器安装本地技能文件夹，效果与 `ask install ./folder` 完全相同：会运行信任检查（F 级会被阻止，并显示导致阻止的发现），技能以 `source: local` 记录到 `ask.lock`，并链接到已启用和自动检测到的智能体，跳过明确禁用的目标。已安装的技能或名称冲突会被报告，而不会覆盖任何内容。
 
-![仪表盘](images/dashboard.png)
+![仪表盘](images/dashboard_zh.png)
 
 ### 2. 技能
 - **搜索**：先查已同步的仓库缓存，再查已配置的来源；失败或超时的来源以警告形式显示，不会导致整个搜索失败。
-- **安装**：一键安装，也可以粘贴 `https://` GitHub URL 或 `owner/repo[/path][@ref]`。仅能通过 SkillHub 找到的技能，安装前会请您确认。
+- **安装**：从搜索结果安装，也可以粘贴 `https://` GitHub URL 或 `owner/repo[/path][@ref]`。仅能通过 SkillHub 找到的技能，安装前会请您确认。
+- 名称完全一致的结果优先显示，每次展示 30 项。已安装的技能可直接查看详情。遇到来自其他仓库的同名项，可点**已存在同名技能**查看本地版本。
+- 安装完成后，提示中会显示实际技能名、关联的智能体和可用的信任评级。点**查看详情**即可阅读技能说明。
 - **卸载**：带确认对话框；与 `ask uninstall` 一样完全移除技能（存储副本、Agent 链接和清单记录）。
 - **详情**：渲染后的 `SKILL.md`、技能文件列表，以及该技能已链接到哪些 Agent；还可以把已安装的技能链接到另一个已启用的 Agent，无需重新下载。符号链接形式的技能（Agent 目录链接到中心存储）同样可以列出和查看。
 - **筛选**：按 Agent 筛选已安装技能。
@@ -67,9 +71,9 @@ make build-desktop   # 产物位于 build/bin/
 ![仓库管理](images/repos.png)
 
 ### 4. Agent
-- 以产品名称（Claude Code、GitHub Copilot、Gemini CLI 等）列出**所有受支持的 Agent**（19 个），可为当前项目逐个启用或停用。每个文件夹只对应一项：共享存储显示为 **Project (.agent/skills)**，并标注“Also used by Antigravity”，因为 Antigravity 直接读取它，该项排在最前，其余 Agent 按名称字母顺序排列。启用 Agent 时会保留存储目标。
+- 以产品名称（Claude Code、GitHub Copilot、Gemini CLI 等）列出**所有受支持的 Agent**（19 个），可为当前项目逐个启用或停用。每个文件夹只对应一项：共享存储显示为 **Project (.agent/skills)**，并标注“Also used by Antigravity”，因为 Antigravity 直接读取它，该项排在最前，接着列出已启用的智能体，各组内按名称排序。启用 Agent 时会保留存储目标。
 
-![Agent 集成](images/agents.png)
+![为 Cursor 选择项目技能](images/link-skills_zh.png)
 
 ### 5. 设置
 
@@ -103,8 +107,8 @@ make build-desktop   # 产物位于 build/bin/
 - 错误以 JSON 返回：`{"error": "…", "detail": "…"}`。`detail` 是经过清理、已隐去密钥的 CLI 输出摘要。
 - 安装经 SkillHub 解析的名称时返回 `409` 且带 `"code": "confirmation_required"`；UI 会询问您，确认后再重试。
 - `GET /api/skills/search` 返回 `{"results": [...], "source": "local" | "remote", "warnings": [...]}`；每个结果都带有精确的 `install` 引用（`owner/repo/path`）。`GET /api/skills` 的每一项同样带有 `install` 引用。
-- `POST /api/skills/install` 接受技能名称、`owner/repo[/path][@ref]` 或 `https://` URL；参数形式的输入和本地路径会被拒绝。
-- `POST /api/skills/link` 携带 `{"name": "…", "agent": "…"}`，把已安装的技能链接到另一个已启用的 Agent，无需重新下载。若目标位置已有并非 ASK 创建的内容，返回 `409`；若技能未安装，返回 `404` 及 `"code": "not_installed"`。
+- `POST /api/skills/install` 接受技能名称、`owner/repo[/path][@ref]` 或 `https://` URL；参数形式的输入和本地路径会被拒绝。单个技能安装成功时还会返回 `name`、`outcome` 和可选的 `grade`。
+- `POST /api/skills/link` 携带 `{"name": "…", "agent": "…"}`，把已安装的技能链接到另一个已启用的 Agent，无需重新下载。若目标位置已有并非 ASK 创建的内容，返回 `409`；若技能未安装，返回 `404` 及 `"code": "not_installed"`。若提供了 `project_root` 和 `skills_dir`，目标与确认时不一致会返回 `409`。
 - 卸载未安装的技能返回 `404`。
 - `POST /api/skills/import` 通过安装器安装扫描到的本地文件夹。失败时带有 `code`：`already_installed` 或 `conflict`（`409`），`trust_blocked`（`422`，附带 `grade`、`score` 和至多三条 `blockers`），`not_a_skill` 或 `invalid_name`（`422`），`policy_blocked`（`403`）。
 - `GET /api/config` 包含 `display_names`（Agent 键名 → 产品名称）、`store_target`、`project_root` 及其以 `~` 缩写的 `project_root_display`，以及每个工具目标的 `display_name` 和 `shared_with`（例如存储目标与 `antigravity` 共享）。`GET /api/repos` 返回的仓库带有 `last_synced`。

@@ -40,8 +40,8 @@ Installing a different source or version under an existing name fails unless
 --force is given.
 
 Use --agent (-a) to specify target agents (e.g., claude, cursor, codex).
-If no agent is specified, skills are installed to .agent/skills/ and linked
-into detected agent directories.`,
+Without --agent, project installs link skills from .agent/skills/ to enabled
+agents and newly detected agents. Disabled agents are skipped.`,
 	Example: `  # Install a skill from a configured repository
   ask skill install anthropics/pdf
 
@@ -52,7 +52,7 @@ into detected agent directories.`,
   ask skill install
 
   # Install to specific agents
-  ask skill install pdf --agent claude --agent cursor
+  ask skill install anthropics/pdf --agent claude --agent cursor
 
   # Install from a GitHub browser URL
   ask skill install https://github.com/anthropics/skills/tree/main/skills/pdf
@@ -108,8 +108,9 @@ func installCommand(cmd *cobra.Command, args []string, rep *installReport) int {
 	// Separate positional agent names (when --agent was given) from sources.
 	var skillArgs []string
 	agentFlagChanged := cmd.Flags().Changed("agent")
-	for _, arg := range args {
-		if agentFlagChanged && config.IsValidAgent(arg) {
+	dash := cmd.ArgsLenAtDash()
+	for i, arg := range args {
+		if agentFlagChanged && (dash < 0 || i < dash) && config.IsValidAgent(arg) {
 			agents = append(agents, arg)
 		} else {
 			skillArgs = append(skillArgs, arg)

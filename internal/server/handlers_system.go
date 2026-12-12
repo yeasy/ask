@@ -53,7 +53,7 @@ type AgentTarget struct {
 
 // agentTargets merges the configured tool targets with every supported
 // agent, one entry per skills directory.
-func agentTargets(cfg *config.Config) []AgentTarget {
+func agentTargets(cfg *config.Config, targets []config.ToolTarget) []AgentTarget {
 	var out []AgentTarget
 	seenName := make(map[string]bool)
 	byDir := make(map[string]int) // cleaned skills dir -> index in out
@@ -69,11 +69,11 @@ func agentTargets(cfg *config.Config) []AgentTarget {
 		byDir[dir] = len(out)
 		out = append(out, t)
 	}
-	for _, t := range cfg.GetToolTargets() {
+	for _, t := range targets {
 		if seenName[t.Name] {
 			continue
 		}
-		add(AgentTarget{Name: t.Name, DisplayName: config.DisplayName(t.Name), SkillsDir: t.SkillsDir, Enabled: t.Enabled, Configured: true})
+		add(AgentTarget{Name: t.Name, DisplayName: config.DisplayName(t.Name), SkillsDir: t.SkillsDir, Enabled: t.Enabled, Configured: cfg.GetToolTargetByName(t.Name) != nil})
 	}
 	for _, name := range config.GetSupportedAgentNames() {
 		if seenName[name] {
@@ -105,7 +105,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	root := s.ProjectRoot()
-	cfg, exists, err := loadProjectConfig(root)
+	cfg, exists, err := storedProjectConfig(root)
 	if err != nil {
 		log.Printf("failed to load configuration in %s: %v", root, err)
 		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
@@ -113,12 +113,13 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	globalSkillsDir, _ := config.GetGlobalSkillsDir()
+	targets := cfg.ProjectTargets(root)
 	jsonResponse(w, ConfigInfo{
 		Version:            s.version,
 		SkillsDir:          cfg.GetSkillsDir(),
 		Agents:             config.GetSupportedAgentNames(),
-		ToolTargets:        cfg.GetToolTargets(),
-		AgentTargets:       agentTargets(cfg),
+		ToolTargets:        targets,
+		AgentTargets:       agentTargets(cfg, targets),
 		DisplayNames:       displayNames(cfg),
 		StoreTarget:        config.StoreTargetName,
 		GlobalDir:          globalSkillsDir,
@@ -233,7 +234,7 @@ func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. Load the target config and validate the agent against it.
-	cfg, _, err := loadProjectConfig(targetRoot)
+	cfg, _, err := storedProjectConfig(targetRoot)
 	if err != nil {
 		log.Printf("failed to load configuration in %s: %v", targetRoot, err)
 		jsonError(w, "Failed to load configuration (ask.yaml) in the project root", http.StatusInternalServerError)
@@ -318,7 +319,10 @@ func isKnownAgent(cfg *config.Config, name string) bool {
 // configured) so enabling an agent never silently drops the default
 // .agent/skills target.
 func setAgentEnabled(cfg *config.Config, name string, enabled bool) {
-	targets := append([]config.ToolTarget(nil), cfg.GetToolTargets()...)
+	targets := cfg.ExplicitTargets()
+	if cfg.Version == "1.0" {
+		cfg.Version = config.DefaultConfig().Version
+	}
 	for i := range targets {
 		if targets[i].Name == name {
 			targets[i].Enabled = enabled

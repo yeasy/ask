@@ -4,11 +4,13 @@
 
 **快捷命令。** `ask install`（别名 `ask add`、`ask i`）、`ask list`、`ask search`、`ask uninstall`、`ask update`、`ask outdated` 和 `ask check` 分别是对应 `ask skill …` 命令的快捷方式；`ask sync` 是 `ask repo sync` 的快捷方式。`ask skills` 是 `ask skill` 的别名。
 
+在项目目录运行 `ask install anthropics/pdf --agent codex`，再用 `ask list` 确认 `pdf` 行的 `AGENTS` 列包含 `Codex`。首次安装会自动初始化项目。也可以用 `ask serve` 打开图形界面。直接运行 `ask` 可查看常用操作，有锁定技能时会提示如何恢复和检查更新。用 `ask --help` 查看全部命令。
+
 ---
 
 ## ask init
 
-初始化一个新的 ASK 项目，支持交互式设置。
+首次安装前可运行此命令，选择一个或多个智能体和可选的入门技能包。
 
 ```bash
 ask init        # 交互式设置
@@ -23,7 +25,7 @@ ask init --yes  # 非交互式，使用默认值
 - 在当前目录创建 `ask.yaml` 和 `.agent/skills/` 目录（若 `ask.yaml` 已存在则不做任何事）
 - 可选安装入门技能包（`essentials` 或 `developer`，见 [`ask quickstart`](#ask-quickstart)）；技能包中任一技能安装失败时以非零状态退出
 
-会修改项目的命令（`ask install`、`ask update` 等）在缺少 `ask.yaml` 时会自动初始化项目。
+取消勾选已检测到的智能体，ASK 会在 `ask.yaml` 中将其标为禁用。即使智能体目录还不存在，也可以提前选中。使用 `--yes` 会跳过选择，保留自动检测。
 
 ---
 
@@ -47,31 +49,21 @@ stateDiagram-v2
 
 ### ask skill search
 
-在所有已配置的来源中搜索技能。
-
 ```bash
-ask skill search <keyword>
+ask search                       # 浏览前 20 项
+ask search mcp                   # 优先查本地索引
+ask search pdf --local           # 只查本地缓存
+ask search pdf --remote          # 查询配置的远程来源
+ask search mcp --min-stars 100 --json
 ```
 
-**示例：**
+默认先查本地缓存，首次使用且没有索引时会运行 `ask repo sync`。没有匹配时再查询远程来源，最多并行查询 5 个。缓存超过三天时，ASK 会在后台刷新。`--local` 或 `--offline` 只读缓存，即使缓存为空或已过期也不会联网。需要刷新时，在联网后运行 `ask repo sync`。`--remote` 不能与这两个选项同时使用。
 
-```bash
-ask skill search browser          # 先查本地缓存，再查远程来源
-ask skill search pdf --local      # 仅查本地缓存（离线，最快）
-ask skill search pdf --remote     # 强制实时查询已配置的来源
-ask skill search mcp --min-stars 100 --json
-```
+结果按名称完全匹配、前缀匹配、包含关键词、其他匹配的顺序排列。同一组内优先显示 GitHub 星标较多的技能。`--min-stars` 可指定最低星标数。
 
-**参数：**
-- `--local`：仅搜索本地缓存（由 `ask repo sync` 生成）
-- `--remote`：强制使用远程 API 搜索
-- `--min-stars`：按 GitHub 最低星标数过滤
-- `--json`：以 JSON 格式输出结果
-
-**功能说明：**
-- 先搜索已同步的仓库缓存，没有结果时再实时查询各来源（最多 5 个并行）
-- 显示每个技能的来源，已安装的技能标记为 `[installed]`
-- 缓存超过三天时，会在后台以加锁方式刷新，绝不会与前台的 `ask repo sync` 冲突
+- `SOURCE` 优先显示可用于安装的 GitHub 路径，否则显示来源名称。遇到同名技能时，核对路径后再安装，例如 `ask install github.com/anthropics/skills/skills/pdf`。
+- `INSTALLED` 的 ✓ 表示当前范围已记录该技能。有来源记录时还会比对仓库和目录。`--global` 用于查看全局安装状态。
+- `--json` 在标准输出返回全部匹配项的数组，空结果为 `[]`。每项包含 `name`、`source`（来源名称）、`installed`、`stars`、`description`。可选的 `install_ref` 是可直接作为单个参数传给 `ask install` 的路径。缺少该字段时，请先核对来源。同步进度和警告写入标准错误。
 
 ---
 
@@ -106,11 +98,10 @@ ask skill install                 # 按 ask.lock（或 ask.yaml）恢复全部�
 ask skill install anthropics/pdf                                   # 来自已配置的仓库
 ask skill install anthropics/skills/skills/pdf@v1.0.0              # 显式路径并固定版本
 ask skill install https://github.com/anthropics/skills/tree/main/skills/pdf
-ask skill install pdf docx xlsx --agent claude --agent cursor      # 多个技能、指定 Agent
+ask skill install --repo anthropics pdf docx xlsx --agent claude,cursor  # 多个技能、指定 Agent
 ask skill install --repo anthropics pdf                            # 从某仓库安装一个技能
 ask skill install --repo anthropics                                # 安装某仓库的全部技能
 ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # 替换为其他版本
-ask skill install some-name --yes                                  # 确认经 SkillHub 解析的名称
 ```
 
 **参数：**
@@ -125,13 +116,17 @@ ask skill install some-name --yes                                  # 确认经 S
 - `--json`：在 stdout 输出每个技能结果的 JSON 报告（见下文）；人类可读输出改到 stderr，退出码不变
 
 **执行流程：**
-1. 解析每个来源并与 `ask.lock` 比对。来源和版本都相同则不做任何操作；同名但来源或版本不同，或已安装副本被本地修改过时报错，除非指定 `--force`。
+1. 解析每个来源并与 `ask.lock` 比对。来源和版本相同时会补齐缺少的智能体链接，无需重新下载。同名但来源或版本不同的技能需要用 `--force` 才能替换。
 2. 每个仓库/ref 只抓取一次：浅克隆、稀疏、不下载多余 blob，且只获取恰好一个提交。标签、分支或提交不存在即报错，绝不会悄悄回退到默认分支。
 3. 校验暂存文件：路径限制、`SKILL.md`、内容哈希以及[信任评分](#ask-skill-score)。评级 F（存在任何 CRITICAL 发现）始终会被阻止，除非指定 `--allow-untrusted`。
 4. 将暂存副本以原子方式重命名为 `.agent/skills/<name>/`，并链接到每个目标 Agent 目录。`.git` 永远不会被复制。
 5. 在进程间锁保护下，把来源记录到 `ask.yaml`，并把精确提交和内容哈希锁定到 `ask.lock`。
 
-失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。技能始终安装到 `.agent/skills/`（暂存在 `.agent/skills/.ask-staging/`），并链接到 `ask.yaml` 中启用的 Agent 目录，或 `--agent` 指定的 Agent。项目安装（无论是否指定 `--agent`）在缺少 `ask.yaml` 时都会创建它，并始终把技能记录到 `ask.lock`。安装需要 git 2.25 或更高版本（私有仓库需要 2.31+；低于 2.35 时会检出整个提交，而不是只检出技能目录）。
+失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。项目安装会把文件暂存在 `.agent/skills/.ask-staging/`，按需创建 `ask.yaml`，并将技能记录到 `ask.lock`。
+
+默认链接到 `ask.yaml` 中启用的智能体和新检测到的智能体，跳过明确禁用的目标。`--agent` 只指定本次安装的目标。想让另一个智能体使用全部锁定技能，可以运行 `ask install --agent cursor`，再用 `ask list --agent cursor` 验证。技能与智能体同名时，把技能名放在 `--` 后面。比如已配置的 `team` 仓库中有一个名为 `cursor` 的技能，可用 `ask install --repo team --agent codex -- cursor` 安装。
+
+安装需要 git 2.25 或更高版本（私有仓库需要 2.31+；低于 2.35 时会检出整个提交，而不是只检出技能目录）。
 
 **恢复（不带参数）：** 严格按照 `ask.lock` 的记录安装每个技能（没有锁文件时回退到 `ask.yaml`），使用锁定的提交并校验内容哈希。名称永远不会被重新远程解析。被本地修改过的技能会被报告并保留（退出码 1），除非指定 `--force`。另见 [`ask lock-install`](#ask-lock-install)。
 
@@ -211,7 +206,7 @@ Unlinked pdf from Cursor (kept the source; other agents still use it)
 
 ### ask skill list
 
-列出已安装的技能。
+列出技能，不会初始化项目。若配置文件不存在或没有记录技能，ASK 会根据所选范围查看 `.agent/skills/` 或 `~/.ask/skills/` 中直接包含 `SKILL.md` 的一级非隐藏子目录。`--json` 在空列表时返回 `[]`。
 
 ```bash
 ask skill list                   # 项目技能

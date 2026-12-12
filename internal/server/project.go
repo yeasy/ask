@@ -51,6 +51,15 @@ func (s *Server) SetProjectRoot(dir string) error {
 // loadProjectConfig loads <root>/ask.yaml. When the file does not exist it
 // returns the default configuration and exists=false; it never creates it.
 func loadProjectConfig(root string) (cfg *config.Config, exists bool, err error) {
+	cfg, exists, err = storedProjectConfig(root)
+	if err == nil {
+		cfg.ToolTargets = cfg.ProjectTargets(root)
+	}
+	return cfg, exists, err
+}
+
+// Keep auto-detected agents out of unrelated edits to ask.yaml.
+func storedProjectConfig(root string) (cfg *config.Config, exists bool, err error) {
 	cfg, err = config.LoadConfigFrom(root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

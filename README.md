@@ -41,17 +41,14 @@ You find a great skill on Claude, but you also use Cursor.
 You set up rules in Cursor, but your teammate uses Copilot.
 You want to audit third-party skills, but there's no standard tool.
 
-**ASK solves this.** One install, every agent stays in sync — pinned to an exact commit, verified by content hash, and scanned before it ever reaches your agent.
+**Share one skill across agents in the same project.** ASK scans the files before installing and records the commit and content hash in `ask.lock`. Try the PDF skill with Claude Code and Cursor from your project directory.
 
+```bash
+ask install anthropics/pdf --agent claude,cursor
+ask list
 ```
-$ ask install anthropics/pdf
-Resolved anthropics/pdf → github.com/anthropics/skills/skills/pdf (via repo "anthropics")
-Fetching github.com/anthropics/skills...
-✓ Installed pdf (e4bb5d9, grade A) from github.com/anthropics/skills/skills/pdf
 
-$ readlink .claude/skills/pdf
-../../.agent/skills/pdf
-```
+Look for `Claude Code, Cursor` in the `AGENTS` column of the `pdf` row.
 
 ## ✨ Key Features
 
@@ -70,10 +67,10 @@ $ readlink .claude/skills/pdf
 ## 🖥️ Web UI & Desktop App
 
 <p align="center">
-  <img src="docs/images/skills.png" alt="ASK Skills Manager" width="800"/>
+  <img src="docs/images/dashboard.png" alt="ASK dashboard" width="800"/>
 </p>
 
-ASK provides a beautiful web interface for skill discovery and management — available as a **web server** (`ask serve`) or a **native desktop app**.
+Open a project in the web or desktop app to see which skills each agent has. Moving to Cursor? Choose **Add skills** and select the ones you already use in Claude Code or Codex. ASK reuses the local files without another download.
 
 | Feature | Description |
 | :--- | :--- |
@@ -133,47 +130,31 @@ make build-desktop  # Build Desktop App (requires Wails)
 
 **Manual download:** archives, `.deb`/`.rpm` packages and the Desktop App are on the [Releases](https://github.com/yeasy/ask/releases) page, with `checksums.txt`.
 
+### 2. Install and verify your first skill
 
-### 2. Initialize
-Enter your project directory and run:
-```bash
-ask init
-```
-This creates an `ask.yaml` configuration file.
-
-### 3. Use
+From your project directory, run the two commands below. Replace `codex` with `claude`, `cursor` or a list such as `claude,cursor` to target other agents.
 
 ```bash
-# Search for skills
-ask search mcp
-
-# Install a skill (`ask add` is an alias for `ask install`)
-ask install anthropics/mcp-builder                    # skill in a configured repository
-ask install mcp-builder                               # bare name: must match one skill in the local index
-ask install op7418/Youtube-clipper-skill              # repository whose root is a skill
-ask install anthropics/skills/skills/pdf@v1.0.0       # explicit path, pinned to a tag
-ask install https://github.com/anthropics/skills/tree/main/skills/pdf
-
-# Install for specific agents
-ask install mcp-builder --agent claude,cursor
-
-# Install skills from a specific repository (all of them when no names are given)
-ask install --repo anthropics pdf docx
-
-# Review a skill before installing it
-ask check --remote anthropics/skills/skills/pdf
-ask check ./my-skill -o report.html
-
-# Restore exactly what ask.lock records (commits + content hashes)
-ask install                  # or: ask lock-install
-
-# Keep skills up to date
-ask skill outdated
-ask update
-
-# Start Web UI
-ask serve
+ask install anthropics/pdf --agent codex
+ask list
 ```
+
+Look for `Codex` in the `AGENTS` column of the `pdf` row. Your first install creates `ask.yaml` and `ask.lock`. To choose several agents up front, run `ask init` before the first install. Prefer a browser? Run `ask serve` to find and install skills in the web UI.
+
+### 3. Find more skills and check for updates
+
+```bash
+ask search mcp         # Rank matches by relevance
+ask search mcp --local # Search only your local cache
+ask outdated           # Check for updates and local changes
+ask update --dry-run   # Preview changes
+```
+
+When names overlap, check the `SOURCE` column. If it shows a full `github.com/…` path, review it and paste it after `ask install`. If you use a bare name, check for a unique match in the local index. Scripts can use the optional `install_ref` field from `ask search mcp --json`.
+
+Without `--agent`, project installs link skills to enabled and newly detected agents, skipping explicitly disabled targets. On another machine, run `ask install` to restore the versions in `ask.lock`. Run `ask update` to apply updates.
+
+See the [pre-install checks](docs/commands.md#ask-skill-check) and [installation options](docs/commands.md#ask-skill-install) for version pins and batch installs. Run `ask` for a short list of actions for your project.
 
 ## 🛡️ Security
 
@@ -217,7 +198,7 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 ### Skill Management
 | Command | Description |
 | :--- | :--- |
-| `ask skill search <keyword>` | Search across all sources |
+| `ask skill search [keyword]` | Search the local index first and show matching sources |
 | `ask skill install <source>` | Install skill(s) (aliases: `add`, `i`); no arguments restores `ask.lock` |
 | `ask skill list` | List installed skills with version, source and agents |
 | `ask skill uninstall <name>` | Remove a skill completely (`--agent` to unlink from one agent only) |
@@ -247,7 +228,7 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 | `ask gui` | Launch the native desktop UI (desktop builds only; use `ask serve` otherwise) |
 | `ask audit` | Generate security audit report for installed skills |
 | `ask lock-install` | Install and verify exact versions from `ask.lock` (like `npm ci`) |
-| `ask init` | Initialize ASK project configuration |
+| `ask init` | Optionally select agents and a starter pack |
 | `ask benchmark` | Benchmark config loading, skill discovery and scanner throughput |
 | `ask quickstart` | Install recommended skill packs |
 | `ask service {start\|stop\|status\|restart}` | Run the web UI server in the background |

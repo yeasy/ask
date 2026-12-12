@@ -168,3 +168,24 @@ func TestIsSkillInstalled(t *testing.T) {
 		t.Error("unknown skill reported as installed")
 	}
 }
+
+func TestLinkOnlyInReviewedProjectAndAgentDirectory(t *testing.T) {
+	root, s := newLinkProject(t)
+	for _, scope := range []struct {
+		root, dir string
+		want      int
+	}{
+		{t.TempDir(), ".claude/skills", http.StatusConflict},
+		{root, ".cursor/skills", http.StatusConflict},
+		{root, ".claude/skills", http.StatusOK},
+	} {
+		body, err := json.Marshal(map[string]string{"agent": "claude", "name": "foo", "project_root": scope.root, "skills_dir": scope.dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := postJSON(t, s.handleSkillLink, "/api/skills/link", string(body))
+		if res.Code != scope.want || skill.FindSkillMD(filepath.Join(root, ".claude/skills/foo")) != (scope.want == http.StatusOK) {
+			t.Fatalf("unexpected link status for %+v: %d %s", scope, res.Code, res.Body.String())
+		}
+	}
+}

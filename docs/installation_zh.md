@@ -6,7 +6,7 @@
 
 - **操作系统**：macOS、Linux 或 Windows（amd64 或 arm64）
 - **Git 2.25+**：运行时必需，用于抓取技能和同步仓库；私有仓库需要 2.31+，2.35+ 才能使用稀疏检出（更旧的版本会抓取整个提交）
-- **Go 1.26+**：仅从源码构建时需要（仓库固定使用 go1.27.4 工具链，`go` 会自动下载）
+- **Go 1.26+**：仅从源码构建时需要（仓库固定使用 go1.27.5 工具链，`go` 会自动下载）
 
 ---
 
@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/yeasy/ask/main/install.ps1 | iex
 
 | | 默认位置 | 选项 |
 |---|---|---|
-| `install.sh` | `/usr/local/bin`（可写时），否则 `~/.local/bin` | `ASK_VERSION=1.12.4`、`ASK_INSTALL_DIR=<目录>` |
+| `install.sh` | `/usr/local/bin`（可写时），否则 `~/.local/bin` | `ASK_VERSION=1.13.0`、`ASK_INSTALL_DIR=<目录>` |
 | `install.ps1` | `%LOCALAPPDATA%\Programs\ask`（自动加入用户 `PATH`） | `$env:ASK_VERSION`、`$env:ASK_INSTALL_DIR` |
 
 再次运行同一条命令即可升级。
@@ -60,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 发布包命名为 `ask_<version>_<os>_<arch>.tar.gz`，并列在 `checksums.txt` 中。安装前请先校验下载内容：
 
 ```bash
-VERSION=1.12.4
+VERSION=1.13.0
 ARCH=amd64   # 或 arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
@@ -119,7 +119,7 @@ sha256sum --ignore-missing -c checksums.txt   # macOS：shasum -a 256 --ignore-m
 从 1.12.4 起，每个压缩包、安装包和桌面应用还带有签名的**构建来源证明（build provenance attestation）**，证明该文件由 ASK 的发布流水线从 `yeasy/ask` 的某个具体提交构建。用 [GitHub CLI](https://cli.github.com/) 校验：
 
 ```bash
-gh attestation verify ask_1.12.4_darwin_arm64.tar.gz --repo yeasy/ask
+gh attestation verify ask_1.13.0_darwin_arm64.tar.gz --repo yeasy/ask
 ```
 
 安装脚本会自动校验 checksum。

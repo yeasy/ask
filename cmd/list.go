@@ -39,13 +39,6 @@ func runList(cmd *cobra.Command, _ []string) {
 	agents, _ := cmd.Flags().GetStringSlice("agent")
 	jsonOutput, _ := cmd.Flags().GetBool("json")
 
-	// Ensure project is initialized for non-global operations
-	if !global && !all && len(agents) == 0 {
-		if !ensureInitialized() {
-			return
-		}
-	}
-
 	// Validate agent names
 	for _, agent := range agents {
 		if !config.IsValidAgent(agent) {
@@ -55,7 +48,7 @@ func runList(cmd *cobra.Command, _ []string) {
 		}
 	}
 
-	var collectedItems []SkillListItem
+	collectedItems := []SkillListItem{}
 
 	if len(agents) > 0 {
 		// Show skills for specific agents by checking directories
@@ -278,24 +271,31 @@ func showAgentSkills(agentName, dir, scope string, jsonOutput bool) []SkillListI
 func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 	var items []SkillListItem
 	cfg, err := config.LoadConfigByScope(global)
-	if err != nil {
-		if !jsonOutput {
-			if os.IsNotExist(err) && !global {
-				fmt.Printf("%s skills: no ask.yaml found. Run 'ask init' first.\n", scope)
-				return nil
-			}
-			if !global {
-				fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-			}
-		}
+	if os.IsNotExist(err) {
+		cfg = &config.Config{}
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 		return nil
 	}
 
+	// An existing store may predate the manifest. List its direct children
+	// without creating a project or registering unmanaged skills.
 	if len(cfg.Skills) == 0 && len(cfg.SkillsInfo) == 0 {
-		if !jsonOutput {
-			fmt.Printf("%s skills: (none)\n", scope)
+		dir, err := config.GetSkillsDirByScope(global)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return nil
 		}
-		return nil
+		entries, err := os.ReadDir(dir)
+		if err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(os.Stderr, err)
+			return nil
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), ".") && skill.FindSkillMD(filepath.Join(dir, entry.Name())) {
+				cfg.Skills = append(cfg.Skills, entry.Name())
+			}
+		}
 	}
 
 	// Version and source come from the lock file of the same scope.
@@ -338,14 +338,35 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 	}
 
 	if !jsonOutput {
+		suffix := ""
+		if global {
+			suffix = " --global"
+		}
+		if len(items) == 0 {
+			fmt.Printf("%s skills: (none)\n", scope)
+			if len(locked) > 0 {
+				fmt.Printf("  Restore from ask.lock: ask install%s\n", suffix)
+			} else {
+				fmt.Printf("  Try %s%s\n", installExample(cfg, global), suffix)
+			}
+			return nil
+		}
 		fmt.Printf("%s skills:\n\n", scope)
 		w := newListTable()
 		_, _ = fmt.Fprintln(w, "  NAME\tVERSION\tSOURCE\tAGENTS")
+		canLink := false
 		for _, it := range items {
+			names := tableAgents(it.AgentsDetail)
+			if _, ok := locked[it.Name]; ok && len(names) == 0 {
+				canLink = true
+			}
 			_, _ = fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", ui.Sanitize(it.Name), orDash(ui.Sanitize(it.Version)),
-				orDash(ellipsizeLeft(ui.Sanitize(it.Source), 56)), orDash(strings.Join(tableAgents(it.AgentsDetail), ", ")))
+				orDash(ellipsizeLeft(ui.Sanitize(it.Source), 56)), orDash(strings.Join(names, ", ")))
 		}
 		_ = w.Flush()
+		if canLink {
+			fmt.Printf("\n  To link all locked skills to Codex: ask install --agent codex%s\n", suffix)
+		}
 		fmt.Println()
 	}
 

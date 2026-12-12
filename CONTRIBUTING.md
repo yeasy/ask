@@ -21,7 +21,7 @@ By participating in this project, you agree to maintain a respectful and inclusi
 
 ### Prerequisites
 
-- Go 1.26 or higher (`go.mod` pins the go1.27.4 toolchain, which `go` downloads automatically)
+- Go 1.26 or higher (`go.mod` pins the go1.27.5 toolchain, which `go` downloads automatically)
 - Git
 - A GitHub account
 - Optional, for the full local CI run: [golangci-lint](https://golangci-lint.run/welcome/install/) at the version in the `Makefile` (`GOLANGCI_LINT_VERSION`) and Node.js (for `make check-js`)

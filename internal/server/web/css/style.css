@@ -198,6 +198,7 @@ body {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  min-width: 0;
   padding: 2.5rem 3rem;
   background-color: var(--bg-primary);
 }
@@ -212,7 +213,8 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
-  /* Better alignment for titles with buttons */
+  flex-wrap: wrap;
+  gap: 1rem;
   margin-bottom: 2.5rem;
   padding-bottom: 1.5rem;
   border-bottom: 1px solid var(--border-color);
@@ -234,7 +236,7 @@ body {
 /* Stats Cards */
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1.5rem;
   margin-bottom: 3rem;
 }
@@ -243,7 +245,7 @@ body {
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  padding: 1.75rem;
+  padding: 1.25rem;
   transition: var(--transition);
   position: relative;
   overflow: hidden;
@@ -283,6 +285,7 @@ body {
 }
 
 .search-input-wrapper {
+  min-width: 0;
   position: relative;
   flex: 1;
 }
@@ -302,7 +305,7 @@ body {
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  padding: 1rem 1rem 1rem 3.25rem;
+  padding: 1rem 3rem 1rem 3.25rem;
   color: var(--text-primary);
   font-size: 1rem;
   transition: var(--transition);
@@ -549,6 +552,8 @@ body {
 }
 
 .agent-path {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 0.8rem;
   color: var(--text-secondary);
   font-family: var(--font-mono);
@@ -1005,6 +1010,40 @@ input:focus+.slider {
   flex: 1;
 }
 
+#dashboard-project, .install-project {
+  overflow-wrap: anywhere;
+  font: 0.875rem/1.5 var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.install-project {
+  margin-bottom: 1.25rem;
+}
+
+.dashboard-skills {
+  margin-bottom: 2rem;
+}
+
+#dashboard-agents {
+  gap: 0.65rem;
+  margin-bottom: 1rem;
+}
+
+#link-list .scan-result-name {
+  overflow-wrap: anywhere;
+}
+
+.starter-add {
+  margin-left: auto;
+  font-size: 1.5rem;
+  color: var(--accent-color);
+}
+
+.show-more {
+  grid-column: 1 / -1;
+  justify-self: center;
+}
+
 .dashboard-section {
   margin-top: 2.5rem;
 }
@@ -1112,7 +1151,7 @@ input:focus+.slider {
 /* ===== Agents Grid ===== */
 .agents-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
   gap: 1rem;
 }
 
@@ -1148,6 +1187,22 @@ input:focus+.slider {
 }
 
 /* ===== Responsive Design ===== */
+@media (max-width: 1100px) {
+  .stat-icon {
+    display: none;
+  }
+
+  .skills-grid.list-view .skill-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .skills-grid.list-view .skill-header {
+    min-width: 0;
+  }
+}
+
 @media (max-width: 768px) {
   body {
     flex-direction: column;
@@ -1172,10 +1227,6 @@ input:focus+.slider {
     gap: 0.25rem;
   }
 
-  .nav-item {
-    padding: 0.5rem 0.75rem;
-  }
-
   .nav-item span {
     display: none;
   }
@@ -1196,7 +1247,35 @@ input:focus+.slider {
   }
 
   .stats-grid {
-    grid-template-columns: 1fr;
+    gap: 0.5rem;
+    margin-bottom: 1.5rem;
+  }
+
+  .stat-card {
+    padding: 0.75rem;
+  }
+
+  .stat-title {
+    font-size: 0.7rem;
+    overflow-wrap: anywhere;
+    letter-spacing: normal;
+  }
+
+  .stat-value {
+    font-size: 1.6rem;
+  }
+
+  .sidebar {
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .nav-menu {
+    flex: none;
+  }
+
+  .nav-item {
+    padding: 0.6rem;
   }
 
   .skills-grid {
@@ -1204,7 +1283,7 @@ input:focus+.slider {
   }
 
   .quick-actions {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .toast-container {
@@ -1226,15 +1305,72 @@ input:focus+.slider {
 
 @media (max-width: 480px) {
   .quick-actions {
-    grid-template-columns: 1fr;
+    gap: 0.5rem;
+  }
+
+  .action-icon, .toolbar-divider, .skills-toolbar .btn span {
+    display: none;
+  }
+
+  .skills-toolbar .btn {
+    padding: 0.6rem;
+  }
+
+  .skills-toolbar .toolbar-actions {
+    width: 100%;
+  }
+
+  .skills-toolbar .skill-filters {
+    order: 1;
+    flex: 1;
+  }
+
+  .skills-toolbar .filter-select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .header {
+    margin-bottom: 1.25rem;
+    padding-bottom: 1rem;
+  }
+
+  .search-container, .dashboard-skills {
+    margin-bottom: 1.25rem;
   }
 
   .action-card {
+    overflow-wrap: anywhere;
     padding: 1rem;
   }
 
-  .stat-card {
-    padding: 1.25rem;
+  .main-content {
+    padding: 1rem;
+  }
+
+  .logo span {
+    display: none;
+  }
+
+  .search-container {
+    gap: 0.5rem;
+  }
+
+  .search-input {
+    padding-right: 2rem;
+    padding-left: 2.5rem;
+  }
+
+  #view-skills .search-notice {
+    margin-top: -0.5rem;
+  }
+
+  .search-icon {
+    left: 0.875rem;
+  }
+
+  .dashboard-section {
+    margin-top: 1.5rem;
   }
 
   .page-title h1 {

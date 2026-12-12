@@ -555,24 +555,25 @@ func CreateDefaultConfig() error {
 // CreateConfigWithAgents creates ask.yaml with specific agents enabled
 func CreateConfigWithAgents(agents []string) error {
 	cfg := DefaultConfig()
-	var targets []ToolTarget
-	// Always include default agent directory
-	targets = append(targets, ToolTarget{
-		Name:      StoreTargetName,
-		SkillsDir: DefaultSkillsDir,
-		Enabled:   true,
-	})
+	cfg.ToolTargets = DefaultToolTargets()
 	for _, name := range agents {
-		if agentType, ok := ResolveAgentType(name); ok {
+		if agentType, ok := ResolveAgentType(name); ok && cfg.GetToolTargetByName(string(agentType)) == nil {
 			ac := SupportedAgents[agentType]
-			targets = append(targets, ToolTarget{
+			cfg.ToolTargets = append(cfg.ToolTargets, ToolTarget{
 				Name:      string(agentType),
 				SkillsDir: ac.ProjectDir,
 				Enabled:   true,
 			})
 		}
 	}
-	cfg.ToolTargets = targets
+	// Detected agents were preselected in the wizard. Remember explicit
+	// opt-outs without disabling agents that may appear later.
+	for _, t := range DetectExistingToolDirs(".") {
+		if cfg.GetToolTargetByName(t.Name) == nil {
+			t.Enabled = false
+			cfg.ToolTargets = append(cfg.ToolTargets, t)
+		}
+	}
 	return cfg.Save()
 }
 
@@ -658,6 +659,22 @@ func (c *Config) GetEnabledSkillsDirs() []string {
 
 // DetectExistingToolDirs detects which AI tool directories already exist in the project
 func DetectExistingToolDirs(projectDir string) []ToolTarget {
+	root, err := os.OpenRoot(projectDir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+
+	// Only infer destinations inside this project. A skills directory may
+	// still need to be created, but neither level may link outside the root.
+	detect := func(dir string) bool {
+		parent, err := root.Stat(filepath.Dir(dir))
+		if err != nil || !parent.IsDir() {
+			return false
+		}
+		info, err := root.Stat(dir)
+		return os.IsNotExist(err) || (err == nil && info.IsDir())
+	}
 	var detected []ToolTarget
 	seenDirs := make(map[string]bool)
 	addUnique := func(t ToolTarget) {
@@ -668,7 +685,7 @@ func DetectExistingToolDirs(projectDir string) []ToolTarget {
 	}
 
 	// Check for default agent directory
-	if _, err := os.Stat(filepath.Join(projectDir, filepath.Dir(DefaultSkillsDir))); err == nil {
+	if detect(DefaultSkillsDir) {
 		addUnique(ToolTarget{
 			Name:      StoreTargetName,
 			SkillsDir: DefaultSkillsDir,
@@ -693,12 +710,7 @@ func DetectExistingToolDirs(projectDir string) []ToolTarget {
 		if !strings.Contains(agentConfig.ProjectDir, "/") {
 			continue
 		}
-		// Check if the tool's parent directory exists (e.g., .claude, .cursor)
-		toolDir := filepath.Dir(agentConfig.ProjectDir)
-		if toolDir == "." {
-			toolDir = agentConfig.ProjectDir
-		}
-		if _, err := os.Stat(filepath.Join(projectDir, toolDir)); err == nil {
+		if detect(agentConfig.ProjectDir) {
 			addUnique(ToolTarget{
 				Name:      nameStr,
 				SkillsDir: agentConfig.ProjectDir,
@@ -709,21 +721,59 @@ func DetectExistingToolDirs(projectDir string) []ToolTarget {
 	return detected
 }
 
-// GetActiveSkillsDirs returns skill directories that exist or should be created
-// If specific tool directories exist, only those are returned; otherwise returns all enabled
-func (c *Config) GetActiveSkillsDirs(projectDir string) []string {
-	detected := DetectExistingToolDirs(projectDir)
-	if len(detected) > 0 {
-		var dirs []string
-		for _, t := range detected {
-			if t.Enabled {
-				dirs = append(dirs, t.SkillsDir)
+// ExplicitTargets omits v1.0's automatically generated list of every
+// supported agent. Those entries never meant "create every agent folder".
+// Preserve opt-outs, the store and any custom paths.
+func (c *Config) ExplicitTargets() []ToolTarget {
+	var targets []ToolTarget
+	for _, t := range c.GetToolTargets() {
+		if c.Version == "1.0" && t.Enabled {
+			if a, ok := SupportedAgents[AgentType(t.Name)]; ok && t.SkillsDir == a.ProjectDir {
+				continue
 			}
 		}
-		return dirs
+		targets = append(targets, t)
 	}
-	// No specific tool detected, use default
-	return []string{c.GetSkillsDir()}
+	return targets
+}
+
+// ProjectTargets returns a copy of the configured targets plus any newly
+// detected agents. Explicit settings, including disabled aliases, take priority.
+func (c *Config) ProjectTargets(root string) []ToolTarget {
+	targets := c.ExplicitTargets()
+	configured := make(map[string]bool)
+	for _, t := range targets {
+		name := t.Name
+		if agent, ok := ResolveAgentType(name); ok {
+			name = string(agent)
+		}
+		configured[name] = true
+	}
+	for _, t := range DetectExistingToolDirs(root) {
+		if !configured[t.Name] {
+			targets = append(targets, t)
+		}
+	}
+	return targets
+}
+
+// GetActiveSkillsDirs selects project install destinations by agent identity.
+// Never use a project-supplied path as a link destination.
+func (c *Config) GetActiveSkillsDirs(projectDir string) []string {
+	dirs := []string{DefaultSkillsDir}
+	seen := map[string]bool{DefaultSkillsDir: true}
+	for _, t := range c.ProjectTargets(projectDir) {
+		agent, ok := ResolveAgentType(t.Name)
+		if !t.Enabled || !ok {
+			continue
+		}
+		dir := SupportedAgents[agent].ProjectDir
+		if !seen[dir] {
+			dirs = append(dirs, dir)
+			seen[dir] = true
+		}
+	}
+	return dirs
 }
 
 // GetToolTargetByName returns a tool target by name

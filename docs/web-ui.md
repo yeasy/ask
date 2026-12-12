@@ -45,15 +45,19 @@ The desktop app opens the GUI when launched without a command (double-click, Doc
 ## Features
 
 ### 1. Dashboard
+- Search for a skill or choose **Install Skill** to paste a URL directly. On a new project, choose an example to review its source, project and target agent before installing.
+- Moving from one agent to another? **Cursor 0/6** means none of the six skills in the shared project store have a matching name in Cursor’s folder. Choose **Add skills**, select the ones you need and confirm. ASK links the local copies and leaves existing files in place. A conflict is shown next to that skill and does not block the others.
 - **Installed skills**, **configured repositories** and **synced repositories** at a glance.
 - **Quick actions:** scan local skills and import them, browse skills, sync all repositories, manage agents.
-- **Scan → Import** installs a local skill folder through the real installer, exactly like `ask install ./folder`: the trust check runs (grade F is blocked and the blocking findings are shown), the skill is recorded in `ask.lock` with `source: local`, and it is linked only into agent directories that already exist. An already installed skill or a name clash is reported instead of overwriting anything.
+- **Scan → Import** installs a local skill folder through the real installer, exactly like `ask install ./folder`: the trust check runs (grade F is blocked and the blocking findings are shown), the skill is recorded in `ask.lock` with `source: local`, and ASK links it to enabled and automatically detected agents, skipping explicitly disabled targets. An already installed skill or a name clash is reported instead of overwriting anything.
 
 ![Dashboard](images/dashboard.png)
 
 ### 2. Skills
 - **Search** across the synced repository cache first and then the configured sources; sources that fail or time out are shown as warnings instead of failing the search.
-- **Install** with one click, or by pasting an `https://` GitHub URL or `owner/repo[/path][@ref]`. Skills that are found only through SkillHub ask for your confirmation before they are installed.
+- **Install** from a search result or by pasting an `https://` GitHub URL or `owner/repo[/path][@ref]`. Skills that are found only through SkillHub ask for your confirmation before they are installed.
+- Exact names appear first. Results load in groups of 30. Choose **Details** to inspect an installed skill. **Name in use** opens the local skill when another source offers the same name.
+- The installation notification shows the resolved name, agent directories and trust grade when available. Open **Details** from it to read the instructions.
 - **Uninstall** with a confirmation dialog; like `ask uninstall`, it removes the skill completely (store copy, agent links and manifest entries).
 - **Details:** rendered `SKILL.md`, the skill's files, and which agents it is linked into; add an installed skill to another enabled agent without downloading it again. Symlinked skills (agent directories linked to the central store) are listed and readable.
 - **Filter** installed skills by agent.
@@ -67,7 +71,7 @@ The desktop app opens the GUI when launched without a command (double-click, Doc
 ![Repositories](images/repos.png)
 
 ### 4. Agents
-- Lists **every supported agent** (19) by its product name (Claude Code, GitHub Copilot, Gemini CLI, …) and lets you enable or disable each one for the project. There is one entry per folder: the shared store is shown as **Project (.agent/skills)**, marked "Also used by Antigravity", since Antigravity reads it directly, and is listed first; the agents follow in alphabetical order. Enabling an agent keeps the store target.
+- Lists **every supported agent** (19) by its product name (Claude Code, GitHub Copilot, Gemini CLI, …) and lets you enable or disable each one for the project. There is one entry per folder: the shared store is shown as **Project (.agent/skills)**, marked "Also used by Antigravity", since Antigravity reads it directly, and is listed first; enabled agents come next. Each group is sorted by name. Enabling an agent keeps the store target.
 
 ![Agents](images/agents.png)
 
@@ -103,8 +107,8 @@ The server only listens on the loopback interface. Only the browser that opened 
 - Errors are JSON: `{"error": "…", "detail": "…"}`. `detail` is a sanitized, secret-redacted summary of the CLI output.
 - Installing a SkillHub-resolved name returns `409` with `"code": "confirmation_required"`; the UI asks you and retries with confirmation.
 - `GET /api/skills/search` returns `{"results": [...], "source": "local" | "remote", "warnings": [...]}`; each result carries the exact `install` reference (`owner/repo/path`). Items of `GET /api/skills` carry an `install` reference too.
-- `POST /api/skills/install` accepts a skill name, `owner/repo[/path][@ref]` or an `https://` URL; flags and local paths are rejected.
-- `POST /api/skills/link` with `{"name": "…", "agent": "…"}` links an installed skill into another enabled agent without downloading it again. It answers `409` if something not created by ASK is already there and `404` with `"code": "not_installed"` if the skill is not installed.
+- `POST /api/skills/install` accepts a skill name, `owner/repo[/path][@ref]` or an `https://` URL; flags and local paths are rejected. A single successful installation also reports `name`, `outcome` and, if known, `grade`.
+- `POST /api/skills/link` with `{"name": "…", "agent": "…"}` links an installed skill into another enabled agent without downloading it again. It answers `409` if something not created by ASK is already there and `404` with `"code": "not_installed"` if the skill is not installed. The optional `project_root` and `skills_dir` must still match the reviewed destination or the request returns `409`.
 - Uninstalling a skill that is not installed returns `404`.
 - `POST /api/skills/import` installs a scanned local folder through the installer. Failures carry a `code`: `already_installed` or `conflict` (`409`), `trust_blocked` (`422`, with `grade`, `score` and up to three `blockers`), `not_a_skill` or `invalid_name` (`422`), `policy_blocked` (`403`).
 - `GET /api/config` includes `display_names` (agent key → product name), `store_target`, `project_root` with its `~`-abbreviated `project_root_display` and, per tool target, `display_name` and `shared_with` (for example the store target is shared with `antigravity`). Repositories from `GET /api/repos` include `last_synced`.

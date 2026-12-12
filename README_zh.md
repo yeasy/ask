@@ -41,17 +41,14 @@
 你在 Cursor 上配置了规则，但团队有人用 Copilot。
 你想审计第三方技能，但没有标准工具。
 
-**ASK 解决这个问题。** 一次安装，所有智能体同步 — 锁定到精确的 commit、用内容哈希校验，并在交给智能体之前完成安全扫描。
+**同一个项目，多个智能体共用一份技能。** ASK 安装前会扫描文件，并把提交版本和内容哈希保存在 `ask.lock` 里。比如让 Claude Code 和 Cursor 都能使用 PDF 技能，只需在项目目录运行下面两条命令。
 
+```bash
+ask install anthropics/pdf --agent claude,cursor
+ask list
 ```
-$ ask install anthropics/pdf
-Resolved anthropics/pdf → github.com/anthropics/skills/skills/pdf (via repo "anthropics")
-Fetching github.com/anthropics/skills...
-✓ Installed pdf (e4bb5d9, grade A) from github.com/anthropics/skills/skills/pdf
 
-$ readlink .claude/skills/pdf
-../../.agent/skills/pdf
-```
+在 `pdf` 这一行，`AGENTS` 列会显示 `Claude Code, Cursor`。
 
 ## ✨ 核心特性
 
@@ -70,10 +67,10 @@ $ readlink .claude/skills/pdf
 ## 🖥️ Web UI & 桌面应用
 
 <p align="center">
-  <img src="docs/images/skills.png" alt="ASK 技能管理器" width="800"/>
+  <img src="docs/images/dashboard_zh.png" alt="ASK 项目技能与智能体" width="800"/>
 </p>
 
-ASK 提供精美的 Web 界面进行技能发现和管理 — 支持 **Web 服务器** (`ask serve`) 和 **原生桌面应用**。
+在网页或桌面端打开项目，就能看到每个智能体已有多少个项目技能。换用 Cursor 时，点**关联技能**，勾选在 Claude Code 或 Codex 里常用的技能即可，无需重新下载。
 
 | 功能 | 说明 |
 | :--- | :--- |
@@ -133,47 +130,31 @@ make build-desktop # 构建桌面应用（需要 Wails）
 
 **手动下载：** 压缩包、`.deb`/`.rpm` 安装包和桌面应用都在 [Releases](https://github.com/yeasy/ask/releases) 页面，附带 `checksums.txt`。
 
+### 2. 安装并验证第一个技能
 
+进入你的项目目录，运行下面两条命令。使用其他智能体时，把 `codex` 换成 `claude`、`cursor` 或多个名称，如 `claude,cursor`。
 
-### 2. 初始化
-进入项目目录并运行：
 ```bash
-ask init
+ask install anthropics/pdf --agent codex
+ask list
 ```
-这将创建一个 `ask.yaml` 配置文件。
 
-### 3. 使用
+找到 `pdf` 这一行，确认 `AGENTS` 列包含 `Codex`。首次安装会自动创建 `ask.yaml` 和 `ask.lock`。想先选好多个智能体，可以在首次安装前运行 `ask init`。偏好图形界面，可以运行 `ask serve` 在浏览器里搜索和安装技能。
+
+### 3. 发现更多技能，检查更新
+
 ```bash
-# 搜索 Skill
-ask search mcp
-
-# 安装 Skill（`ask add` 是 `ask install` 的别名）
-ask install anthropics/mcp-builder                    # 已配置仓库中的技能
-ask install mcp-builder                               # 单独的技能名：必须在本地索引中唯一匹配
-ask install op7418/Youtube-clipper-skill              # 根目录即为技能的仓库
-ask install anthropics/skills/skills/pdf@v1.0.0       # 显式路径，并固定到某个标签
-ask install https://github.com/anthropics/skills/tree/main/skills/pdf
-
-# 为指定 Agent 安装
-ask install mcp-builder --agent claude,cursor
-
-# 从指定仓库安装技能（不指定名称时安装全部）
-ask install --repo anthropics pdf docx
-
-# 安装前先审查
-ask check --remote anthropics/skills/skills/pdf
-ask check ./my-skill -o report.html
-
-# 严格按 ask.lock 恢复（commit + 内容哈希）
-ask install                  # 或：ask lock-install
-
-# 保持更新
-ask skill outdated
-ask update
-
-# 启动 Web 管理界面
-ask serve
+ask search mcp         # 按相关性查看结果
+ask search mcp --local # 只查本地缓存
+ask outdated           # 检查更新和本地改动
+ask update --dry-run   # 预览更新
 ```
+
+同名技能可通过 `SOURCE` 列区分。看到完整的 `github.com/…` 路径时，先核对来源，再把路径复制到 `ask install` 后面。单独使用技能名时，请先确认本地索引中只有一个匹配项。脚本可读取 `ask search mcp --json` 中的可选字段 `install_ref`。
+
+不指定 `--agent` 时，项目安装会链接到已启用和新检测到的智能体，跳过明确禁用的目标。换了电脑或加入已有项目后，运行 `ask install` 可按 `ask.lock` 恢复。运行 `ask update` 应用更新。
+
+更多用法见[安装前检查](docs/commands_zh.md#ask-skill-check)和[指定版本与批量安装](docs/commands_zh.md#ask-skill-install)。直接运行 `ask` 可以查看当前项目的常用操作。
 
 ## 🛡️ 安全
 
@@ -217,7 +198,7 @@ jobs:
 ### Skill 管理
 | 命令 | 说明 |
 | :--- | :--- |
-| `ask skill search <keyword>` | 在所有源中搜索 |
+| `ask skill search [keyword]` | 优先搜索本地索引，显示匹配的技能来源 |
 | `ask skill install <source>` | 安装 Skill（别名：`add`、`i`）；不带参数时按 `ask.lock` 恢复 |
 | `ask skill list` | 列出已安装的 Skill 及其版本、来源和 Agent |
 | `ask skill uninstall <name>` | 完全卸载 Skill（`--agent` 只取消某个 Agent 的链接） |
@@ -247,7 +228,7 @@ jobs:
 | `ask gui` | 启动桌面 UI（仅 desktop 构建；其余情况请用 `ask serve`） |
 | `ask audit` | 生成已安装 Skill 的安全审计报告 |
 | `ask lock-install` | 从 `ask.lock` 安装并校验精确版本（类似 `npm ci`） |
-| `ask init` | 初始化 ASK 项目配置 |
+| `ask init` | 可选设置智能体和入门技能包 |
 | `ask benchmark` | 测试配置加载、技能发现和扫描器吞吐量的性能 |
 | `ask quickstart` | 安装推荐技能包 |
 | `ask service {start\|stop\|status\|restart}` | 在后台运行 Web UI 服务器 |

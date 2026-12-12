@@ -25,7 +25,7 @@ brew install --cask yeasy/tap/ask
 
 **问题**：`make build` 或 `go install` 报版本错误。
 
-ASK 需要 **Go 1.26 或更高版本**（`go.mod` 声明 `go 1.26.0` 并固定 go1.27.4 工具链；在 `GOTOOLCHAIN` 允许时，Go 会自动下载该工具链）。
+ASK 需要 **Go 1.26 或更高版本**（`go.mod` 声明 `go 1.26.0` 并固定 go1.27.5 工具链；在 `GOTOOLCHAIN` 允许时，Go 会自动下载该工具链）。
 
 ```bash
 go version

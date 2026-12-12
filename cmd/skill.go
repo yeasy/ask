@@ -13,7 +13,7 @@ var skillCmd = &cobra.Command{
 
 Examples:
   ask skill search browser       # Search for browser-related skills
-  ask skill install browser-use  # Install a skill
+  ask skill install anthropics/webapp-testing  # Install a skill
   ask skill list                 # List installed skills
   ask skill update               # Update all skills`,
 }

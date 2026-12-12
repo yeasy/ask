@@ -711,4 +711,66 @@ exit 1
 	if rr.Code != http.StatusOK {
 		t.Fatalf("confirmed install: status = %d (%s)", rr.Code, rr.Body.String())
 	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil || body["name"] != "pdf" || body["outcome"] != "installed" {
+		t.Errorf("missing resolved install outcome: %s", rr.Body.String())
+	}
+}
+
+func TestDetectedAgentVisibleWithoutSavingDefaults(t *testing.T) {
+	root := isolatedHome(t)
+	s := newProjectServer(t, root)
+	writeFile(t, filepath.Join(root, ".codex/skills/demo/SKILL.md"), "# Demo")
+	var cfg ConfigInfo
+	if err := json.Unmarshal(getJSON(t, s.handleConfig, "/api/config").Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var detected bool
+	for _, target := range cfg.AgentTargets {
+		if target.Name == "codex" {
+			detected = target.Enabled && !target.Configured
+		}
+	}
+	if !detected {
+		t.Error("Codex should be detected but not explicitly configured")
+	}
+	var skills []SkillInfo
+	if err := json.Unmarshal(getJSON(t, s.handleSkills, "/api/skills").Body.Bytes(), &skills); err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || !containsString(skills[0].Agents, "codex") {
+		t.Errorf("skills = %+v, want demo available to Codex", skills)
+	}
+	rr := postJSON(t, s.handleConfigUpdate, "/api/config/update", `{"agent":"claude","enabled":true}`)
+	if rr.Code != http.StatusOK {
+		t.Fatal(rr.Body.String())
+	}
+	saved, err := config.LoadConfigFrom(root)
+	if err != nil || saved.GetToolTargetByName("codex") != nil {
+		t.Errorf("detected agents must not be persisted on unrelated edits: %v, %v", saved, err)
+	}
+}
+
+func TestSearchOrdersByRelevanceBeforeStars(t *testing.T) {
+	s := searchServer(t)
+	stubRemote(t, []SearchResult{
+		{Name: "convert", Description: "handles csv", Stars: 200},
+		{Name: "to-csv", Stars: 100}, {Name: "csv-merge", Stars: 3},
+		{Name: "CSV", Stars: 1}, {Name: "csv-tools", Stars: 9},
+	}, nil)
+	resp := decodeSearch(t, getJSON(t, s.handleSkillSearch, "/api/skills/search?q=csv"))
+	var names []string
+	for _, item := range resp.Results {
+		names = append(names, item.Name)
+	}
+	if got := strings.Join(names, ","); got != "CSV,csv-tools,csv-merge,to-csv,convert" {
+		t.Errorf("unexpected order: %s", got)
+	}
+}
+
+func TestLocalSearchRootSkill(t *testing.T) {
+	dir := t.TempDir()
+	item := localSearchResult(cache.SkillEntry{Name: "demo", RepoName: "demo", Path: filepath.Join(dir, "demo")}, cache.RepoInfo{URL: "https://github.com/org/demo.git"}, dir)
+	if item.Install != "https://github.com/org/demo/tree/HEAD" || item.URL != "https://github.com/org/demo" {
+		t.Errorf("root skill must not have a trailing dot segment: %+v", item)
+	}
 }

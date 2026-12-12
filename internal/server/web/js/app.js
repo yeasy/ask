@@ -61,16 +61,24 @@
 
     const translations = {
         en: {
-            dashboard: 'Dashboard',
+            review_project: 'Review project', guide_title: 'Project structure and agent instructions',
+            guide_create: 'Create', guide_append: 'Append to', guide_copy: 'Copy', guide_saved: 'Saved',
+            guide_ready: 'No changes suggested.', guide_preview: 'Suggested additions',
+            guide_changed: 'The project changed. Review the updated preview.', guide_copied: 'Copied',
+            guide_manual: 'Select the preview and copy it manually.', guide_check: 'Recheck', switch_project: 'Change project',
+            origin_local: 'Local import', origin_unknown: 'Source unknown', info: 'Info', files: 'Files',
+            verified_ok: 'Matches ask.lock', verified_modified: 'Local changes · Review before updating',
+            verified_unknown: 'Unable to verify against ask.lock', upstream: 'View locked source ↗',
+            dashboard: 'Dashboard', online: 'Online', offline: 'Offline', github_project: 'GitHub project',
             skills: 'Skills',
             repos: 'Repositories',
             agents: 'Agents',
             settings: 'Settings',
-            dashboard_title: 'Welcome to ASK',
+            dashboard_title: 'Project overview',
             search_btn: 'Search', discover: 'Search available skills', scan: 'Scan',
             scan_local: 'Scan Local Skills', import_disk: 'Import from disk',
             browse: 'Browse Skills', explore: 'Explore available skills',
-            sync_repos: 'Sync Repos', update_sources: 'Update skill sources',
+            sync_source: 'Sync source', sync_repos: 'Sync Repos', update_sources: 'Update skill sources',
             manage_agents: 'Manage Agents', integrations: 'Configure integrations',
             installed: 'Installed', available: 'Available', more: 'Show more',
             link_hint: 'Add project skills locally. Existing files are kept.', select_all: 'Select all',
@@ -115,17 +123,25 @@
             search_placeholder: 'Search skills…',
         },
         zh: {
-            dashboard: '仪表板',
+            review_project: '检查项目', guide_title: '项目结构与智能体指南',
+            guide_create: '创建', guide_append: '追加到', guide_copy: '复制', guide_saved: '已保存',
+            guide_ready: '暂时没有需要补充的内容。', guide_preview: '建议补充的内容',
+            guide_changed: '项目已变化，请重新核对预览。', guide_copied: '已复制',
+            guide_manual: '请选中预览内容手动复制。', guide_check: '重新检查', switch_project: '切换项目',
+            origin_local: '本地导入', origin_unknown: '来源未知', info: '详情', files: '文件',
+            verified_ok: '内容与 ask.lock 一致', verified_modified: '本地有改动，更新前请先核对',
+            verified_unknown: '无法与 ask.lock 核对', upstream: '查看锁定版本的原文 ↗',
+            dashboard: '仪表板', online: '已连接', offline: '连接中断', github_project: 'GitHub 项目',
             skills: '技能管理',
             repos: '仓库管理',
             agents: '智能体',
             settings: '系统设置',
-            dashboard_title: '欢迎使用 ASK',
+            dashboard_title: '项目概览',
             search_btn: '搜索', discover: '搜索可安装的技能', scan: '扫描',
             scan_local: '扫描本地技能', import_disk: '从本机导入',
             browse: '浏览技能', explore: '发现可安装的技能',
-            sync_repos: '同步仓库', update_sources: '更新技能源',
-            manage_agents: '管理智能体', integrations: '选择要关联的智能体',
+            sync_source: '同步来源', sync_repos: '同步仓库', update_sources: '更新本地索引',
+            manage_agents: '管理智能体', integrations: '配置技能关联',
             installed: '已安装', available: '可安装', more: '显示更多',
             link_hint: '从当前项目关联技能，无需下载。已有文件会保留。', select_all: '全选',
             add_skills: '关联技能', adding: '正在关联…', linked: '已关联', failed: '未能关联', choose_agent: '选择智能体',
@@ -305,7 +321,7 @@
         if (!el) return;
         el.classList.toggle('is-offline', !online);
         const text = byId('server-status-text');
-        if (text) text.textContent = online ? 'Online' : 'Offline';
+        if (text) text.textContent = tr(online ? 'online' : 'offline');
     }
 
     // ------------------------------------------------------------------
@@ -491,6 +507,7 @@
 
     function updateTranslations() {
         const t = translations[state.settings.language] || translations.en;
+        setConnection(!byId('server-status').classList.contains('is-offline'));
         document.documentElement.lang = state.settings.language === 'zh' ? 'zh-CN' : 'en';
         document.querySelectorAll('[data-i18n]').forEach((el) => {
             const key = el.dataset.i18n;
@@ -504,6 +521,8 @@
         for (const [action, label] of [['open-scan', t.scan], ['refresh-skills', t.refresh_btn]]) {
             document.querySelector(`.skills-toolbar [data-action="${action}"]`).setAttribute('aria-label', label);
         }
+        document.querySelector('[data-action="refresh-dashboard"]').title = t.refresh_btn;
+        document.querySelector('#view-dashboard [data-action="switch-project"]').title = t.switch_project;
         document.title = `ASK · ${t[state.view]}`;
     }
 
@@ -889,7 +908,7 @@
         const repos = new Set(state.repos.map((r) => r.name));
         state.skills.forEach((s) => {
             skillAgents(s).forEach((a) => agents.add(a));
-            if (s.repo) repos.add(s.repo);
+            if (s.repo && state.skillTab === 'installed') repos.add(s.repo);
         });
 
         const fill = (select, values, allLabel, labelFn) => {
@@ -1115,7 +1134,9 @@
                         ? button(sameSource ? '✓ ' + tr('details') : tr('conflict'), {
                             action: 'skill-info', data: { name: existing.name }, title: agentSummary(existing),
                         })
-                        : button(tr('btn_install'), { variant: 'primary', action: 'install', data: { ref: item.install || item.full_name || item.name }, aria: `${tr('btn_install')} ${item.name}` }),
+                        : item.install
+                            ? button(tr('btn_install'), { variant: 'primary', action: 'install', data: { ref: item.install }, aria: `${tr('btn_install')} ${item.name}` })
+                            : button(tr('sync_source'), { action: 'sync-repo', data: { name: item.repo } }),
                     viewUrl ? h('a', { class: 'btn btn-secondary', href: viewUrl, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `${item.name} · ${tr('view')}` }, tr('view')) : null));
         };
 
@@ -1387,6 +1408,16 @@
 
     // Minimal line icons, built node by node with DOM APIs (CSP-safe).
     const ICON_PATHS = {
+        review: ['M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z', 'M13 2v7h7', 'm8 15 2.5 2.5L16 12'],
+        plus: ['M5 12h14M12 5v14'],
+        layers: ['m12 3 10 5-10 5L2 8z', 'm2 12 10 5 10-5', 'm2 16 10 5 10-5'],
+        box: ['m12 2 9 5v10l-9 5-9-5V7z', 'm3 7 9 5 9-5M12 12v10M7.5 4.5l9 5'],
+        search: ['M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0', 'm16 16 5 5'],
+        folder: ['M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z', 'M3 10h18'],
+        agents: ['M12 3v4M2 13v3m20-3v3M9 12v2m6-2v2M6 7h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z'],
+        check: ['m5 12 4 4L19 6'],
+        alert: ['M12 8v5m0 4h.01M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0'],
+        branch: ['M6 3v12m12-6a9 9 0 0 1-9 9M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0'],
         refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10', 'M1 14l4.64 4.36A9 9 0 0 0 20.49 15'],
         list: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01'],
         trash: ['M3 6h18', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6', 'M10 11v6', 'M14 11v6', 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'],
@@ -1689,12 +1720,95 @@
         if (tab === 'files' && state.filesLoadedFor !== state.detailSkill) loadSkillFiles(state.detailSkill);
     }
 
+    const guideURL = (target) => '/api/project/guide?' + new URLSearchParams({ lang: state.settings.language, target });
+
+    async function reviewProject(target = '') {
+        const body = byId('guide-body');
+        const footer = byId('guide-actions');
+        const pending = loader(tr('review_project'));
+        setChildren(body, pending);
+        setChildren(footer);
+        openModal('guide-modal', '.modal-close');
+        try {
+            const report = await api(guideURL(target));
+            if (!pending.isConnected) return;
+            body.scrollTop = 0;
+            const findings = report.findings.map((f) => {
+                const [detail, ...commands] = f.detail.split('`');
+                return h('div', { class: 'guide-finding' },
+                    h('strong', { text: f.title }), h('p', { text: detail }),
+                    commands.filter((_, i) => i % 2 === 0).map((cmd) => h('code', { text: cmd })));
+            });
+            const tabs = (report.guides || [report.target]).map((name) => {
+                const tab = button(name, { action: 'review-project', size: 'sm', data: { target: name } });
+                tab.setAttribute('aria-pressed', String(name === report.target));
+                return tab;
+            });
+            setChildren(body,
+                h('div', { class: 'guide-path' }, svgIcon('folder'), h('span', { text: report.project }),
+                    button(tr('switch_project'), { action: 'switch-project', size: 'sm' })),
+                h('div', { class: 'guide-targets' }, tabs),
+                h('div', { class: 'guide-columns' },
+                    findings.length ? h('div', { class: 'guide-notes' }, findings) : null,
+                    report.markdown ? h('div', { class: 'guide-additions' },
+                        h('strong', {}, svgIcon('plus'), tr('guide_preview')),
+                        h('pre', { id: 'guide-preview', tabindex: '0', text: report.markdown })) : null));
+            footer.append(button(tr('guide_check'), { action: 'review-project', data: { target } }));
+            if (!report.markdown) {
+                if (!findings.length) body.append(h('p', { text: tr('guide_ready') }));
+                return;
+            }
+            footer.append(button(tr('guide_copy'), { action: 'copy-guide' }),
+                button(tr(report.exists ? 'guide_append' : 'guide_create') + ' ' + report.target,
+                    { action: 'apply-guide', variant: 'primary', data: { target: report.target, revision: report.revision } }));
+        } catch (err) {
+            if (pending.isConnected) setChildren(body, h('p', { text: err.message }));
+        }
+    }
+
+    async function applyGuide(btn) {
+        const modal = byId('guide-modal');
+        modal.setAttribute('aria-busy', 'true');
+        for (const control of modal.querySelectorAll('button')) control.disabled = true;
+        try {
+            const data = await api(guideURL(btn.dataset.target), { method: 'POST', body: { revision: btn.dataset.revision } });
+            toast(tr('guide_saved') + ' · ' + data.target, { type: 'success' });
+        } catch (err) {
+            if (err.status !== 409) { toastError(err); return; }
+            toast(tr('guide_changed'), { type: 'error' });
+            await reviewProject();
+            return;
+        } finally {
+            modal.removeAttribute('aria-busy');
+            for (const control of modal.querySelectorAll('button')) control.disabled = false;
+        }
+        await reviewProject(btn.dataset.target);
+    }
+
+    function renderOrigin(data) {
+        const origin = byId('detail-origin');
+        const source = data.source_kind === 'local' ? [tr('origin_local'), data.source].filter(Boolean).join(' · ')
+            : (data.source || tr('origin_unknown')).replace(/^https:\/\/github\.com\//, '');
+        const version = [data.source_record, data.ref, data.commit && data.commit.slice(0, 12)].filter(Boolean);
+        setChildren(origin,
+            h('div', { class: 'origin-top' },
+                h('strong', {}, svgIcon(data.source_kind === 'local' ? 'folder' : 'branch'), source),
+                data.source_url ? h('a', { href: data.source_url, target: '_blank', rel: 'noopener noreferrer', text: tr('upstream') }) : null),
+            h('div', { class: 'origin-meta' },
+                version.length ? h('code', { text: version.join(' · '), title: data.commit }) : null,
+                h('span', { class: 'origin-' + data.verified },
+                    svgIcon(data.verified === 'ok' ? 'check' : 'alert'),
+                    tr('verified_' + data.verified) || tr('verified_unknown'))));
+        origin.hidden = false;
+    }
+
     async function openDetailModal(name) {
         if (!name) return;
         state.detailSkill = name;
         state.filesLoadedFor = null;
         byId('detail-modal-title').textContent = name;
         switchDetailTab('info');
+        byId('detail-origin').hidden = true;
         setChildren(byId('detail-content'), loader('Loading documentation'));
         setChildren(byId('file-tree-root'));
         byId('file-content-header').textContent = 'Select a file to view';
@@ -1705,6 +1819,7 @@
         try {
             const data = await api(`/api/skills/readme?name=${encodeURIComponent(name)}`);
             if (state.detailSkill !== name) return;
+            renderOrigin(data);
             setChildren(byId('detail-content'), renderMarkdown((data && data.content) || ''));
         } catch (err) {
             if (state.detailSkill !== name) return;
@@ -1890,7 +2005,7 @@
                 .filter(([, v]) => v !== '');
             if (rows.length) {
                 frag.appendChild(h('dl', { class: 'md-frontmatter' },
-                    rows.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })])));
+                    rows.map(([k, v]) => [h('dt', { text: state.settings.language === 'zh' ? ({ name: '名称', description: '用途', version: '版本', license: '许可', author: '作者' })[k] || k : k }), h('dd', { text: v })])));
             }
         }
 
@@ -2095,6 +2210,19 @@
         navigate: (el) => navigate(el.dataset.view),
         'browse-skills': () => showSkills('available'),
         'installed-skills': () => showSkills('installed'),
+        'review-project': (el) => reviewProject(el.dataset.target),
+        'switch-project': () => {
+            closeModal('guide-modal');
+            navigate('settings');
+            byId('system-project-root').select();
+        },
+        'apply-guide': (el) => withBusy(el, null, () => applyGuide(el)),
+        'copy-guide': async () => {
+            try {
+                await navigator.clipboard.writeText(byId('guide-preview').textContent);
+                toast(tr('guide_copied'), { type: 'success' });
+            } catch (_) { toast(tr('guide_manual')); }
+        },
         'refresh-dashboard': (el) => refreshDashboard(el),
         'refresh-skills': (el) => refreshSkills(el),
         'refresh-repos': (el) => withSpin(el, () => loadRepos()),
@@ -2216,6 +2344,7 @@
 
     function init() {
         applyTheme();
+        document.querySelectorAll('[data-icon]').forEach((el) => el.append(svgIcon(el.dataset.icon)));
         updateTranslations();
         syncSettingsControls();
         wireEvents();

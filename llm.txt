@@ -50,7 +50,7 @@ ask skill list --global
 ask skill list --json
 
 # Get skill info
-ask skill info <name>
+ask skill info <name> --json  # source_kind, source_record, source_url when known, verified = ok | modified | unknown
 
 # Uninstall skills (default: remove completely - store copy, all agent links, ask.yaml + ask.lock entries)
 ask uninstall <name>
@@ -67,7 +67,7 @@ ask outdated                     # same as: ask skill outdated
 ask skill outdated --json
 ```
 
-Search ranks exact names, prefixes, other name matches, then remaining matches. More stars rank higher within each group. Check SOURCE to distinguish duplicate names. Search JSON includes the source name and, when available, an install_ref to pass as one argument to ask install. Verify the path before installing. Bare names require a unique local index match or confirmation for SkillHub. Neither --local nor --offline syncs the cache or allows --remote.
+Local search and completions use only configured repository directories. Search ranks exact names, prefixes, other name matches, then remaining matches. More stars rank higher within each group. Check SOURCE to distinguish duplicate names. Search JSON includes the source name and, when available, an install_ref to pass as one argument to ask install. Verify the path before installing. Bare names require a unique local index match or confirmation for SkillHub. Neither --local nor --offline syncs the cache or allows --remote.
 
 Search and list JSON return [] for no results. Listing never initializes a project. With a missing or empty manifest, ask list looks for SKILL.md in visible first-level skill directories under .agent/skills or ~/.ask/skills (--global).
 
@@ -146,6 +146,10 @@ ask benchmark --size 8
 ### System
 
 ```bash
+# Local project guide review. Preview only, no project scripts run.
+ask doctor --project
+ask doctor --project=CLAUDE.md --json
+
 # Health check
 ask doctor
 ask doctor --json

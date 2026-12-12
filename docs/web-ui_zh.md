@@ -53,6 +53,10 @@ make build-desktop   # 产物位于 build/bin/
 
 ![仪表盘](images/dashboard_zh.png)
 
+**检查项目**会在本机对照项目配置和智能体指南，指出可能失效的路径、脚本及行号。前后端测试入口不同时，按改动范围选用。选择指南标签，核对预览后点**复制**、**创建**或**追加到**。已有文字保留，过期内容需自行核对和修改。项目或指南发生变化时，请重新预览。项目目录和脚本不会被自动移动或执行。
+
+![项目结构与智能体指南](images/project-guide_zh.png)
+
 ### 2. 技能
 - **搜索**：先查已同步的仓库缓存，再查已配置的来源；失败或超时的来源以警告形式显示，不会导致整个搜索失败。
 - **安装**：从搜索结果安装，也可以粘贴 `https://` GitHub URL 或 `owner/repo[/path][@ref]`。仅能通过 SkillHub 找到的技能，安装前会请您确认。
@@ -62,7 +66,9 @@ make build-desktop   # 产物位于 build/bin/
 - **详情**：渲染后的 `SKILL.md`、技能文件列表，以及该技能已链接到哪些 Agent；还可以把已安装的技能链接到另一个已启用的 Agent，无需重新下载。符号链接形式的技能（Agent 目录链接到中心存储）同样可以列出和查看。
 - **筛选**：按 Agent 筛选已安装技能。
 
-![技能详情](images/skill-detail.png)
+详情顶部显示记录的技能来源，可直接打开锁定提交的 GitHub 原文。本地文件与 `ask.lock` 有差异时，更新前先保留需要的改动。没有可用哈希时显示无法核对。
+
+![技能详情](images/skill-detail_zh.png)
 
 ### 3. 仓库
 - 查看已配置的仓库，包括 **来源**（`owner/repo` 及路径）、易读的 **类型**（Folder、Registry、Search、SkillHub）以及 **上次同步时间**（注册表和搜索为实时查询，显示为“—”）。
@@ -106,7 +112,8 @@ make build-desktop   # 产物位于 build/bin/
 
 - 错误以 JSON 返回：`{"error": "…", "detail": "…"}`。`detail` 是经过清理、已隐去密钥的 CLI 输出摘要。
 - 安装经 SkillHub 解析的名称时返回 `409` 且带 `"code": "confirmation_required"`；UI 会询问您，确认后再重试。
-- `GET /api/skills/search` 返回 `{"results": [...], "source": "local" | "remote", "warnings": [...]}`；每个结果都带有精确的 `install` 引用（`owner/repo/path`）。`GET /api/skills` 的每一项同样带有 `install` 引用。
+- `GET /api/project/guide?lang=zh` 预览，可加 `target=CLAUDE.md` 选择现有指南。向同一地址提交 `POST` 与预览的 `{"revision":"…"}` 应用建议。服务端重新生成内容，预览过期返回 `409`。
+- `GET /api/skills/search` 返回 `{"results": [...], "source": "local" | "remote", "warnings": [...]}`；可安装的结果带有精确的 `install` 引用。若为空，请先同步来源。`GET /api/skills` 的每一项同样带有 `install` 引用。
 - `POST /api/skills/install` 接受技能名称、`owner/repo[/path][@ref]` 或 `https://` URL；参数形式的输入和本地路径会被拒绝。单个技能安装成功时还会返回 `name`、`outcome` 和可选的 `grade`。
 - `POST /api/skills/link` 携带 `{"name": "…", "agent": "…"}`，把已安装的技能链接到另一个已启用的 Agent，无需重新下载。若目标位置已有并非 ASK 创建的内容，返回 `409`；若技能未安装，返回 `404` 及 `"code": "not_installed"`。若提供了 `project_root` 和 `skills_dir`，目标与确认时不一致会返回 `409`。
 - 卸载未安装的技能返回 `404`。

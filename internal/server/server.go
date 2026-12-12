@@ -240,6 +240,7 @@ func (s *Server) routes(requireSession bool) (*http.ServeMux, error) {
 	mux.HandleFunc("/api/repos/add", s.handleRepoAdd)
 	mux.HandleFunc("/api/repos/remove", s.handleRepoRemove)
 	mux.HandleFunc("/api/repos/sync", s.handleRepoSync)
+	mux.HandleFunc("/api/project/guide", s.handleGuide)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/config/update", s.handleConfigUpdate)
 	mux.HandleFunc("/api/cache/clear", s.handleCacheClear)

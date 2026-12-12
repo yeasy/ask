@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/github"
 )
 
 // maxInstallRefLength matches the CLI's limit on source strings.
@@ -194,4 +195,20 @@ func lockInstallRef(e config.LockEntry) string {
 		return ""
 	}
 	return skillInstallRef(e.URL, e.Path, e.Ref, e.Commit)
+}
+
+// Registry labels are not repository aliases. Use only the validated upstream
+// URL, never a registry's install_cmd or a guessed owner/skill pair.
+func registryInstallRef(raw string) string {
+	spec, err := github.ParseSpec(raw)
+	if err != nil || !spec.IsGitHub() || !strings.HasPrefix(raw, "https://") {
+		return ""
+	}
+	if spec.Subdir == "" && spec.Ref == "" {
+		raw = strings.TrimSuffix(raw, "/") + "/tree/HEAD"
+	}
+	if validateInstallRef(raw, map[string]bool{github.DefaultHost: true}) != nil {
+		return ""
+	}
+	return raw
 }

@@ -53,6 +53,10 @@ The desktop app opens the GUI when launched without a command (double-click, Doc
 
 ![Dashboard](images/dashboard.png)
 
+**Review project** checks agent instructions against local files. Inspect stale paths and scripts by line, or find separate frontend and backend tests. Choose a guide tab and review the proposed text before choosing **Copy**, **Create** or **Append to**. Existing text stays intact, so correct stale instructions separately. Changes to the project or guide can require a fresh preview. ASK never moves project directories or executes project scripts during review.
+
+![Project structure and agent instructions](images/project-guide.png)
+
 ### 2. Skills
 - **Search** across the synced repository cache first and then the configured sources; sources that fail or time out are shown as warnings instead of failing the search.
 - **Install** from a search result or by pasting an `https://` GitHub URL or `owner/repo[/path][@ref]`. Skills that are found only through SkillHub ask for your confirmation before they are installed.
@@ -61,6 +65,8 @@ The desktop app opens the GUI when launched without a command (double-click, Doc
 - **Uninstall** with a confirmation dialog; like `ask uninstall`, it removes the skill completely (store copy, agent links and manifest entries).
 - **Details:** rendered `SKILL.md`, the skill's files, and which agents it is linked into; add an installed skill to another enabled agent without downloading it again. Symlinked skills (agent directories linked to the central store) are listed and readable.
 - **Filter** installed skills by agent.
+
+The source panel links to the exact GitHub revision when known. If files differ from `ask.lock`, save your edits before updating. Without a usable hash the comparison is marked unavailable.
 
 ![Skill details](images/skill-detail.png)
 
@@ -106,7 +112,8 @@ The server only listens on the loopback interface. Only the browser that opened 
 
 - Errors are JSON: `{"error": "…", "detail": "…"}`. `detail` is a sanitized, secret-redacted summary of the CLI output.
 - Installing a SkillHub-resolved name returns `409` with `"code": "confirmation_required"`; the UI asks you and retries with confirmation.
-- `GET /api/skills/search` returns `{"results": [...], "source": "local" | "remote", "warnings": [...]}`; each result carries the exact `install` reference (`owner/repo/path`). Items of `GET /api/skills` carry an `install` reference too.
+- `GET /api/project/guide` previews changes. Optionally add `?target=CLAUDE.md` to select an existing guide. POST the preview’s `{"revision":"…"}` to the same URL to apply server-generated text. A stale preview returns `409`.
+- `GET /api/skills/search` returns `{"results": [...], "source": "local" | "remote", "warnings": [...]}`; installable results carry an exact `install` reference. If empty, sync the source first. Items of `GET /api/skills` carry an `install` reference too.
 - `POST /api/skills/install` accepts a skill name, `owner/repo[/path][@ref]` or an `https://` URL; flags and local paths are rejected. A single successful installation also reports `name`, `outcome` and, if known, `grade`.
 - `POST /api/skills/link` with `{"name": "…", "agent": "…"}` links an installed skill into another enabled agent without downloading it again. It answers `409` if something not created by ASK is already there and `404` with `"code": "not_installed"` if the skill is not installed. The optional `project_root` and `skills_dir` must still match the reviewed destination or the request returns `409`.
 - Uninstalling a skill that is not installed returns `404`.

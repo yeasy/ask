@@ -215,3 +215,19 @@ func TestConfigUpdate_StoresSkillsDirRelativeToProject(t *testing.T) {
 		t.Errorf("skills_dir outside the project = %q, want an absolute path", cfg.SkillsDir)
 	}
 }
+
+func TestRegistryInstallRef(t *testing.T) {
+	const url = "https://github.com/example/toolkit/tree/v2/skills/places"
+	for _, tc := range []struct{ url, want string }{
+		{url, url},
+		{"https://github.com/example/places", "https://github.com/example/places/tree/HEAD"},
+		{"https://example.org/other/repo", ""},
+		{"https://github.com/example/repo?key=hidden", ""},
+		{"https://user@github.com/example/toolkit", ""},
+		{"../local", ""},
+	} {
+		if got := registryInstallRef(tc.url); got != tc.want {
+			t.Errorf("ref for %s = %s, want %s", tc.url, got, tc.want)
+		}
+	}
+}

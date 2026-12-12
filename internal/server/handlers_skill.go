@@ -125,6 +125,7 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 	lockRefs := make(map[string]string)
 	if lock := loadProjectLock(root); lock != nil {
 		for _, entry := range lock.Skills {
+			entry.URL = repository.PublicSource(entry.URL)
 			lockURLs[entry.Name] = lockBrowseURL(entry)
 			lockRefs[entry.Name] = lockInstallRef(entry)
 		}
@@ -134,8 +135,8 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 	for _, si := range cfg.SkillsInfo {
 		info := getOrCreate(si.Name)
 		info.Description = si.Description
-		info.URL = si.URL
-		info.Install = skillInstallRef(si.URL, si.Path, si.Ref, "")
+		info.URL = repository.PublicSource(si.URL)
+		info.Install = skillInstallRef(info.URL, si.Path, si.Ref, "")
 		if slug, ok := githubRepoSlug(si.URL); ok && strings.Contains(strings.ToLower(si.URL), "github.com") {
 			info.Repo = slug
 		}
@@ -294,7 +295,8 @@ type SearchResult struct {
 	// live query against the configured sources.
 	Source   string `json:"source"`
 	RepoName string `json:"repo,omitempty"`
-	// Install is the argument to pass to the install endpoint.
+	// Install is empty if a cached skill's origin is unknown. The caller
+	// should offer a sync instead of installing a name from another source.
 	Install string `json:"install"`
 }
 
@@ -339,6 +341,11 @@ func (s *Server) handleSkillSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := SearchResponse{Results: []SearchResult{}}
+	cfg, _, err := storedProjectConfig(s.ProjectRoot())
+	if err != nil {
+		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
+		return
+	}
 
 	// 1. Local cache (in-memory snapshot of ~/.ask/repos).
 	skills, repoInfos, err := s.index.snapshot()
@@ -346,14 +353,11 @@ func (s *Server) handleSkillSearch(w http.ResponseWriter, r *http.Request) {
 		log.Printf("local skill index unavailable: %v", err)
 	}
 	reposDir := cache.GetReposCacheDir()
+	scope := repository.NewCacheScope(cfg.Repos, repoInfos)
 	for _, e := range skills {
 		repo := repoInfos[e.RepoName]
-		if e.Path == filepath.Join(reposDir, cache.RepoDirName(e.RepoName)) {
-			if slug, ok := githubRepoSlug(repo.URL); ok {
-				_, e.Name, _ = strings.Cut(slug, "/")
-			}
-		}
-		if !matchSkill(e, query, repoFilter) {
+		e, _, ok := scope.Skill(e)
+		if !ok || !matchSkill(e, query, repoFilter) {
 			continue
 		}
 		resp.Results = append(resp.Results, localSearchResult(e, repo, reposDir))
@@ -369,11 +373,6 @@ func (s *Server) handleSkillSearch(w http.ResponseWriter, r *http.Request) {
 	if config.IsOffline() {
 		resp.Warnings = append(resp.Warnings, "Offline mode: only synced repositories were searched.")
 		jsonResponse(w, resp)
-		return
-	}
-	cfg, _, err := loadProjectConfig(s.ProjectRoot())
-	if err != nil {
-		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
 		return
 	}
 	var repos []config.Repo
@@ -415,7 +414,6 @@ func localSearchResult(e cache.SkillEntry, repo cache.RepoInfo, reposDir string)
 		Stars:       repo.Stars,
 		Source:      "local",
 		RepoName:    e.RepoName,
-		Install:     e.Name,
 	}
 	rel, err := filepath.Rel(filepath.Join(reposDir, cache.RepoDirName(e.RepoName)), e.Path)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -432,6 +430,9 @@ func localSearchResult(e cache.SkillEntry, repo cache.RepoInfo, reposDir string)
 			res.FullName = slug + "/" + rel
 			res.Install = res.FullName
 		}
+	} else if repo.URL != "" && rel != "" {
+		// Other hosts use the verified project's alias, never the bare name.
+		res.Install = e.RepoName + "/" + e.Name
 	}
 	return res
 }
@@ -475,6 +476,13 @@ func searchConfiguredRepos(ctx context.Context, repos []config.Repo, keyword str
 					install = item.Name
 				}
 				browse := item.HTMLURL
+				if o.repo.Type == "registry" {
+					install = registryInstallRef(browse)
+					if install == "" {
+						warnings = append(warnings, fmt.Sprintf("%s: skipped %q (invalid skill URL)", o.repo.Name, item.Name))
+						continue
+					}
+				}
 				if o.repo.Type == "dir" {
 					browse = githubBrowseURL(item.FullName, false)
 					if item.Path == "" && browse != "" {
@@ -506,11 +514,11 @@ func searchRepo(r config.Repo, keyword string) ([]github.Repository, error) {
 	case "topic":
 		return github.SearchTopic(r.URL, keyword)
 	case "dir":
-		parts := strings.Split(r.URL, "/")
-		if len(parts) < 2 {
-			return nil, fmt.Errorf("invalid repository URL %q", r.URL)
+		spec, err := repository.RepoSpec(r)
+		if err != nil || !spec.IsGitHub() {
+			return nil, fmt.Errorf("remote search requires a GitHub repository, sync this source to search locally")
 		}
-		found, err := github.SearchDir(parts[0], parts[1], strings.Join(parts[2:], "/"))
+		found, err := github.SearchDir(spec.Owner, spec.Repo, spec.Subdir)
 		if err != nil || keyword == "" {
 			return found, err
 		}
@@ -731,25 +739,24 @@ type FileNode struct {
 	Children []*FileNode `json:"children,omitempty"`
 }
 
-// lookupInstalledSkill validates the skill name and returns its real path,
-// writing an error response and returning false on failure.
-func (s *Server) lookupInstalledSkill(w http.ResponseWriter, name string) (string, bool) {
+// lookupInstalledSkill validates the skill name and returns its real path
+// and project config. On failure it writes an error and returns a nil config.
+func lookupInstalledSkill(w http.ResponseWriter, root, name string) (string, *config.Config) {
 	if err := validateSkillName(name); err != nil {
 		jsonError(w, "Invalid skill name", http.StatusBadRequest)
-		return "", false
+		return "", nil
 	}
-	root := s.ProjectRoot()
 	cfg, _, err := loadProjectConfig(root)
 	if err != nil {
 		jsonError(w, "Failed to load configuration (ask.yaml)", http.StatusInternalServerError)
-		return "", false
+		return "", nil
 	}
 	skillPath, err := findSkillPath(root, cfg, name)
 	if err != nil {
 		jsonError(w, "Skill not found", http.StatusNotFound)
-		return "", false
+		return "", nil
 	}
-	return skillPath, true
+	return skillPath, cfg
 }
 
 // resolveSkillFile resolves a path relative to a skill directory, following
@@ -785,8 +792,8 @@ func (s *Server) handleSkillFiles(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Skill name is required", http.StatusBadRequest)
 		return
 	}
-	skillPath, ok := s.lookupInstalledSkill(w, skillName)
-	if !ok {
+	skillPath, cfg := lookupInstalledSkill(w, s.ProjectRoot(), skillName)
+	if cfg == nil {
 		return
 	}
 
@@ -909,8 +916,9 @@ func (s *Server) handleSkillReadme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	skillPath, ok := s.lookupInstalledSkill(w, r.URL.Query().Get("name"))
-	if !ok {
+	root, name := s.ProjectRoot(), r.URL.Query().Get("name")
+	skillPath, cfg := lookupInstalledSkill(w, root, name)
+	if cfg == nil {
 		return
 	}
 
@@ -939,5 +947,19 @@ func (s *Server) handleSkillReadme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jsonResponse(w, map[string]string{"content": string(content)})
+	// findSkillPath may have found a global skill. Never attribute it to
+	// a same-named lock entry from the open project.
+	globalDir, err := config.GetGlobalSkillsDir()
+	global := err == nil && skillPath == realPath(filepath.Join(globalDir, name))
+	var lock *config.LockFile
+	if global {
+		cfg, _ = config.LoadGlobalConfig()
+		lock, _ = config.LoadGlobalLockFile()
+	} else {
+		lock = loadProjectLock(root)
+	}
+	jsonResponse(w, struct {
+		Content string `json:"content"`
+		repository.Provenance
+	}{string(content), repository.InspectSource(skillPath, name, lock, cfg, global)})
 }

@@ -57,6 +57,8 @@ ask search pdf --remote          # Query configured remote sources
 ask search mcp --min-stars 100 --json
 ```
 
+Local search and install completions use the configured sources and their selected directories. If a cache has no recorded origin, sync the repository before installing from its results. Typing a bare name still consults the shared index. Use a full URL to specify the source.
+
 By default, ASK searches the local cache, running `ask repo sync` on first use if the index is missing. If there are no matches, it queries up to five remote sources in parallel. Caches older than three days refresh in the background. With `--local` or `--offline`, even an empty or stale cache stays offline. Run `ask repo sync` when online to refresh it. Neither option can be combined with `--remote`.
 
 Exact names rank first, followed by prefixes, other name matches and remaining matches. Within each group, higher GitHub star counts rank first. Use `--min-stars` to set a minimum.
@@ -249,6 +251,7 @@ ask skill info <skill> --json
 
 **Output includes:**
 - Metadata from `SKILL.md` (name, description, version, author, license, tags, dependencies)
+- `source_kind` distinguishes Git, local imports and unknown origins. When available, `source_url` opens the GitHub `SKILL.md` at the locked commit. The `verified` field is `ok`, `modified` or `unknown`. A match confirms consistency with the local lock only.
 - Provenance from `ask.lock`: source, ref, commit and integrity hash
 - Verification: whether the installed files still match the locked hash (`ask lock-install --force` restores modified files)
 
@@ -571,6 +574,8 @@ ask repo sync anthropics   # One repository
 Diagnose and report on ASK installation health.
 
 ```bash
+ask doctor --project              # Preview project suggestions
+ask doctor --project=CLAUDE.md --json
 ask doctor           # Run all health checks
 ask doctor --json    # JSON output
 ```
@@ -578,7 +583,9 @@ ask doctor --json    # JSON output
 **Flags:**
 - `--json`: Output results in JSON format
 
-Checks configuration files (`ask.yaml`, `ask.lock`), skills directories and installed skills, the repository cache, system dependencies (git) and agent directories. Exits 1 when a check fails, with or without `--json`.
+With `--project`, ASK only reviews the local project. It picks the first existing root guide in this order: `AGENTS.md`, `AGENT.md`, `CLAUDE.md`, `GEMINI.md`. Select one explicitly using the equals form. Without a guide it previews a new `AGENTS.md`. JSON includes `target`, `findings` and `markdown`. The review runs no scripts, makes no network requests and writes no files. It recognizes common Make, Node.js, Go, pytest and Cargo entry points. Review custom tasks and generated paths manually.
+
+Without `--project`, ASK checks configuration files (`ask.yaml`, `ask.lock`), skills directories and installed skills, the repository cache, system dependencies (git) and agent directories. Exits 1 when a check fails, with or without `--json`.
 
 ---
 

@@ -40,6 +40,7 @@ ASK 是一个用于管理 AI Agent 技能的命令行工具，类似于 Homebrew
 | `ask repo remove <name>` | 移除来源 | ✅ |
 | `ask repo sync [repo-name]` | 同步仓库到本地缓存 | ✅ |
 | **系统命令** | | |
+| `ask doctor --project` | 本地检查指南与项目结构，网页和桌面版可预览后创建或追加 | ✅ |
 | `ask doctor` | 诊断并报告 ASK 健康状态 | ✅ |
 | `ask serve [path]` | 启动 Web UI 服务器 | ✅ |
 | `ask gui` | 启动桌面 UI（仅 desktop 构建） | ✅ |

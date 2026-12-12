@@ -50,6 +50,10 @@ ask list
 
 Look for `Claude Code, Cursor` in the `AGENTS` column of the `pdf` row.
 
+**Help agents navigate your project.** Run `ask doctor --project` at the project root to spot stale paths and commands in your guide. Or open `ask serve` and choose **Review project** to preview and copy or append suggestions. This works even before you install a skill.
+
+[Review a project](docs/images/project-guide.png) · [Check a skill’s origin](docs/images/skill-detail.png)
+
 ## ✨ Key Features
 
 | Feature | Description |
@@ -223,6 +227,7 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 ### System Commands
 | Command | Description |
 | :--- | :--- |
+| `ask doctor --project` | Review agent instructions and project layout locally |
 | `ask doctor` | Diagnose and report on ASK health (config, skills, cache, system) |
 | `ask serve` | Start web UI for visual skill management |
 | `ask gui` | Launch the native desktop UI (desktop builds only; use `ask serve` otherwise) |
@@ -237,7 +242,7 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 
 ## 🌐 Skill Sources
 
-ASK comes pre-configured with trusted sources:
+ASK searches these sources by default. Use `ask skill info pdf` to inspect the recorded origin and compare local files with the lock before updating.
 
 | Source | Description |
 | :--- | :--- |

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -40,5 +41,16 @@ func TestAgentDetails(t *testing.T) {
 	}
 	if agentDetails(nil, false) != nil {
 		t.Error("no agents should omit agents_detail")
+	}
+}
+
+func TestE2E_ListRedactsLegacySources(t *testing.T) {
+	e := newE2E(t)
+	e.Write("ask.yaml", "version: '1.2'\nskills: [example]\nskills_info:\n  - name: example\n    url: https://user:private@github.com/example/repo.git?key=private\n")
+	for _, args := range [][]string{{"list"}, {"list", "--json"}} {
+		out := e.MustRun(0, args...).Stdout
+		if strings.Contains(out, "private") || !strings.Contains(out, "example/repo") {
+			t.Fatalf("unexpected list: %s", out)
+		}
 	}
 }

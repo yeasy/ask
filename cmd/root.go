@@ -39,7 +39,7 @@ Repository Commands (ask repo <command>):
   sync        Clone/update repos to local cache (~/.ask/repos/)
 
 System Commands:
-  doctor       Diagnose and report on ASK health
+  doctor       Check ASK health or review the project with --project
   serve        Start web UI for visual skill management
   gui          Launch the desktop UI (desktop builds only; else use serve)
   service      Manage background service (start|stop|status)
@@ -97,6 +97,9 @@ func runWelcome(cmd *cobra.Command, _ []string) {
 		hint("ask list"+suffix, "Show skills and connected agents")
 	}
 	hint("ask search pdf", "Find skills")
+	if !global {
+		hint("ask doctor --project", "Review agent instructions and project structure")
+	}
 	hint("ask serve", "Open the web UI")
 	hint("ask --help", "Show all commands")
 }
@@ -114,7 +117,7 @@ func installExample(cfg *config.Config, global bool) string {
 }
 
 // Version is the current version of the application
-const Version = "1.13.0"
+const Version = "1.14.0"
 
 // Top-level aliases (Docker-style)
 var installRootCmd = &cobra.Command{
@@ -217,6 +220,7 @@ func init() {
 	// Register top-level aliases
 	rootCmd.AddCommand(installRootCmd)
 	registerInstallFlags(installRootCmd)
+	installRootCmd.ValidArgsFunction = completeSkillNames
 
 	rootCmd.AddCommand(searchRootCmd)
 	registerSearchFlags(searchRootCmd)

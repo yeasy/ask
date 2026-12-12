@@ -493,6 +493,33 @@ func TestSearch_FallsBackToRemoteWithFilter(t *testing.T) {
 	}
 }
 
+func TestSearch_ConfiguredCacheUsesProjectAliases(t *testing.T) {
+	home := isolatedHome(t)
+	root := filepath.Join(home, "project")
+	cfg := config.Config{Version: "1.2", Repos: []config.Repo{{Name: "acme/tools", Type: "dir", URL: "acme/tools/skills"}}}
+	writeConfig(t, root, cfg)
+	dir := filepath.Join(home, ".ask", "repos")
+	for _, p := range []string{"acme-tools/skills/pdf", "acme-tools/other/sample", "removed/unrelated"} {
+		writeFile(t, filepath.Join(dir, p, "SKILL.md"), "# Skill")
+	}
+	s := newProjectServer(t, root)
+	calls := stubRemote(t, nil, nil)
+	for _, suffix := range []string{"", "?repo=acme%2Ftools"} {
+		resp := decodeSearch(t, getJSON(t, s.handleSkillSearch, "/api/skills/search"+suffix))
+		if resp.Source != "local" || len(resp.Results) != 1 || resp.Results[0].RepoName != "acme/tools" ||
+			resp.Results[0].Name != "pdf" || resp.Results[0].Install != "" || len(*calls) != 0 {
+			t.Fatalf("a configured source should be searchable even without index.json: %+v, calls=%v", resp, *calls)
+		}
+	}
+	// A reused snapshot must not retain the source after it is removed.
+	cfg.Repos = nil
+	writeConfig(t, root, cfg)
+	resp := decodeSearch(t, getJSON(t, s.handleSkillSearch, "/api/skills/search?repo=acme%2Ftools"))
+	if len(resp.Results) != 0 || len(*calls) != 0 {
+		t.Fatalf("removed source still searched: %+v, calls=%v", resp, *calls)
+	}
+}
+
 func TestSearch_RemoteFailureIsAWarningNotAnError(t *testing.T) {
 	s := searchServer(t)
 	stubRemote(t, nil, []string{"featured: network unreachable"})

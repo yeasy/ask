@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/repository"
 	"github.com/yeasy/ask/internal/skill"
 	"github.com/yeasy/ask/internal/ui"
 )
@@ -308,7 +309,7 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 	}
 	itemFor := func(name, desc, url, path string) SkillListItem {
 		agents := detectSkillAgents(name, global)
-		item := SkillListItem{Name: name, Description: desc, URL: url, Scope: scope, Agents: agents, AgentsDetail: agentDetails(agents, global)}
+		item := SkillListItem{Name: name, Description: desc, Scope: scope, Agents: agents, AgentsDetail: agentDetails(agents, global)}
 		if e, ok := locked[name]; ok {
 			item.Ref, item.Commit = e.Ref, e.Commit
 			item.Version = versionLabelFor(e)
@@ -317,11 +318,9 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 			} else if path == "" {
 				path = e.Path
 			}
-			if item.URL == "" {
-				item.URL = e.URL
-			}
 		}
-		item.Source = sourceLabel(url, path)
+		item.URL = repository.PublicSource(url)
+		item.Source = sourceLabel(item.URL, path)
 		return item
 	}
 

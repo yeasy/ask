@@ -9,8 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
-	"github.com/yeasy/ask/internal/filesystem"
+	"github.com/yeasy/ask/internal/repository"
 	"github.com/yeasy/ask/internal/skill"
+	"github.com/yeasy/ask/internal/ui"
 )
 
 // infoCmd represents the info command
@@ -18,20 +19,13 @@ var infoCmd = &cobra.Command{
 	Use:   "info [skill-name]",
 	Short: "Show detailed information about a skill",
 	Long: `Display detailed metadata about an installed skill.
-Reads from the SKILL.md file if available.
+Show the recorded source and compare installed files with ask.lock offline.
 Use --global to check global skills.`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		global, _ := cmd.Flags().GetBool("global")
 		jsonOutput, _ := cmd.Flags().GetBool("json")
 		skillName := args[0]
-
-		// Ensure project is initialized for non-global operations
-		if !global {
-			if !ensureInitialized() {
-				return
-			}
-		}
 
 		if err := config.ValidateSkillName(skillName); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -70,12 +64,7 @@ Use --global to check global skills.`,
 			Scope        string   `json:"scope"`
 			Files        []string `json:"files,omitempty"`
 			Agents       []string `json:"agents,omitempty"` // agent keys whose skills directory holds the skill
-			Source       string   `json:"source,omitempty"`
-			Ref          string   `json:"ref,omitempty"`
-			Commit       string   `json:"commit,omitempty"`
-			Integrity    string   `json:"integrity,omitempty"`
-			// Verified is "ok", "modified" or "unknown" (no hash in ask.lock).
-			Verified string `json:"verified,omitempty"`
+			repository.Provenance
 		}
 
 		info := SkillInfo{
@@ -101,25 +90,9 @@ Use --global to check global skills.`,
 			}
 		}
 
-		// Provenance from ask.lock, and verification of the installed files.
-		if lf, lerr := config.LoadLockFileByScope(global); lerr == nil {
-			if e := lf.GetEntry(skillName); e != nil {
-				info.Source = e.URL
-				if e.Path != "" {
-					info.Source = strings.TrimSuffix(e.URL, ".git") + "/" + e.Path
-				}
-				info.Ref, info.Commit, info.Integrity = e.Ref, e.Commit, e.Integrity
-				info.Verified = "unknown"
-				if e.Integrity != "" {
-					if h, herr := filesystem.HashDir(skillPath); herr == nil && h == e.Integrity {
-						info.Verified = "ok"
-					} else {
-						info.Verified = "modified"
-					}
-				}
-			}
-		}
-
+		lock, _ := config.LoadLockFileByScope(global)
+		cfg, _ := config.LoadConfigByScope(global)
+		info.Provenance = repository.InspectSource(skillPath, skillName, lock, cfg, global)
 		info.Agents = detectSkillAgents(skillName, global)
 
 		// List files in skill directory
@@ -176,24 +149,31 @@ Use --global to check global skills.`,
 			fmt.Printf("  Agents:      %s\n", strings.Join(config.DisplayNames(agents), ", "))
 		}
 
-		if info.Source != "" {
-			fmt.Println()
-			fmt.Printf("  Source:      %s\n", info.Source)
-			if info.Ref != "" {
-				fmt.Printf("  Ref:         %s\n", info.Ref)
-			}
-			if info.Commit != "" {
-				fmt.Printf("  Commit:      %s\n", info.Commit)
-			}
-			if info.Integrity != "" {
-				fmt.Printf("  Integrity:   %s\n", info.Integrity)
-			}
-			switch info.Verified {
-			case "ok":
-				fmt.Println("  Verified:    files match ask.lock")
-			case "modified":
-				fmt.Println("  Verified:    files DIFFER from ask.lock (modified locally; `ask lock-install --force` discards the changes)")
-			}
+		fmt.Println()
+		if info.Source == "" {
+			fmt.Println("  Source:      unknown")
+		} else {
+			fmt.Printf("  Source:      %s (%s, %s)\n", ui.Sanitize(info.Source), info.SourceKind, info.SourceRecord)
+		}
+		if info.Ref != "" {
+			fmt.Printf("  Ref:         %s\n", ui.Sanitize(info.Ref))
+		}
+		if info.Commit != "" {
+			fmt.Printf("  Commit:      %s\n", info.Commit)
+		}
+		if info.SourceURL != "" {
+			fmt.Printf("  Upstream:    %s\n", info.SourceURL)
+		}
+		if info.Integrity != "" {
+			fmt.Printf("  Integrity:   %s\n", info.Integrity)
+		}
+		switch info.Verified {
+		case "ok":
+			fmt.Println("  Verified:    files match ask.lock")
+		case "modified":
+			fmt.Println("  Verified:    files DIFFER from ask.lock. Review local edits before reinstalling.")
+		default:
+			fmt.Println("  Verified:    unknown (no usable ask.lock hash or files could not be read)")
 		}
 
 		fmt.Println()

@@ -57,6 +57,8 @@ ask search pdf --remote          # 查询配置的远程来源
 ask search mcp --min-stars 100 --json
 ```
 
+本地搜索和安装补全只使用当前配置的来源及其指定目录。缺少来源记录时可以查看缓存，先同步对应仓库再从结果安装。手动按裸名安装仍会查询共享索引，需要指定来源时请使用完整地址。
+
 默认先查本地缓存，首次使用且没有索引时会运行 `ask repo sync`。没有匹配时再查询远程来源，最多并行查询 5 个。缓存超过三天时，ASK 会在后台刷新。`--local` 或 `--offline` 只读缓存，即使缓存为空或已过期也不会联网。需要刷新时，在联网后运行 `ask repo sync`。`--remote` 不能与这两个选项同时使用。
 
 结果按名称完全匹配、前缀匹配、包含关键词、其他匹配的顺序排列。同一组内优先显示 GitHub 星标较多的技能。`--min-stars` 可指定最低星标数。
@@ -249,6 +251,7 @@ ask skill info <skill> --json
 
 **输出内容：**
 - `SKILL.md` 中的元数据（名称、描述、版本、作者、许可证、标签、依赖）
+- `source_kind` 区分 Git 仓库、本地导入和未知来源。可确定 GitHub 提交时，`source_url` 指向该提交的 `SKILL.md`。`verified` 为 `ok`、`modified` 或 `unknown`。校验依据是本地锁文件，无法据此判断作者身份。
 - 来自 `ask.lock` 的来源信息：来源、ref、提交和完整性哈希
 - 校验结果：已安装文件是否仍与锁定的哈希一致（被修改的文件可用 `ask lock-install --force` 恢复）
 
@@ -571,6 +574,8 @@ ask repo sync anthropics   # 单个仓库
 诊断并报告 ASK 的健康状况。
 
 ```bash
+ask doctor --project              # 只预览项目建议
+ask doctor --project=CLAUDE.md --json
 ask doctor           # 运行所有健康检查
 ask doctor --json    # JSON 输出
 ```
@@ -578,7 +583,9 @@ ask doctor --json    # JSON 输出
 **参数：**
 - `--json`：以 JSON 格式输出结果
 
-检查配置文件（`ask.yaml`、`ask.lock`）、技能目录与已安装技能、仓库缓存、系统依赖（git）以及 Agent 目录。有检查失败时以 1 退出，无论是否使用 `--json`。
+使用 `--project` 时，只做本地项目检查，按 `AGENTS.md`、`AGENT.md`、`CLAUDE.md`、`GEMINI.md` 的顺序选择根目录已有的第一份指南，也可用等号指定其中一份。缺少指南时预览新建 `AGENTS.md` 的内容。JSON 中的 `target`、`findings`、`markdown` 分别表示目标、诊断和可补充的片段。检查不会运行脚本、联网或改写文件。可识别 Make、Node.js、Go、pytest 和 Cargo 的常见入口。自定义任务和动态生成的路径需要自行核对。
+
+不加 `--project` 时，ASK 会检查配置文件（`ask.yaml`、`ask.lock`）、技能目录与已安装技能、仓库缓存、系统依赖（git）以及 Agent 目录。有检查失败时以 1 退出，无论是否使用 `--json`。
 
 ---
 

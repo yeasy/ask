@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-12
+
+### Added
+- Review local agent guides and project structure with `ask doctor --project` or **Review project** on the dashboard. Find broken links and missing scripts by line number. Preview suggested commands and directories locally, then copy them or explicitly create or append to a guide in the UI.
+- Skill details and `ask skill info` show the recorded source, a link to the locked GitHub file when available, and whether local files match the lock.
+
+### Changed
+- The dashboard puts the current project and its skill counts together. Project review shows findings alongside the proposed addition on wider screens.
+- Local discovery and installation completions respect configured sources and subdirectories. Sync an unverified cache before installing from its results.
+
+### Fixed
+- Featured skills install from their actual repository and revision. Large repositories such as OpenClaw can be searched under their configured subdirectory without fetching the entire tree.
+- Inspecting an unmanaged skill no longer initializes a project. Unreadable skills report unknown integrity. Skill listings omit credentials and query parameters from recorded URLs.
+
 ## [1.13.0] - 2026-12-12
 
 ### Added
@@ -862,7 +876,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/yeasy/ask/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/yeasy/ask/compare/v1.12.4...v1.13.0
 [1.12.4]: https://github.com/yeasy/ask/compare/v1.12.3...v1.12.4
 [1.12.3]: https://github.com/yeasy/ask/compare/v1.12.2...v1.12.3

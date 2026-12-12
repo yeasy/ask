@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -104,4 +105,26 @@ func TestDoctorReportStructure(t *testing.T) {
 	assert.Len(t, report.Results, 1)
 	assert.Equal(t, 1, report.Summary.TotalChecks)
 	assert.Equal(t, 1, report.Summary.PassedChecks)
+}
+
+func TestE2E_ProjectGuide(t *testing.T) {
+	e := newE2E(t)
+	e.Write("Makefile", "test:\n\t@echo never-run\n")
+	e2eContains(t, "guide", e.MustRun(0, "doctor", "--project").Stdout, "AGENTS.md", "make test")
+	if e2eExists(e.Path("AGENTS.md")) || e2eExists(e.Path("ask.yaml")) {
+		t.Fatal("doctor --project must be read-only")
+	}
+	e.Write("AGENTS.md", "# Private text\n")
+	out := e.MustRun(0, "doctor", "--project", "--json").Stdout
+	var report map[string]any
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, "AGENTS.md", report["target"])
+	assert.Equal(t, true, report["exists"])
+	assert.NotContains(t, out, "Private text")
+	assert.Contains(t, out, "make test")
+	e.Write("CLAUDE.md", "Run `make test`.\n")
+	e2eContains(t, "guide selection", e.MustRun(0, "doctor", "--project=CLAUDE.md").Stdout, "CLAUDE.md", "No changes suggested.")
+	e.MustRun(1, "doctor", "--project=../notes.md")
 }

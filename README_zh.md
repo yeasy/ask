@@ -50,6 +50,10 @@ ask list
 
 在 `pdf` 这一行，`AGENTS` 列会显示 `Claude Code, Cursor`。
 
+**让智能体了解当前项目。** 在项目根目录运行 `ask doctor --project`，找出指南里已经失效的路径和命令。也可以打开 `ask serve`，点「检查项目」，核对建议后复制或追加到指定指南。无需先安装技能。
+
+[查看项目检查示例](docs/images/project-guide_zh.png) · [查看技能来源与本地改动](docs/images/skill-detail_zh.png)
+
 ## ✨ 核心特性
 
 | 特性 | 说明 |
@@ -223,6 +227,7 @@ jobs:
 ### 系统命令
 | 命令 | 说明 |
 | :--- | :--- |
+| `ask doctor --project` | 在本地检查智能体指南和项目结构，预览建议 |
 | `ask doctor` | 诊断并报告 ASK 健康状态（配置、技能、缓存、系统） |
 | `ask serve` | 启动 Web 管理界面 |
 | `ask gui` | 启动桌面 UI（仅 desktop 构建；其余情况请用 `ask serve`） |
@@ -237,7 +242,7 @@ jobs:
 
 ## 🌐 技能来源
 
-ASK 默认内置了以下受信源：
+ASK 默认从以下来源查找技能。更新前可以用 `ask skill info pdf` 核对来源，并检查本地文件与锁定版本是否一致。
 
 | 来源 | 说明 |
 | :--- | :--- |

@@ -80,7 +80,16 @@ func TestE2E_SearchResults(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	e.Write("ask.yaml", "version: '1.2'\nskills: [pdf]\nskills_info:\n  - name: pdf\n    url: https://github.com/acme/root-skill.git\n    path: b/pdf\n")
+	e.Write("ask.yaml", `version: '1.2'
+repos:
+  - {name: one, type: dir, url: acme/root-skill}
+  - {name: two, type: dir, url: acme/two}
+skills: [pdf]
+skills_info:
+  - name: pdf
+    url: https://github.com/acme/root-skill.git
+    path: b/pdf
+`)
 	r := e.MustRun(0, "skill", "search", "PDF", "--local", "--json")
 	var rows []struct {
 		Name       string
@@ -109,6 +118,45 @@ func TestE2E_SearchResults(t *testing.T) {
 	for _, s := range []string{"ask install github.com/acme/two/pdf", "github.com/acme/root-skill/a/pdf", "github.com/acme/root-skill/b/pdf"} {
 		if !strings.Contains(r.Stdout, s) {
 			t.Errorf("missing %q: %s", s, r)
+		}
+	}
+}
+
+func TestE2E_SearchConfiguredCache(t *testing.T) {
+	e := newE2E(t)
+	e.Write("ask.yaml", `version: '1.2'
+repos:
+  - {name: acme/tools, type: dir, url: acme/tools/skills}
+  - {name: changed, type: dir, url: acme/new}
+disabled_default_repos: [anthropics]
+`)
+	for _, p := range []string{"acme-tools/skills/pdf", "acme-tools/skills-old/sample", "anthropics/skills/docx", "removed/old", "changed/unrelated"} {
+		e2eWriteFile(t, filepath.Join(cache.GetReposCacheDir(), p, "SKILL.md"), "# Skill")
+	}
+	r := e.MustRun(0, "search", "pdf", "--local", "--json")
+	var preview []searchRow
+	if err := json.Unmarshal([]byte(r.Stdout), &preview); err != nil || len(preview) != 1 || preview[0].InstallRef != "" {
+		t.Fatalf("a cached skill without an origin must be browse-only: %v, %s", err, r)
+	}
+	if got, _ := completeSkillNames(installCmd, nil, ""); len(got) != 0 {
+		t.Errorf("unexpected install suggestions without an origin: %v", got)
+	}
+	e2eWriteFile(t, filepath.Join(cache.GetReposCacheDir(), "index.json"), `[
+		{"name":"acme-tools","url":"https://github.com/Acme/tools.git"},
+		{"name":"changed","url":"https://github.com/acme/old.git"}
+	]`)
+	for _, mode := range []string{"--offline", "--local"} {
+		r := e.MustRun(0, "search", mode, "--json")
+		var rows []searchRow
+		if err := json.Unmarshal([]byte(r.Stdout), &rows); err != nil || len(rows) != 1 ||
+			rows[0].Source != "acme/tools" || rows[0].InstallRef != "github.com/Acme/tools/skills/pdf" {
+			t.Fatalf("search must use the configured directory and alias: %v, %s", err, r)
+		}
+	}
+	for prefix, want := range map[string]string{"": "pdf acme/tools/pdf", "acme/to": "acme/tools/pdf"} {
+		got, _ := completeSkillNames(installCmd, nil, prefix)
+		if strings.Join(got, " ") != want {
+			t.Errorf("completion for %q = %v, want %s", prefix, got, want)
 		}
 	}
 }

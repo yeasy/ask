@@ -375,13 +375,16 @@ func validateSkillsRepo(spec github.Spec, private bool) (string, error) {
 		return spec.Subdir, nil
 	}
 
-	dirs, err := github.ListSkillDirs(ctx, spec.Owner, spec.Repo, "")
+	dirs, err := github.ListSkillDirsUnder(ctx, spec.Owner, spec.Repo, spec.Ref, spec.Subdir)
 	if err != nil {
 		var rl *github.RateLimitError
 		if errors.As(err, &rl) {
 			return "", err
 		}
 		if github.IsNotFound(err) {
+			if spec.Subdir != "" {
+				return "", fmt.Errorf("repository or directory %s/%s was not found on GitHub (check the path and repository access)", spec.Slug(), spec.Subdir)
+			}
 			return "", fmt.Errorf("repository %s was not found on GitHub (check the name; for private repositories set GITHUB_TOKEN or run `gh auth login`)", spec.Slug())
 		}
 		return "", fmt.Errorf("could not inspect %s: %w", spec.Slug(), err)

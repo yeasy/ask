@@ -76,7 +76,7 @@ func runSearch(cmd *cobra.Command, args []string) {
 
 	var repos []github.Repository
 	if !forceRemote {
-		repos, err = searchCache(keyword, localOnly)
+		repos, err = searchCache(cfg, keyword, localOnly)
 		if err != nil {
 			ui.Warn("Cannot search local cache: " + ui.Sanitize(err.Error()))
 		}
@@ -107,7 +107,7 @@ func runSearch(cmd *cobra.Command, args []string) {
 	displaySearchResults(rows, keyword == "" && !forceLocal && !forceRemote, global)
 }
 
-func searchCache(keyword string, localOnly bool) ([]github.Repository, error) {
+func searchCache(cfg *config.Config, keyword string, localOnly bool) ([]github.Repository, error) {
 	rc, err := cache.NewReposCache()
 	if err != nil {
 		return nil, err
@@ -128,22 +128,22 @@ func searchCache(keyword string, localOnly bool) ([]github.Repository, error) {
 		}
 		// A partial sync still leaves searchable repositories.
 		infos, _ = rc.LoadIndex()
-	} else if !localOnly {
-		for _, info := range infos {
-			if time.Since(info.LastSyncedAt) > cacheStalenessThreshold {
-				ui.Debug("Cache is stale, refreshing in the background...")
-				startBackgroundSync()
-				break
-			}
-		}
 	}
 
 	index := make(map[string]cache.RepoInfo, len(infos))
 	for _, info := range infos {
 		index[info.Name] = info
 	}
-	// A root skill is stored under the cache alias. Match it by its
-	// installable repository name after resolving that alias below.
+	scope := repository.NewCacheScope(cfg.Repos, index)
+	if !localOnly {
+		for dir := range scope {
+			if info, ok := index[dir]; ok && time.Since(info.LastSyncedAt) > cacheStalenessThreshold {
+				ui.Debug("Cache is stale, refreshing in the background...")
+				startBackgroundSync()
+				break
+			}
+		}
+	}
 	skills, err := rc.SearchSkills("")
 	if err != nil {
 		return nil, err
@@ -152,22 +152,13 @@ func searchCache(keyword string, localOnly bool) ([]github.Repository, error) {
 	kw := strings.ToLower(keyword)
 	for _, skill := range skills {
 		info := index[skill.RepoName]
-		rel, err := filepath.Rel(rc.RepoPath(skill.RepoName), skill.Path)
-		if err != nil {
-			return nil, err
-		}
-		if rel == "." {
-			rel = ""
-			if spec, err := github.ParseSpec(info.URL); err == nil {
-				skill.Name = spec.Repo
-			}
-		}
-		if !matchesSearchKeyword(skill.Name, skill.Description, kw) {
+		skill, rel, ok := scope.Skill(skill)
+		if !ok || !matchesSearchKeyword(skill.Name, skill.Description, kw) {
 			continue
 		}
 		repos = append(repos, github.Repository{
 			Name: skill.Name, Description: skill.Description, Source: skill.RepoName,
-			CloneURL: info.URL, Path: filepath.ToSlash(rel), StargazersCount: info.Stars,
+			CloneURL: info.URL, Path: rel, StargazersCount: info.Stars,
 		})
 	}
 	return repos, nil

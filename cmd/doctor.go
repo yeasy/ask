@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
+	"github.com/yeasy/ask/internal/projectguide"
 	"github.com/yeasy/ask/internal/skill"
 )
 
@@ -50,7 +51,7 @@ type DoctorSummary struct {
 // doctorCmd represents the doctor command
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
-	Short: "Diagnose and report on ASK health",
+	Short: "Check ASK health or review agent instructions and project structure",
 	Long: `Run health checks on your ASK installation and project configuration.
 
 This command validates:
@@ -60,18 +61,46 @@ This command validates:
 - System dependencies (git)
 - Agent directory detection`,
 	Example: `  ask doctor           # Run all health checks
-  ask doctor --json    # Output results in JSON format`,
-	Run: runDoctor,
+  ask doctor --json    # Output results in JSON format
+  ask doctor --project # Review project structure and preview guide additions
+  ask doctor --project=CLAUDE.md # Select an existing guide`,
+	RunE: runDoctor,
 }
 
 var doctorJSON bool
 
 func init() {
 	rootCmd.AddCommand(doctorCmd)
+	doctorCmd.Flags().String("project", "", "review project structure and an optional guide without writing files")
+	doctorCmd.Flags().Lookup("project").NoOptDefVal = "auto"
 	doctorCmd.Flags().BoolVar(&doctorJSON, "json", false, "output results in JSON format")
 }
 
-func runDoctor(_ *cobra.Command, _ []string) {
+func runDoctor(cmd *cobra.Command, _ []string) error {
+	if target, _ := cmd.Flags().GetString("project"); target != "" {
+		if target == "auto" {
+			target = ""
+		}
+		guide, err := projectguide.AnalyzeFile(".", "en", target)
+		if err != nil {
+			return err
+		}
+		if doctorJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(guide)
+		}
+		fmt.Printf("Project review · %s\n", guide.Target)
+		for _, finding := range guide.Findings {
+			fmt.Printf("\n%s\n%s\n", finding.Title, finding.Detail)
+		}
+		if len(guide.Findings) == 0 && guide.Markdown == "" {
+			fmt.Println("No changes suggested.")
+		}
+		if guide.Markdown != "" {
+			fmt.Printf("\nSuggested additions for %s (preview only)\n\n%s", guide.Target, guide.Markdown)
+		}
+		return nil
+	}
+
 	report := DoctorReport{
 		Version: "1.0",
 		Results: []DoctorResult{},
@@ -109,11 +138,12 @@ func runDoctor(_ *cobra.Command, _ []string) {
 		if report.Summary.FailedChecks > 0 {
 			os.Exit(1)
 		}
-		return
+		return nil
 	}
 
 	// Text output
 	printDoctorReport(report)
+	return nil
 }
 
 func printDoctorReport(report DoctorReport) {

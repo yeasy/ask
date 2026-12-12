@@ -385,11 +385,12 @@ func (r *Resolver) resolveInRepo(ctx context.Context, repo config.Repo, skillNam
 	}
 	// 2. GitHub tree listing (one API call).
 	if spec.IsGitHub() && !config.IsOffline() {
-		list := r.ListSkillDirs
-		if list == nil {
-			list = github.ListSkillDirs
+		var dirs []string
+		if r.ListSkillDirs != nil {
+			dirs, err = r.ListSkillDirs(ctx, spec.Owner, spec.Repo, ref)
+		} else {
+			dirs, err = github.ListSkillDirsUnder(ctx, spec.Owner, spec.Repo, ref, base)
 		}
-		dirs, err := list(ctx, spec.Owner, spec.Repo, ref)
 		if err == nil {
 			p, err := pickSkillDir(dirs, base, skillName)
 			switch {

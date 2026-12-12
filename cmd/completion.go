@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
 )
 
@@ -78,30 +77,31 @@ func init() {
 
 // completeSkillNames provides completion for skill names from local cache
 // Used by: install command
-func completeSkillNames(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+func completeSkillNames(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	var suggestions []string
 
-	// Try to get skills from local cache
-	reposCache, err := cache.NewReposCache()
+	global, _ := cmd.Flags().GetBool("global")
+	cfg, err := config.LoadConfigByScope(global)
 	if err != nil {
-		return nil, cobra.ShellCompDirectiveNoFileComp
+		def := config.DefaultConfig()
+		cfg = &def
 	}
-
-	// Search all cached repos
-	skills, err := reposCache.SearchSkills("")
+	skills, err := searchCache(cfg, "", true)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
 	toCompleteLower := strings.ToLower(toComplete)
 	for _, skill := range skills {
-		if toComplete == "" || strings.HasPrefix(strings.ToLower(skill.Name), toCompleteLower) {
-			// Add both plain name and repo/name format
+		if skill.CloneURL == "" {
+			continue // A cache without an origin is browse-only until synced.
+		}
+		if strings.HasPrefix(strings.ToLower(skill.Name), toCompleteLower) {
 			suggestions = append(suggestions, skill.Name)
-			fullName := skill.RepoName + "/" + skill.Name
-			if toComplete == "" || strings.HasPrefix(strings.ToLower(fullName), toCompleteLower) {
-				suggestions = append(suggestions, fullName)
-			}
+		}
+		fullName := skill.Source + "/" + skill.Name
+		if strings.HasPrefix(strings.ToLower(fullName), toCompleteLower) {
+			suggestions = append(suggestions, fullName)
 		}
 	}
 

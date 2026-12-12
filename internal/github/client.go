@@ -288,8 +288,18 @@ type treeResponse struct {
 // SKILL.md file, using a single git-trees API call. ref may be empty (default
 // branch). The result is sorted.
 func ListSkillDirs(ctx context.Context, owner, repo, ref string) ([]string, error) {
+	return ListSkillDirsUnder(ctx, owner, repo, ref, "")
+}
+
+// ListSkillDirsUnder asks for the Git tree at ref:subdir, so unrelated files
+// in a large repository cannot truncate the listing. Returned paths are still
+// relative to the repository root, including subdir itself if it is a skill.
+func ListSkillDirsUnder(ctx context.Context, owner, repo, ref, subdir string) ([]string, error) {
 	if ref == "" {
 		ref = "HEAD"
+	}
+	if subdir != "" {
+		ref += ":" + subdir
 	}
 	cacheKey := fmt.Sprintf("tree:%s/%s@%s", owner, repo, ref)
 	var cached []string
@@ -313,7 +323,7 @@ func ListSkillDirs(ctx context.Context, owner, repo, ref string) ([]string, erro
 		if e.Type != "blob" || !strings.EqualFold(path.Base(e.Path), "SKILL.md") {
 			continue
 		}
-		d := path.Dir(e.Path)
+		d := path.Dir(path.Join(subdir, e.Path))
 		if d == "." {
 			d = ""
 		}
@@ -342,19 +352,13 @@ func SearchDir(owner, repo, dirPath string) ([]Repository, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	all, err := ListSkillDirs(ctx, owner, repo, "")
+	all, err := ListSkillDirsUnder(ctx, owner, repo, "", dirPath)
 	if err != nil {
 		return nil, err
 	}
 	var dirs []string
 	for _, d := range all {
-		rel := d
-		if dirPath != "" {
-			if d != dirPath && !strings.HasPrefix(d, dirPath+"/") {
-				continue
-			}
-			rel = strings.TrimPrefix(strings.TrimPrefix(d, dirPath), "/")
-		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(d, dirPath), "/")
 		if rel != "" && strings.Count(rel, "/") >= maxSkillDepth {
 			continue
 		}

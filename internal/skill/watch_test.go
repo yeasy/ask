@@ -12,6 +12,73 @@ import (
 	"time"
 )
 
+const watchProbe = "ready.md"
+
+// WatchAndCheck has no startup signal. Wait for a real scan before making
+// the one change under test, so a missed creation cannot pass as a later write.
+func startTestWatch(t *testing.T, dir string) <-chan string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	events := make(chan string)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err := WatchAndCheck(ctx, dir, func(event string, _ *CheckResult, err error) {
+			if err != nil {
+				t.Errorf("watch callback for %q: %v", event, err)
+			}
+			select {
+			case events <- event:
+			case <-ctx.Done():
+			}
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("watch stopped: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	retry := time.NewTicker(3 * watchDebounce)
+	defer retry.Stop()
+	timeout := time.After(10 * time.Second)
+	for {
+		if err := os.WriteFile(filepath.Join(dir, watchProbe), []byte("ready"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case event := <-events:
+			// Windows may first report metadata changes on a fixture directory.
+			// Only the probe confirms that the root watch is active.
+			if event == watchProbe {
+				return events
+			}
+		case <-retry.C:
+		case <-done:
+			t.Fatal("watch stopped before startup")
+		case <-timeout:
+			t.Fatal("watch did not report the startup probe")
+		}
+	}
+}
+
+func waitForWatchEvent(t *testing.T, events <-chan string, want string) {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event == want {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("watch did not report %q", want)
+		}
+	}
+}
+
 func TestWatchAndCheck_DetectsChanges(t *testing.T) {
 	// Create a temporary skill directory
 	dir := t.TempDir()
@@ -38,46 +105,13 @@ A test skill.
 		t.Fatal(err)
 	}
 
-	var mu sync.Mutex
-	var events []string
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Start watching in a goroutine
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- WatchAndCheck(ctx, dir, func(event string, _ *CheckResult, _ error) {
-			mu.Lock()
-			defer mu.Unlock()
-			events = append(events, event)
-		})
-	}()
-
-	// Give the watcher time to initialize
-	time.Sleep(500 * time.Millisecond)
+	events := startTestWatch(t, dir)
 
 	// Modify a file to trigger the watch
 	if err := os.WriteFile(filepath.Join(promptDir, "main.md"), []byte("Modified content"), 0644); err != nil {
 		t.Fatal(err)
 	}
-
-	// Wait for debounce + processing
-	time.Sleep(1 * time.Second)
-
-	mu.Lock()
-	eventCount := len(events)
-	mu.Unlock()
-
-	if eventCount == 0 {
-		t.Error("expected at least one callback event after file modification")
-	}
-
-	// Cancel context to stop watcher goroutine
-	cancel()
-	if err := <-errCh; err != nil && !errors.Is(err, context.Canceled) {
-		t.Errorf("WatchAndCheck returned %v", err)
-	}
+	waitForWatchEvent(t, events, "prompts/main.md")
 }
 
 func TestWatchAndCheck_IgnoresGitDir(t *testing.T) {
@@ -101,41 +135,23 @@ A test skill.
 		t.Fatal(err)
 	}
 
-	var mu sync.Mutex
-	var events []string
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- WatchAndCheck(ctx, dir, func(event string, _ *CheckResult, _ error) {
-			mu.Lock()
-			defer mu.Unlock()
-			events = append(events, event)
-		})
-	}()
-
-	time.Sleep(500 * time.Millisecond)
+	events := startTestWatch(t, dir)
 
 	// Write to .git directory — should be ignored
 	if err := os.WriteFile(filepath.Join(gitDir, "index"), []byte("git data"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	time.Sleep(800 * time.Millisecond)
-
-	mu.Lock()
-	eventCount := len(events)
-	mu.Unlock()
-
-	if eventCount > 0 {
-		t.Errorf("expected no events for .git changes, got %d", eventCount)
-	}
-
-	cancel()
-	if err := <-errCh; err != nil && !errors.Is(err, context.Canceled) {
-		t.Errorf("WatchAndCheck returned %v", err)
+	timeout := time.After(3 * watchDebounce)
+	for {
+		select {
+		case event := <-events:
+			if event != watchProbe {
+				t.Fatalf("unexpected event for .git change: %q", event)
+			}
+		case <-timeout:
+			return
+		}
 	}
 }
 
@@ -154,42 +170,13 @@ A test skill.
 		t.Fatal(err)
 	}
 
-	var mu sync.Mutex
-	var events []string
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- WatchAndCheck(ctx, dir, func(event string, _ *CheckResult, _ error) {
-			mu.Lock()
-			defer mu.Unlock()
-			events = append(events, event)
-		})
-	}()
-
-	time.Sleep(500 * time.Millisecond)
+	events := startTestWatch(t, dir)
 
 	// Create a new file
 	if err := os.WriteFile(filepath.Join(dir, "new-prompt.md"), []byte("new content"), 0644); err != nil {
 		t.Fatal(err)
 	}
-
-	time.Sleep(1 * time.Second)
-
-	mu.Lock()
-	eventCount := len(events)
-	mu.Unlock()
-
-	if eventCount == 0 {
-		t.Error("expected at least one callback event for new file creation")
-	}
-
-	cancel()
-	if err := <-errCh; err != nil && !errors.Is(err, context.Canceled) {
-		t.Errorf("WatchAndCheck returned %v", err)
-	}
+	waitForWatchEvent(t, events, "new-prompt.md")
 }
 
 func TestWatchAndCheck_ContextCancellation(t *testing.T) {

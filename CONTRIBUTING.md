@@ -132,6 +132,8 @@ go test ./internal/config -v
 go test ./internal/config -run TestDefaultConfig -v
 ```
 
+Each platform reports Go statement coverage in the GitHub Actions run summary. Download the `coverage` artifact within seven days to open the Ubuntu report (`coverage.html`) or inspect the raw profile (`coverage.out`).
+
 ### Writing Tests
 
 - Place test files next to the code they test (`filename_test.go`)
@@ -299,7 +301,6 @@ The release workflow verifies that the tag matches `Version` and runs the tests 
 | Secret | Purpose |
 |--------|---------|
 | `GH_PAT` | Push access to `yeasy/homebrew-tap` (Homebrew casks) |
-| `CODECOV_TOKEN` | Optional, coverage upload |
 | `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY` | Optional, sign the macOS app with a Developer ID Application certificate (base64 `.p12`; identity like `Developer ID Application: Name (TEAMID)`) |
 | `NOTARY_KEY`, `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | Optional, notarize the signed macOS app (base64 App Store Connect API key `.p8`) |
 | `WINDOWS_CERT_PFX`, `WINDOWS_CERT_PASSWORD` | Optional, sign the Windows app (base64 code-signing `.pfx`) |

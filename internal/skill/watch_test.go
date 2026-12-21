@@ -50,10 +50,11 @@ func startTestWatch(t *testing.T, dir string) <-chan string {
 		}
 		select {
 		case event := <-events:
-			if event != watchProbe {
-				t.Fatalf("unexpected startup event %q", event)
+			// Windows may first report metadata changes on a fixture directory.
+			// Only the probe confirms that the root watch is active.
+			if event == watchProbe {
+				return events
 			}
-			return events
 		case <-retry.C:
 		case <-done:
 			t.Fatal("watch stopped before startup")

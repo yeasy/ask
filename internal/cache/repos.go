@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -121,6 +122,11 @@ func (c *ReposCache) lockPath(name string) string {
 	return filepath.Join(c.baseDir, ".locks", name+".lock")
 }
 
+// indexPatterns limits cached checkouts to the files discovery reads. Some
+// sources are applications whose full tree exceeds 1 GB; installs always
+// fetch the skill they need, never read it from this cache.
+var indexPatterns = []string{"[Ss][Kk][Ii][Ll][Ll].[Mm][Dd]"}
+
 // CloneOrPull clones a repo if not cached, or updates it to the remote's
 // default branch head. It is safe against concurrent ask processes (per-repo
 // file lock) and against interruption: new clones are made in a temporary
@@ -171,6 +177,9 @@ func updateCachedRepo(ctx context.Context, repoPath, repoURL string, creds *git.
 	if strings.TrimSpace(origin) != repoURL {
 		return fmt.Errorf("cached repository points at %s, not %s", strings.TrimSpace(origin), repoURL)
 	}
+	if !git.HasPatterns(ctx, repoPath, indexPatterns) {
+		return errors.New("cached repository is a full checkout from an older release")
+	}
 	if _, err := git.Run(ctx, repoPath, creds, "fetch", "--quiet", "--no-tags", "--depth", "1", "origin", "HEAD"); err != nil {
 		return err
 	}
@@ -189,7 +198,7 @@ func (c *ReposCache) freshClone(ctx context.Context, repoURL, name string, creds
 		return fmt.Errorf("create temp dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	if _, err := git.Fetch(ctx, git.FetchOptions{URL: repoURL, Dest: tmp, Auth: creds}); err != nil {
+	if _, err := git.Fetch(ctx, git.FetchOptions{URL: repoURL, Dest: tmp, Auth: creds, Patterns: indexPatterns}); err != nil {
 		return fmt.Errorf("clone %s: %w", repoURL, err)
 	}
 	return filesystem.ReplaceDir(tmp, filepath.Join(c.baseDir, name))

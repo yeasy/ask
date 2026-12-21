@@ -44,8 +44,8 @@ version: 1.0.0
 | `license` | string | 许可证标识（如 `MIT`） |
 | `tags` | list | 可搜索的标签 |
 | `compatibility` | string | 运行环境要求，最多 500 个字符 |
-| `allowed-tools` | list | 技能预期 Agent 使用的工具 |
-| `metadata` | map | 其他字符串键值对 |
+| `allowed-tools` | string 或 list | 技能预期 Agent 使用的工具，如 `Read Grep Bash(git:*)` |
+| `metadata` | map | 其他字符串键值对（可接受嵌套值，以 JSON 文本保留） |
 | `dependencies` | list | 技能需要的软件包或工具（仅供参考；`ask skill info` 会显示，ASK 不会安装） |
 
 ---

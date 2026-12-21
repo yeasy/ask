@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"
 	"github.com/yeasy/ask/internal/installer"
+	"golang.org/x/term"
 )
 
 // truncateStr truncates s to maxLen characters, appending "..." if truncated.
@@ -81,8 +82,8 @@ func interruptedCode(ctx context.Context) int {
 
 // stdinIsTerminal reports whether stdin is an interactive terminal.
 func stdinIsTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	// Not os.ModeCharDevice: /dev/null, the usual stdin in CI, has it too.
+	return term.IsTerminal(int(os.Stdin.Fd())) // #nosec G115 -- file descriptors are small
 }
 
 // confirmFunc returns an interactive yes/no prompt, or nil when stdin is not

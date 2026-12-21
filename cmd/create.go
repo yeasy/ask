@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,7 +25,8 @@ var createCmd = &cobra.Command{
 This will generate a SKILL.md and necessary subdirectories.
 
 In interactive mode (default), you'll be prompted for description,
-author, version, and compatible agents. Use --yes to skip prompts.`,
+author, version, and compatible agents. Use --yes to skip prompts.
+Without a terminal, the flags and defaults are used.`,
 	Example: `  # Interactive mode
   ask skill create my-skill
 
@@ -80,12 +82,17 @@ func runCreate(cmd *cobra.Command, args []string) {
 		data.Author = author
 	}
 
-	if !yes {
-		// Interactive mode
+	// Without a terminal (agents, CI) there is nobody to prompt: use the
+	// flags and defaults, as with --yes.
+	if !yes && stdinIsTerminal() {
 		err := runCreateInteractive(&data)
-		if err != nil {
-			fmt.Printf("Canceled.\n")
+		if errors.Is(err, huh.ErrUserAborted) {
+			fmt.Println("Canceled.")
 			return
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: cannot prompt for details: %v\n  Use --yes to create the skill with defaults.\n", err)
+			os.Exit(1)
 		}
 	}
 

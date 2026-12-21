@@ -63,7 +63,7 @@ ask list
 | **🛡️ 安全扫描** | [61 条有文档的规则](docs/security-rules_zh.md)，覆盖密钥泄漏、反弹 Shell、`curl \| sh`、数据外泄、提示词注入、隐藏 Unicode、伪装的二进制文件等。支持 SARIF 2.1.0、JSON、HTML 和 Markdown 报告，退出码明确，可作为可靠的 CI 门禁。 |
 | **🚦 信任门禁** | 每次安装都会针对即将安装的文件给出 A–F 评级。任何严重问题都意味着 F 级，而 F 级会被阻止。 |
 | **🔍 精选注册表** | 搜索 [官方注册表](https://github.com/yeasy/awesome-agent-skills)、GitHub 仓库和社区源。 |
-| **⚡ 极速体验** | 纯 Go 编写，每个仓库只做一次浅克隆、稀疏抓取，并行检查更新，除 git 外无运行时依赖。 |
+| **⚡ 极速体验** | 纯 Go 编写，每个仓库只做一次浅克隆、稀疏抓取，默认来源的本地搜索索引约 18 MB，并行检查更新，除 git 外无运行时依赖。 |
 | **🔌 离线与企业** | 离线模式、私有仓库与 GitHub Enterprise（令牌绝不落盘）、来源白名单、`require_lock` 以及审计报告。 |
 | **🌎 全局与本地** | 项目级 (`.agent/skills`) 和用户级 (`~/.ask/skills`) 隔离管理。 |
 | **🖥️ 桌面与 Web** | 精美 UI，支持 `ask serve` Web 服务器或 [Wails](https://wails.io) 原生桌面应用。 |
@@ -154,7 +154,7 @@ ask outdated           # 检查更新和本地改动
 ask update --dry-run   # 预览更新
 ```
 
-同名技能可通过 `SOURCE` 列区分。看到完整的 `github.com/…` 路径时，先核对来源，再把路径复制到 `ask install` 后面。单独使用技能名时，请先确认本地索引中只有一个匹配项。脚本可读取 `ask search mcp --json` 中的可选字段 `install_ref`。
+同名技能可通过 `SOURCE` 列区分。看到完整的 `github.com/…` 路径时，先核对来源，再把路径复制到 `ask install` 后面。单独使用技能名时，请先确认本地索引中只有一个匹配项。脚本可读取 `ask search mcp --json` 中的可选字段 `install_ref`。多个关键词不限顺序，默认显示前 20 项，加 `--limit 0` 显示全部。
 
 不指定 `--agent` 时，项目安装会链接到已启用和新检测到的智能体，跳过明确禁用的目标。换了电脑或加入已有项目后，运行 `ask install` 可按 `ask.lock` 恢复。运行 `ask update` 应用更新。
 
@@ -202,13 +202,13 @@ jobs:
 ### Skill 管理
 | 命令 | 说明 |
 | :--- | :--- |
-| `ask skill search [keyword]` | 优先搜索本地索引，显示匹配的技能来源 |
+| `ask skill search [keyword]` | 优先搜索本地索引，显示匹配的技能来源（`--limit`、`--min-stars`） |
 | `ask skill install <source>` | 安装 Skill（别名：`add`、`i`）；不带参数时按 `ask.lock` 恢复 |
 | `ask skill list` | 列出已安装的 Skill 及其版本、来源和 Agent |
 | `ask skill uninstall <name>` | 完全卸载 Skill（`--agent` 只取消某个 Agent 的链接） |
 | `ask skill update` | 更新 Skill（`--latest` 升级到更新的标签，`--dry-run` 预览） |
 | `ask skill outdated` | 显示 CURRENT / WANTED / LATEST 以及被本地修改的 Skill |
-| `ask skill info <name>` | 显示 Skill 元数据、来源与完整性状态 |
+| `ask skill info <name>` | （别名 `ask info`）显示 Skill 元数据、来源与完整性状态 |
 | `ask skill check <target>` | 安全扫描 + SKILL.md 格式验证（本地路径、项目或 `owner/repo[/path]`） |
 | `ask skill score <path>` | 计算 Skill 信任评分 |
 | `ask skill test <path>` | 运行 Skill 验证检查 |
@@ -222,7 +222,7 @@ jobs:
 | `ask repo list` | 显示已配置的仓库 |
 | `ask repo add <owner/repo\|URL>` | 添加自定义 Skill 源（`--name`、`--private`、`--sync`） |
 | `ask repo remove <name>` | 移除仓库 |
-| `ask repo sync` | 同步仓库到本地缓存 (`~/.ask/repos`) |
+| `ask repo sync` | 下载或更新本地搜索索引（`~/.ask/repos`，只含 `SKILL.md`） |
 
 ### 系统命令
 | 命令 | 说明 |

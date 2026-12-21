@@ -145,6 +145,14 @@ var listRootCmd = &cobra.Command{
 	Run:   runList,
 }
 
+var infoRootCmd = &cobra.Command{
+	Use:   infoCmd.Use,
+	Short: "Show detailed skill information (alias for 'skill info')",
+	Long:  infoCmd.Long + "\n\nThis is a shortcut for 'ask skill info'.",
+	Args:  infoCmd.Args,
+	Run:   infoCmd.Run,
+}
+
 var uninstallRootCmd = &cobra.Command{
 	Use:     "uninstall [skill-name]",
 	Short:   "Uninstall a skill (alias for 'skill uninstall')",
@@ -227,6 +235,10 @@ func init() {
 
 	rootCmd.AddCommand(listRootCmd)
 	registerListFlags(listRootCmd)
+
+	rootCmd.AddCommand(infoRootCmd)
+	registerInfoFlags(infoRootCmd)
+	infoRootCmd.ValidArgsFunction = completeInstalledSkills
 
 	rootCmd.AddCommand(uninstallRootCmd)
 	rootCmd.AddCommand(checkRootCmd)

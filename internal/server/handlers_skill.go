@@ -376,7 +376,7 @@ func (s *Server) handleSkillSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var repos []config.Repo
-	for _, repo := range cfg.Repos {
+	for _, repo := range scope.Unsearched(cfg.Repos, repoInfos) {
 		if repoFilter == "" || strings.EqualFold(repo.Name, repoFilter) {
 			repos = append(repos, repo)
 		}
@@ -522,10 +522,9 @@ func searchRepo(r config.Repo, keyword string) ([]github.Repository, error) {
 		if err != nil || keyword == "" {
 			return found, err
 		}
-		kw := strings.ToLower(keyword)
 		var filtered []github.Repository
 		for _, f := range found {
-			if strings.Contains(strings.ToLower(f.Name), kw) || strings.Contains(strings.ToLower(f.Description), kw) {
+			if repository.MatchSearch(keyword, f.Name, f.Description) {
 				filtered = append(filtered, f)
 			}
 		}

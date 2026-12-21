@@ -48,6 +48,8 @@ ask search <name>
 ask install anthropics/skills/skills/<name>
 ```
 
+如果提示中还有 **SkillHub could not be checked**，说明 SkillHub 服务暂时不可用。本地索引中的技能和明确指定的来源仍可正常安装。
+
 ### “skill name … is ambiguous”
 
 该名称存在于多个仓库中。请从列出的候选中选择一个安装，例如 `ask install anthropics/pdf`。
@@ -168,6 +170,12 @@ ask repo list            # 检查已配置的来源
 ask repo sync            # 刷新本地缓存
 ask search <keyword> --remote
 ```
+
+名称或描述须包含每个词，可以减少关键词再试。
+
+### 缓存占用空间过大
+
+1.14.0 及更早版本会在 `~/.ask/repos` 保存每个来源的完整副本，默认来源合计超过 1 GB。运行一次 `ask repo sync`，即可替换为只含 `SKILL.md` 的索引，需要 git 2.35 或更高版本。
 
 用 `ask repo remove` 移除的来源会保持移除状态（记录在 `ask.yaml` 的 `disabled_default_repos` 中）。
 

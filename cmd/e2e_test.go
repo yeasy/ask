@@ -822,6 +822,12 @@ func TestE2E_Create(t *testing.T) {
 		t.Errorf("generated skill fails ask check\n%s", res)
 	}
 
+	// Without a terminal it must not wait for, or fail on, the prompts.
+	e.MustRun(0, "skill", "create", "no-terminal", "--description", "Format times")
+	if meta, err := skill.ParseSkillMD(e.Path("no-terminal")); err != nil || meta.Description != "Format times" {
+		t.Errorf("created without a terminal: %+v, err %v", meta, err)
+	}
+
 	res = e.MustRun(1, "skill", "create", "my-skill", "--yes")
 	e2eContains(t, "existing", res.Stderr, "already exists")
 	for _, bad := range []string{"Bad_Name", "trailing-", "double--hyphen", strings.Repeat("a", 65)} {

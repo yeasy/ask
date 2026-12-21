@@ -77,27 +77,12 @@ func FetchSkillsFromRegistry(registryURL string, keyword string) ([]github.Repos
 	}
 
 	var results []github.Repository
-	keywordLower := strings.ToLower(keyword)
 
 	for _, skill := range index.Skills {
-		// Filter by keyword if provided
-		if keyword != "" {
-			matched := strings.Contains(strings.ToLower(skill.Name), keywordLower) ||
-				strings.Contains(strings.ToLower(skill.Description), keywordLower)
-			if !matched {
-				// Check tags
-				for _, tag := range skill.Tags {
-					if strings.Contains(strings.ToLower(tag), keywordLower) {
-						matched = true
-						break
-					}
-				}
-			}
-			if !matched {
-				continue
-			}
+		fields := append([]string{skill.Name, skill.Description, skill.Category}, skill.Tags...)
+		if !MatchSearch(keyword, fields...) {
+			continue
 		}
-
 		results = append(results, github.Repository{
 			Name:            skill.Name,
 			FullName:        skill.Source + "/" + skill.Name,

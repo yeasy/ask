@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yeasy/ask/internal/cache"
+	"github.com/yeasy/ask/internal/repository"
 )
 
 // localIndexTTL bounds how long the in-memory view of the repository cache is
@@ -79,17 +80,12 @@ func (li *localIndex) invalidate() {
 }
 
 // matchSkill reports whether a cached skill matches a keyword and an optional
-// repository filter (both case-insensitive), mirroring ReposCache.SearchSkills.
+// repository filter (both case-insensitive).
 func matchSkill(e cache.SkillEntry, keyword, repo string) bool {
 	if repo != "" && !strings.EqualFold(e.RepoName, repo) {
 		return false
 	}
-	if keyword == "" {
-		return true
-	}
-	kw := strings.ToLower(keyword)
-	return strings.Contains(strings.ToLower(e.Name), kw) ||
-		strings.Contains(strings.ToLower(e.Description), kw)
+	return repository.MatchSearch(keyword, e.Name, e.Description)
 }
 
 // invalidateCaches drops every in-memory cache held by the server.

@@ -422,6 +422,7 @@ var (
 	ErrNotFound    = errors.New("skill not found")
 	ErrNotASkill   = errors.New("not a skill")
 	ErrInvalidName = errors.New("invalid skill name")
+	ErrUnavailable = errors.New("skill registry unavailable")
 )
 
 // kindError tags an error message with a failure kind for errors.Is.
@@ -560,9 +561,31 @@ func (r *Resolver) resolveBareName(ctx context.Context, name, ref string) (Sourc
 	}
 
 	if !r.AllowRemote || config.IsOffline() {
-		return Source{}, kindErrorf(ErrNotFound, "skill %q not found in the local index: run `ask repo sync` to refresh it, `ask search %s` to find it, or install by explicit source (owner/repo/path)", name, name)
+		return Source{}, kindErrorf(ErrNotFound, "skill %q not found in the local index%s: run `ask repo sync` to refresh it, `ask search %s` to find it, or install by explicit source (owner/repo/path)", name, r.didYouMean(name), name)
 	}
 	return r.resolveSkillHub(ctx, name, ref)
+}
+
+// didYouMean suggests similarly named skills of the local index as an error
+// message fragment, or "" when there are none.
+func (r *Resolver) didYouMean(name string) string {
+	if r.Cache == nil {
+		return ""
+	}
+	skills, _ := r.Cache.SearchSkills("")
+	names := make([]string, 0, len(skills))
+	for _, s := range skills {
+		// Directory names come from remote repositories; keep only names
+		// that are safe to print and to paste into a command.
+		if bareNameRe.MatchString(s.Name) {
+			names = append(names, s.Name)
+		}
+	}
+	similar := ClosestNames(name, names, 3)
+	if len(similar) == 0 {
+		return ""
+	}
+	return " (did you mean " + strings.Join(similar, ", ") + "?)"
 }
 
 // sourceFromIndexEntry builds a source for a cached repo that is no longer
@@ -603,9 +626,9 @@ func (r *Resolver) resolveSkillHub(ctx context.Context, name, ref string) (Sourc
 	detail, err := client.FindByName(name)
 	if err != nil {
 		if errors.Is(err, skillhub.ErrNotFound) {
-			return Source{}, kindErrorf(ErrNotFound, "skill %q not found in the local index or on SkillHub: check the spelling, run `ask search %s`, or install by explicit source (owner/repo/path)", name, name)
+			return Source{}, kindErrorf(ErrNotFound, "skill %q not found in the local index or on SkillHub%s: check the spelling, run `ask search %s`, or install by explicit source (owner/repo/path)", name, r.didYouMean(name), name)
 		}
-		return Source{}, fmt.Errorf("resolve %q via SkillHub: %w", name, err)
+		return Source{}, kindErrorf(ErrUnavailable, "skill %q not found in the local index%s, and SkillHub could not be checked (%w): run `ask search %s`, or install by explicit source (owner/repo/path)", name, r.didYouMean(name), err, name)
 	}
 	spec, err := github.ParseSpec(detail.RepoURL)
 	if err != nil {

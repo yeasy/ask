@@ -58,7 +58,7 @@ graph LR
 
 ### 1. 命令行层（`cmd/`）
 
-命令基于 [Cobra](https://github.com/spf13/cobra) 构建，每个文件对应一个命令。`ask install`、`list`、`search`、`uninstall`、`update`、`check` 和 `sync` 是 `ask skill …` / `ask repo sync` 在根级别的快捷方式。
+命令基于 [Cobra](https://github.com/spf13/cobra) 构建，每个文件对应一个命令。`ask install`、`list`、`search`、`info`、`uninstall`、`update`、`check` 和 `sync` 是 `ask skill …` / `ask repo sync` 在根级别的快捷方式。
 
 ```
 cmd/

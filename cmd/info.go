@@ -188,9 +188,13 @@ Use --global to check global skills.`,
 	},
 }
 
+func registerInfoFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("json", false, "output results in JSON format")
+}
+
 func init() {
 	skillCmd.AddCommand(infoCmd)
-	infoCmd.Flags().Bool("json", false, "output results in JSON format")
+	registerInfoFlags(infoCmd)
 
 	// Register installed skill name completion
 	infoCmd.ValidArgsFunction = completeInstalledSkills

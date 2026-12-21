@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `ask info <name>`, a shortcut for `ask skill info`.
+- `ask search --limit N`: human-readable results stop at 20 by default (`--limit 0` shows all). `--json` still prints every match unless `--limit` is given.
+- A misspelled skill name in `ask install` or `ask search` suggests similar names from the local index.
+
+### Changed
+- The repository cache downloads only `SKILL.md` files. With the default sources it takes about 18 MB instead of 1.1 GB, and the first search takes seconds instead of over a minute. Existing caches are replaced on their next sync. Requires git 2.35 or later; older versions keep full checkouts.
+- Search matches every word in any order and treats spaces, hyphens and underscores alike, in the CLI, the Web UI and registries: `react best practices` now finds `react-best-practices`. Names containing more of the words rank higher.
+- A search without local matches no longer queries repositories again that were synced within the last day.
+- Search results use separate lines in terminals too narrow for the table.
+
+### Fixed
+- `allowed-tools` written as a string (`Read Grep Bash(git:*)`, the form in the Agent Skills specification) and nested `metadata` values no longer make the whole frontmatter invalid. Such skills failed `ask skill test` and lost their name and description in search and listings.
+- `/dev/null` as standard input, common in CI, is no longer taken for a terminal. Installing a name resolved through SkillHub then reports `confirmation_required` instead of `canceled`.
+- `ask skill create` works without a terminal, using its flags and defaults. It used to print "Canceled" and exit 0 without creating anything.
+- When SkillHub is unavailable, `ask install --json` reports the code `network` instead of `invalid_input`.
+- When SkillHub is unavailable, installing an unknown name says that the skill is not in the local index and how to find it, instead of only reporting the SkillHub error.
+
 ## [1.14.0] - 2026-12-12
 
 ### Added

@@ -3,12 +3,14 @@ package skill
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -26,6 +28,73 @@ type Meta struct {
 	Compatibility string            `yaml:"compatibility" json:"compatibility,omitempty"`
 	Metadata      map[string]string `yaml:"metadata" json:"metadata,omitempty"`
 	AllowedTools  []string          `yaml:"allowed-tools" json:"allowed_tools,omitempty"`
+}
+
+// UnmarshalYAML accepts the forms agents accept: list fields may be written
+// as one string ("allowed-tools: Read Bash(git:*)", as in the Agent Skills
+// specification) and nested metadata values are kept as JSON text. A strict
+// decode would reject the whole frontmatter, name and description included.
+func (m *Meta) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			v := n.Content[i+1]
+			switch n.Content[i].Value {
+			case "allowed-tools":
+				splitScalar(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+			case "tags", "dependencies":
+				splitScalar(v, func(r rune) bool { return r == ',' })
+			case "metadata":
+				flattenValues(v)
+			}
+		}
+	}
+	type plain Meta // drops this method, so Decode does not recurse
+	return n.Decode((*plain)(m))
+}
+
+// splitScalar turns a string node into a list, splitting at separators that
+// are outside parentheses: "Bash(git add:*)" is one tool.
+func splitScalar(n *yaml.Node, isSep func(rune) bool) {
+	if n.Kind != yaml.ScalarNode || n.Tag == "!!null" {
+		return
+	}
+	depth := 0
+	items := strings.FieldsFunc(n.Value, func(r rune) bool {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth = max(depth-1, 0)
+		}
+		return depth == 0 && isSep(r)
+	})
+	list := yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Line: n.Line, Column: n.Column}
+	for _, item := range items {
+		if item = strings.TrimSpace(item); item != "" {
+			list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: item, Line: n.Line, Column: n.Column})
+		}
+	}
+	*n = list
+}
+
+// flattenValues replaces the nested values of a mapping with JSON strings.
+func flattenValues(n *yaml.Node) {
+	if n.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 1; i < len(n.Content); i += 2 {
+		v := n.Content[i]
+		if v.Kind != yaml.MappingNode && v.Kind != yaml.SequenceNode {
+			continue
+		}
+		var value any
+		if v.Decode(&value) != nil {
+			continue // reported by the caller's decode
+		}
+		if text, err := json.Marshal(value); err == nil {
+			*v = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: string(text), Line: v.Line, Column: v.Column}
+		}
+	}
 }
 
 // ParseSkillMD parses a SKILL.md file and extracts frontmatter metadata.

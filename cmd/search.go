@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/mattn/go-runewidth"
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
@@ -23,7 +24,7 @@ import (
 )
 
 const (
-	popularSkillsLimit      = 20
+	defaultSearchLimit      = 20
 	cacheStalenessThreshold = 72 * time.Hour
 	maxConcurrentSearches   = 5
 	searchTimeout           = 60 * time.Second
@@ -37,6 +38,7 @@ var searchCmd = &cobra.Command{
 	Long: `Search for skills matching the keyword. 
 
 By default, uses local cache if available (fastest), otherwise fetches from remote.
+Every word must appear in the name or description, in any order.
 Use --local to force local-only search.
 Use --remote to force remote API search.`,
 	Example: `  # Search (local-first, then remote)
@@ -62,6 +64,11 @@ func runSearch(cmd *cobra.Command, args []string) {
 	forceRemote, _ := cmd.Flags().GetBool("remote")
 	minStars, _ := cmd.Flags().GetInt("min-stars")
 	jsonOutput, _ := cmd.Flags().GetBool("json")
+	limit, _ := cmd.Flags().GetInt("limit")
+	if limit < 0 {
+		fmt.Fprintln(os.Stderr, "Error: --limit must be 0 (no limit) or a positive number.")
+		os.Exit(1)
+	}
 	global, _ := cmd.Flags().GetBool("global")
 	if forceRemote && config.IsOffline() {
 		fmt.Fprintln(os.Stderr, "Error: --remote cannot be used with --offline.")
@@ -75,17 +82,21 @@ func runSearch(cmd *cobra.Command, args []string) {
 	}
 
 	var repos []github.Repository
+	remaining := cfg.Repos
 	if !forceRemote {
-		repos, err = searchCache(cfg, keyword, localOnly)
+		repos, remaining, err = searchCache(cfg, keyword, localOnly)
 		if err != nil {
 			ui.Warn("Cannot search local cache: " + ui.Sanitize(err.Error()))
 		}
 	}
 	if len(repos) == 0 && !localOnly {
-		repos = searchRemote(cfg, keyword)
+		repos = searchRemote(remaining, keyword)
 	}
 	rows := searchRows(repos, cfg, keyword, minStars)
 	if jsonOutput {
+		if cmd.Flags().Changed("limit") && limit > 0 {
+			rows = rows[:min(limit, len(rows))]
+		}
 		encoder := json.NewEncoder(os.Stdout)
 		encoder.SetIndent("", "  ")
 		if err := encoder.Encode(rows); err != nil {
@@ -99,24 +110,33 @@ func runSearch(cmd *cobra.Command, args []string) {
 			fmt.Printf(" with at least %d stars (%d %s below the threshold)", minStars, len(repos), plural(len(repos), "result is", "results are"))
 		}
 		fmt.Println(".")
-		if localOnly && len(repos) == 0 {
-			fmt.Println("Tip: Run 'ask repo sync' when online to refresh the local cache.")
+		if len(repos) == 0 {
+			if similar := similarSkillNames(cfg, keyword); len(similar) > 0 {
+				fmt.Printf("Did you mean: %s?\n", strings.Join(similar, ", "))
+			} else if len(strings.Fields(keyword)) > 1 {
+				fmt.Println("Tip: Results must contain every word. Try fewer words.")
+			}
+			if localOnly {
+				fmt.Println("Tip: Run 'ask repo sync' when online to refresh the local cache.")
+			}
 		}
 		return
 	}
-	displaySearchResults(rows, keyword == "" && !forceLocal && !forceRemote, global)
+	displaySearchResults(rows, keyword == "", limit, global)
 }
 
-func searchCache(cfg *config.Config, keyword string, localOnly bool) ([]github.Repository, error) {
+// searchCache searches the local cache, creating it on first use. It also
+// returns the configured repositories that the cache could not answer for.
+func searchCache(cfg *config.Config, keyword string, localOnly bool) ([]github.Repository, []config.Repo, error) {
 	rc, err := cache.NewReposCache()
 	if err != nil {
-		return nil, err
+		return nil, cfg.Repos, err
 	}
 	infos, _ := rc.LoadIndex()
 	if !localOnly && len(infos) == 0 {
 		exe, err := os.Executable()
 		if err != nil {
-			return nil, err
+			return nil, cfg.Repos, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), initialSyncTimeout)
 		defer cancel()
@@ -146,14 +166,13 @@ func searchCache(cfg *config.Config, keyword string, localOnly bool) ([]github.R
 	}
 	skills, err := rc.SearchSkills("")
 	if err != nil {
-		return nil, err
+		return nil, cfg.Repos, err
 	}
 	var repos []github.Repository
-	kw := strings.ToLower(keyword)
 	for _, skill := range skills {
 		info := index[skill.RepoName]
 		skill, rel, ok := scope.Skill(skill)
-		if !ok || !matchesSearchKeyword(skill.Name, skill.Description, kw) {
+		if !ok || !repository.MatchSearch(keyword, skill.Name, skill.Description) {
 			continue
 		}
 		repos = append(repos, github.Repository{
@@ -161,21 +180,38 @@ func searchCache(cfg *config.Config, keyword string, localOnly bool) ([]github.R
 			CloneURL: info.URL, Path: rel, StargazersCount: info.Stars,
 		})
 	}
-	return repos, nil
+	return repos, scope.Unsearched(cfg.Repos, index), nil
 }
 
-func matchesSearchKeyword(name, description, lowerKeyword string) bool {
-	return lowerKeyword == "" || strings.Contains(strings.ToLower(name), lowerKeyword) ||
-		strings.Contains(strings.ToLower(description), lowerKeyword)
+// similarSkillNames suggests cached skills whose name is a typo away.
+func similarSkillNames(cfg *config.Config, keyword string) []string {
+	rc, err := cache.NewReposCache()
+	if err != nil {
+		return nil
+	}
+	index := make(map[string]cache.RepoInfo)
+	infos, _ := rc.LoadIndex()
+	for _, info := range infos {
+		index[info.Name] = info
+	}
+	scope := repository.NewCacheScope(cfg.Repos, index)
+	skills, _ := rc.SearchSkills("")
+	var names []string
+	for _, e := range skills {
+		if e, _, ok := scope.Skill(e); ok && config.ValidateSkillName(e.Name) == nil {
+			names = append(names, ui.Sanitize(e.Name))
+		}
+	}
+	return repository.ClosestNames(strings.Join(strings.Fields(keyword), "-"), names, 3)
 }
 
-func searchRemote(cfg *config.Config, keyword string) []github.Repository {
+func searchRemote(sources []config.Repo, keyword string) []github.Repository {
 	var allRepos []github.Repository
 	var searchErrors []string
 	ui.Debug(fmt.Sprintf("Searching for skills matching '%s'...", keyword))
 
 	// Create progress bar for scanning sources
-	bar := ui.NewProgressBar(len(cfg.Repos), "Scanning sources")
+	bar := ui.NewProgressBar(len(sources), "Scanning sources")
 
 	// Search sources in parallel
 	type searchResult struct {
@@ -184,7 +220,7 @@ func searchRemote(cfg *config.Config, keyword string) []github.Repository {
 		err    error
 	}
 
-	results := make(chan searchResult, len(cfg.Repos))
+	results := make(chan searchResult, len(sources))
 
 	// Overall timeout for all remote search goroutines
 	searchCtx, searchCancel := context.WithTimeout(context.Background(), searchTimeout)
@@ -192,7 +228,7 @@ func searchRemote(cfg *config.Config, keyword string) []github.Repository {
 
 	// Limit concurrent goroutines to avoid excessive parallel requests
 	sem := make(chan struct{}, maxConcurrentSearches)
-	for _, repo := range cfg.Repos {
+	for _, repo := range sources {
 		go func(r config.Repo) {
 			select {
 			case sem <- struct{}{}:
@@ -220,9 +256,8 @@ func searchRemote(cfg *config.Config, keyword string) []github.Repository {
 				// Filter client-side by keyword
 				if err == nil && keyword != "" {
 					var filtered []github.Repository
-					kw := strings.ToLower(keyword)
 					for _, rp := range repos {
-						if matchesSearchKeyword(rp.Name, rp.Description, kw) {
+						if repository.MatchSearch(keyword, rp.Name, rp.Description) {
 							filtered = append(filtered, rp)
 						}
 					}
@@ -244,10 +279,10 @@ func searchRemote(cfg *config.Config, keyword string) []github.Repository {
 	}
 
 	// Collect results, honoring the overall search timeout. The results channel
-	// is buffered to len(cfg.Repos), so any goroutines still running after a
+	// is buffered to len(sources), so any goroutines still running after a
 	// timeout finish and exit without blocking (no leak).
 collect:
-	for i := 0; i < len(cfg.Repos); i++ {
+	for i := 0; i < len(sources); i++ {
 		select {
 		case result := <-results:
 			_ = bar.Add(1)
@@ -257,7 +292,7 @@ collect:
 				allRepos = append(allRepos, result.repos...)
 			}
 		case <-searchCtx.Done():
-			remaining := len(cfg.Repos) - i
+			remaining := len(sources) - i
 			searchErrors = append(searchErrors,
 				fmt.Sprintf("search timed out after %s; %d source(s) did not finish", searchTimeout, remaining))
 			break collect
@@ -351,13 +386,43 @@ func searchRows(repos []github.Repository, cfg *config.Config, keyword string, m
 	return rows
 }
 
-func displaySearchResults(rows []searchRow, overview, global bool) {
+func displaySearchResults(rows []searchRow, overview bool, limit int, global bool) {
 	total := len(rows)
+	if limit > 0 {
+		rows = rows[:min(limit, total)]
+	}
 	if overview {
 		fmt.Println("Popular Skills:")
-		rows = rows[:min(popularSkillsLimit, total)]
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	table := searchTable(rows)
+	if width := ui.StdoutWidth(); width > 0 && tableWidth(table) > width {
+		fmt.Print(searchCards(rows, width))
+	} else {
+		fmt.Print(table)
+	}
+
+	switch {
+	case len(rows) < total:
+		advice := "Add words to narrow the search, or use --limit 0 to show all."
+		if overview {
+			advice = "Use 'ask search <keyword>' to narrow results."
+		}
+		fmt.Printf("\nShowing %d of %d skills. %s\n", len(rows), total, advice)
+	default:
+		fmt.Printf("\nFound %d %s.\n", total, plural(total, "skill", "skills"))
+	}
+	if ref := rows[0].InstallRef; ref != "" && !rows[0].Installed {
+		scope := ""
+		if global {
+			scope = " --global"
+		}
+		fmt.Printf("Install the first result: ask install%s %s\n", scope, ref)
+	}
+}
+
+func searchTable(rows []searchRow) string {
+	var out strings.Builder
+	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "NAME\tSOURCE\tINSTALLED\tSTARS\tDESCRIPTION")
 	for _, row := range rows {
 		installed := ""
@@ -368,23 +433,47 @@ func displaySearchResults(rows []searchRow, overview, global bool) {
 		if row.Stars > 0 {
 			stars = fmt.Sprint(row.Stars)
 		}
-		source := cmp.Or(row.InstallRef, ui.Sanitize(row.Source))
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", ui.Sanitize(row.Name), source, installed, stars, ellipsize(ui.Sanitize(row.Description), 40))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", ui.Sanitize(row.Name), row.displaySource(), installed, stars, ellipsize(ui.Sanitize(row.Description), 40))
 	}
 	_ = w.Flush()
+	return out.String()
+}
 
-	if overview {
-		fmt.Printf("\nShowing %d of %d available skills. Use 'ask search <keyword>' to narrow results.\n", len(rows), total)
-	} else {
-		fmt.Printf("\nFound %d %s.\n", total, plural(total, "skill", "skills"))
+func tableWidth(table string) int {
+	width := 0
+	for line := range strings.Lines(table) {
+		width = max(width, runewidth.StringWidth(strings.TrimRight(line, "\n")))
 	}
-	if ref := rows[0].InstallRef; ref != "" && !rows[0].Installed {
-		scope := ""
-		if global {
-			scope = " --global"
+	return width
+}
+
+// searchCards lists results on separate lines for terminals too narrow for
+// the table, which would wrap in the middle of its columns. The source is
+// never shortened: it is what users review and copy.
+func searchCards(rows []searchRow, width int) string {
+	var out strings.Builder
+	for i, row := range rows {
+		if i > 0 {
+			out.WriteByte('\n')
 		}
-		fmt.Printf("Install the first result: ask install%s %s\n", scope, ref)
+		out.WriteString(ui.Sanitize(row.Name))
+		if row.Stars > 0 {
+			fmt.Fprintf(&out, "  ★ %d", row.Stars)
+		}
+		if row.Installed {
+			out.WriteString("  ✓ installed")
+		}
+		out.WriteByte('\n')
+		if row.Description != "" {
+			fmt.Fprintf(&out, "  %s\n", runewidth.Truncate(ui.Sanitize(row.Description), max(width-2, 20), "…"))
+		}
+		fmt.Fprintf(&out, "  %s\n", row.displaySource())
 	}
+	return out.String()
+}
+
+func (row searchRow) displaySource() string {
+	return cmp.Or(row.InstallRef, ui.Sanitize(row.Source))
 }
 
 // startBackgroundSync launches `ask repo sync --background` detached from
@@ -410,8 +499,9 @@ func registerSearchFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("local", false, "search only local cache (offline)")
 	cmd.Flags().Bool("remote", false, "force remote API search")
 	cmd.MarkFlagsMutuallyExclusive("local", "remote")
+	cmd.Flags().Int("limit", defaultSearchLimit, "maximum number of results to show (0 for all; --json prints all unless set)")
 	cmd.Flags().Int("min-stars", 0, "filter skills by minimum integer number of GitHub stars")
-	cmd.Flags().Bool("json", false, "print all matches as a JSON array, including install_ref when available")
+	cmd.Flags().Bool("json", false, "print matches as a JSON array, including install_ref when available")
 }
 
 func init() {

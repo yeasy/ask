@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -443,11 +444,14 @@ func redact(s string, creds *Credentials) string {
 
 // FetchOptions describes what to check out.
 type FetchOptions struct {
-	URL   string       // remote URL (https://, or file:// in tests)
-	Ref   string       // branch, tag or full commit SHA; empty = remote default branch
-	Paths []string     // sparse paths to materialize; empty = whole tree
-	Dest  string       // destination directory; must not exist or be empty
-	Auth  *Credentials // optional credentials for URL's host
+	URL   string   // remote URL (https://, or file:// in tests)
+	Ref   string   // branch, tag or full commit SHA; empty = remote default branch
+	Paths []string // sparse paths to materialize; empty = whole tree
+	// Patterns are gitignore-style sparse patterns (e.g. "SKILL.md" at any
+	// depth); only matching files are downloaded. Exclusive with Paths.
+	Patterns []string
+	Dest     string       // destination directory; must not exist or be empty
+	Auth     *Credentials // optional credentials for URL's host
 }
 
 // Fetch materializes exactly one commit of a remote repository into
@@ -511,6 +515,12 @@ func Fetch(ctx context.Context, opts FetchOptions) (string, error) {
 			return "", err
 		}
 	}
+	if len(opts.Patterns) > 0 && gv.AtLeast(minSparseMajor, minSparseMinor) {
+		args := append([]string{"sparse-checkout", "set", "--no-cone", "--"}, opts.Patterns...)
+		if _, err := run(ctx, opts.Dest, nil, args...); err != nil {
+			return "", err
+		}
+	}
 	// Checkout may lazily fetch blobs from the promisor remote, so it needs auth too.
 	if _, err := run(ctx, opts.Dest, opts.Auth, "checkout", "-q", "--detach", "FETCH_HEAD"); err != nil {
 		return "", err
@@ -528,6 +538,18 @@ func Fetch(ctx context.Context, opts FetchOptions) (string, error) {
 		return "", fmt.Errorf("checked out commit %s but %s was requested", commit, ref)
 	}
 	return commit, nil
+}
+
+// HasPatterns reports whether repoDir was checked out by Fetch with exactly
+// these sparse patterns. It is also true when the installed git is too old
+// for Fetch to apply them, so callers do not re-clone in vain.
+func HasPatterns(ctx context.Context, repoDir string, patterns []string) bool {
+	gv, err := InstalledVersion(ctx)
+	if err != nil || !gv.AtLeast(minSparseMajor, minSparseMinor) {
+		return true
+	}
+	out, err := run(ctx, repoDir, nil, "sparse-checkout", "list")
+	return err == nil && slices.Equal(strings.Fields(out), patterns)
 }
 
 // SymlinkEntries lists the repository-relative paths (slash-separated) that

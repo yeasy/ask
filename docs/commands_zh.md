@@ -2,7 +2,7 @@
 
 所有 ASK 命令的完整参考手册。以 `ask <command> --help` 输出的参数列表为准。
 
-**快捷命令。** `ask install`（别名 `ask add`、`ask i`）、`ask list`、`ask search`、`ask uninstall`、`ask update`、`ask outdated` 和 `ask check` 分别是对应 `ask skill …` 命令的快捷方式；`ask sync` 是 `ask repo sync` 的快捷方式。`ask skills` 是 `ask skill` 的别名。
+**快捷命令。** `ask install`（别名 `ask add`、`ask i`）、`ask list`、`ask search`、`ask info`、`ask uninstall`、`ask update`、`ask outdated` 和 `ask check` 分别是对应 `ask skill …` 命令的快捷方式；`ask sync` 是 `ask repo sync` 的快捷方式。`ask skills` 是 `ask skill` 的别名。
 
 在项目目录运行 `ask install anthropics/pdf --agent codex`，再用 `ask list` 确认 `pdf` 行的 `AGENTS` 列包含 `Codex`。首次安装会自动初始化项目。也可以用 `ask serve` 打开图形界面。直接运行 `ask` 可查看常用操作，有锁定技能时会提示如何恢复和检查更新。用 `ask --help` 查看全部命令。
 
@@ -55,13 +55,15 @@ ask search mcp                   # 优先查本地索引
 ask search pdf --local           # 只查本地缓存
 ask search pdf --remote          # 查询配置的远程来源
 ask search mcp --min-stars 100 --json
+ask search react testing         # 须包含每个词，顺序不限
+ask search automation --limit 0  # 显示全部结果，默认只显示前 20 项
 ```
 
 本地搜索和安装补全只使用当前配置的来源及其指定目录。缺少来源记录时可以查看缓存，先同步对应仓库再从结果安装。手动按裸名安装仍会查询共享索引，需要指定来源时请使用完整地址。
 
-默认先查本地缓存，首次使用且没有索引时会运行 `ask repo sync`。没有匹配时再查询远程来源，最多并行查询 5 个。缓存超过三天时，ASK 会在后台刷新。`--local` 或 `--offline` 只读缓存，即使缓存为空或已过期也不会联网。需要刷新时，在联网后运行 `ask repo sync`。`--remote` 不能与这两个选项同时使用。
+默认先查本地缓存，首次使用且没有索引时会运行 `ask repo sync`。没有匹配时，再联网查询缓存未覆盖的来源（注册表、Topic 以及一天内未同步的仓库），最多并行查询 5 个。缓存超过三天时，ASK 会在后台刷新。`--local` 或 `--offline` 只读缓存，即使缓存为空或已过期也不会联网。需要刷新时，在联网后运行 `ask repo sync`。`--remote` 不能与这两个选项同时使用。
 
-结果按名称完全匹配、前缀匹配、包含关键词、其他匹配的顺序排列。同一组内优先显示 GitHub 星标较多的技能。`--min-stars` 可指定最低星标数。
+空格、连字符和下划线等价，因此 `react best practices` 能找到 `react-best-practices`。结果依次为：名称完全匹配、前缀匹配、名称包含整个短语、名称包含每个词、名称包含部分词、仅描述匹配。同一组内优先显示 GitHub 星标较多的技能。`--min-stars` 可指定最低星标数。终端宽度放不下表格时，每项结果分行显示。未指定 `--limit` 时，`--json` 输出全部匹配项。
 
 - `SOURCE` 优先显示可用于安装的 GitHub 路径，否则显示来源名称。遇到同名技能时，核对路径后再安装，例如 `ask install github.com/anthropics/skills/skills/pdf`。
 - `INSTALLED` 的 ✓ 表示当前范围已记录该技能。有来源记录时还会比对仓库和目录。`--global` 用于查看全局安装状态。
@@ -166,7 +168,7 @@ ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # 替换为�
 
 - 当且仅当命令以 0 退出时 `ok` 为 `true`。`skills` 为每个请求的技能（恢复时为每个 `ask.lock` 条目）给出一项；`input` 为原样的参数（恢复时为技能名）。
 - `status` 为 `installed`、`updated`（替换了已有副本）、`unchanged`（此时 `code` 为 `already_installed`）或 `failed`。
-- `failed` 时的 `code` 为以下之一：`conflict`、`local_modifications`、`trust_blocked`、`not_a_skill`、`invalid_name`、`policy_blocked`、`confirmation_required`（经 SkillHub 解析的名称，需加 `--yes` 重试）、`canceled`、`not_found`（仓库、版本、路径或名称不存在）、`network`、`integrity_mismatch`、`unsafe_symlink`、`invalid_input` 或 `failed`（其他情况）。遇到未知的 code 请按 `failed` 处理。
+- `failed` 时的 `code` 为以下之一：`conflict`、`local_modifications`、`trust_blocked`、`not_a_skill`、`invalid_name`、`policy_blocked`、`confirmation_required`（经 SkillHub 解析的名称，需加 `--yes` 重试）、`canceled`、`not_found`（仓库、版本、路径或名称不存在）、`network`（无法访问远程仓库或 SkillHub）、`integrity_mismatch`、`unsafe_symlink`、`invalid_input` 或 `failed`（其他情况）。遇到未知的 code 请按 `failed` 处理。
 - `message` 为安装器给出的可读说明。技能经过评分时，`grade` 和 `score` 为信任等级与分数（0–100）；`blockers` 列出导致 `trust_blocked` 的发现。`source` 包含 `type`（`git` 或 `local`）、`url`，以及（如有）`path`、`ref` 和 `commit`。
 - 在尝试任何技能之前就失败时（例如未知的 `--agent`、离线模式或没有可恢复的内容），`skills` 为空，并设置 `"error": {"code": "…", "message": "…"}`。
 - 在 `schema_version` `"1"` 内只会新增字段和 code；请忽略未知字段。
@@ -443,7 +445,7 @@ ask skill test ./my-skill  # 指定技能
 
 ```bash
 ask skill create <name>                  # 交互式
-ask skill create my-skill --yes          # 使用默认值，不提示
+ask skill create my-skill --yes          # 使用默认值，不提示（无终端时自动如此）
 ask skill create my-skill --description "My awesome skill" --author "Alice"
 ```
 
@@ -617,7 +619,7 @@ ask serve --no-open    # 不自动打开浏览器
 - 按 Ctrl+C 时优雅关闭
 
 ```
-  ASK Web UI v1.12.2
+  ASK Web UI v1.14.0
   ──────────────────
 
   Project   /home/me/my-project

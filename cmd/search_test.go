@@ -188,3 +188,49 @@ func TestSearchInstallRef(t *testing.T) {
 		}
 	}
 }
+
+func TestE2E_SearchWordsLimitAndSuggestions(t *testing.T) {
+	e := newE2E(t)
+	e.Write("ask.yaml", `version: '1.2'
+repos:
+  - {name: tools, type: dir, url: acme/tools}
+disabled_default_repos: [featured, anthropics, openai, composio, vercel, openclaw]
+`)
+	for _, name := range []string{"react-best-practices", "react-native", "webapp-testing"} {
+		e2eWriteFile(t, filepath.Join(cache.GetReposCacheDir(), "tools", name, "SKILL.md"), "---\ndescription: Guide\n---\n")
+	}
+	r := e.MustRun(0, "search", "practices", "react", "--local")
+	if !strings.Contains(r.Stdout, "react-best-practices") || !strings.Contains(r.Stdout, "Found 1 skill.") {
+		t.Errorf("words should match in any order: %s", r)
+	}
+	r = e.MustRun(0, "search", "react", "--local", "--limit", "1")
+	if strings.Contains(r.Stdout, "react-native") || !strings.Contains(r.Stdout, "Showing 1 of 2 skills.") {
+		t.Errorf("--limit not applied: %s", r)
+	}
+	for _, args := range [][]string{{"--limit", "0"}, {"--limit", "0", "--json"}, {"--json"}} {
+		r = e.MustRun(0, append([]string{"search", "--local"}, args...)...)
+		if !strings.Contains(r.Stdout, "react-native") || !strings.Contains(r.Stdout, "webapp-testing") {
+			t.Errorf("%v should print everything: %s", args, r)
+		}
+	}
+	e.MustRun(1, "search", "--limit", "-1")
+	r = e.MustRun(0, "search", "webapp tsting", "--local")
+	if !strings.Contains(r.Stdout, "Did you mean: webapp-testing?") {
+		t.Errorf("missing suggestion: %s", r)
+	}
+}
+
+func TestSearchCards(t *testing.T) {
+	got := searchCards([]searchRow{
+		{Name: "pdf", InstallRef: "github.com/acme/tools/pdf", Stars: 12, Installed: true, Description: strings.Repeat("文档", 30)},
+		{Name: "bare", Source: "tools"},
+	}, 40)
+	if tableWidth(got) > 40 {
+		t.Errorf("cards exceed the terminal width:\n%s", got)
+	}
+	for _, s := range []string{"pdf  ★ 12  ✓ installed\n", "  github.com/acme/tools/pdf\n\nbare\n  tools\n"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("missing %q in:\n%s", s, got)
+		}
+	}
+}

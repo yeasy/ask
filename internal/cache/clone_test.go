@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/yeasy/ask/internal/git"
 	"github.com/yeasy/ask/internal/git/gittest"
 )
 
@@ -97,5 +98,43 @@ func TestCloneOrPull_ConcurrentCallsAreSerialized(t *testing.T) {
 	}
 	if skills, _ := rc.ListSkills("r"); len(skills) != 1 {
 		t.Fatalf("cache inconsistent after concurrent syncs: %v", skills)
+	}
+}
+
+func TestCloneOrPull_ChecksOutOnlySkillFiles(t *testing.T) {
+	remote := gittest.New(t)
+	remote.Skill("skills/pdf", "pdf", "pdf things")
+	remote.Write("skills/pdf/scripts/run.py", "print()")
+	remote.Write("skills/lower/skill.md", "# lower")
+	remote.Write("app/main.go", "package main")
+	remote.Commit("one")
+	rc, err := NewReposCacheAt(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// A full checkout, as made by older releases, is replaced on refresh.
+	repoPath := rc.RepoPath("r")
+	if _, err := git.Fetch(ctx, git.FetchOptions{URL: remote.URL(), Dest: repoPath}); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range []string{"replace full checkout", "refresh"} {
+		if i == 1 {
+			remote.Skill("skills/docx", "docx", "docs")
+			remote.Write("app/more.go", "package main")
+			remote.Commit("two")
+		}
+		if err := rc.CloneOrPull(ctx, remote.URL(), "r"); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		for _, p := range []string{"app", "skills/pdf/scripts"} {
+			if _, err := os.Stat(filepath.Join(repoPath, p)); !os.IsNotExist(err) {
+				t.Errorf("%s: %s should not be checked out (%v)", step, p, err)
+			}
+		}
+		if skills, err := rc.ListSkills("r"); err != nil || len(skills) != 2+i {
+			t.Errorf("%s: skills = %v, %v", step, skills, err)
+		}
 	}
 }

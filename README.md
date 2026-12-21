@@ -63,7 +63,7 @@ Look for `Claude Code, Cursor` in the `AGENTS` column of the `pdf` row.
 | **🛡️ Security Scanner** | [61 documented rules](docs/security-rules.md) for secrets, reverse shells, `curl \| sh`, exfiltration, prompt injection, hidden Unicode, disguised binaries and more. SARIF 2.1.0, JSON, HTML and Markdown reports; a reliable CI gate with clear exit codes. |
 | **🚦 Trust Gate** | Every install is scored A–F on the exact files being installed. Any critical finding means grade F, and grade F is blocked. |
 | **🔍 Curated Registry** | Search across the [official registry](https://github.com/yeasy/awesome-agent-skills), GitHub repos, and community sources. |
-| **⚡ Blazing Fast** | Written in Go. One shallow, sparse fetch per repository, parallel update checks, and no runtime dependencies besides git. |
+| **⚡ Blazing Fast** | Written in Go. One shallow, sparse fetch per repository, a local search index of about 18 MB for the default sources, parallel update checks, and no runtime dependencies besides git. |
 | **🔌 Offline & Enterprise** | Offline mode, private repos and GitHub Enterprise (tokens are never written to disk), source allow-lists, `require_lock`, and audit reports. |
 | **🌎 Global & Local** | Project-specific skills (`.agent/skills`) or user-wide tools (`~/.ask/skills`). |
 | **🖥️ Desktop & Web** | Beautiful UI via `ask serve` web server or native desktop app via [Wails](https://wails.io). |
@@ -154,7 +154,7 @@ ask outdated           # Check for updates and local changes
 ask update --dry-run   # Preview changes
 ```
 
-When names overlap, check the `SOURCE` column. If it shows a full `github.com/…` path, review it and paste it after `ask install`. If you use a bare name, check for a unique match in the local index. Scripts can use the optional `install_ref` field from `ask search mcp --json`.
+When names overlap, check the `SOURCE` column. If it shows a full `github.com/…` path, review it and paste it after `ask install`. If you use a bare name, check for a unique match in the local index. Scripts can use the optional `install_ref` field from `ask search mcp --json`. Words match in any order, and the first 20 results are shown; add `--limit 0` for all.
 
 Without `--agent`, project installs link skills to enabled and newly detected agents, skipping explicitly disabled targets. On another machine, run `ask install` to restore the versions in `ask.lock`. Run `ask update` to apply updates.
 
@@ -202,13 +202,13 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 ### Skill Management
 | Command | Description |
 | :--- | :--- |
-| `ask skill search [keyword]` | Search the local index first and show matching sources |
+| `ask skill search [keyword]` | Search the local index first and show matching sources (`--limit`, `--min-stars`) |
 | `ask skill install <source>` | Install skill(s) (aliases: `add`, `i`); no arguments restores `ask.lock` |
 | `ask skill list` | List installed skills with version, source and agents |
 | `ask skill uninstall <name>` | Remove a skill completely (`--agent` to unlink from one agent only) |
 | `ask skill update` | Update skills (`--latest` for newer tags, `--dry-run`) |
 | `ask skill outdated` | Show CURRENT / WANTED / LATEST and locally modified skills |
-| `ask skill info <name>` | Show skill metadata, provenance and integrity status |
+| `ask skill info <name>` | (alias: `ask info`) Show skill metadata, provenance and integrity status |
 | `ask skill check <target>` | Security scan + SKILL.md format validation (local path, project or `owner/repo[/path]`) |
 | `ask skill score <path>` | Compute trust score for a skill |
 | `ask skill test <path>` | Run validation checks on a skill |
@@ -222,7 +222,7 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 | `ask repo list` | Show configured repositories |
 | `ask repo add <owner/repo\|URL>` | Add a custom skill source (`--name`, `--private`, `--sync`) |
 | `ask repo remove <name>` | Remove a repository |
-| `ask repo sync` | Download/update repos to local cache (`~/.ask/repos`) |
+| `ask repo sync` | Download/update the local search index (`~/.ask/repos`, `SKILL.md` files only) |
 
 ### System Commands
 | Command | Description |

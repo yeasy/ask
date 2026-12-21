@@ -22,10 +22,10 @@ func TestScanPerformanceKeywordDense(t *testing.T) {
 	} {
 		dir := setupTestSkillDir(t)
 		writeFile(t, dir, name, content)
-		start := time.Now()
+		start := cpuTime(t)
 		r := mustCheck(t, dir, ScanOptions{Timeout: -1})
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("%s: 8 MB keyword-dense scan took %v", name, d)
+		if d := cpuTime(t) - start; d > 10*time.Second {
+			t.Errorf("%s: 8 MB keyword-dense scan took %v of CPU time", name, d)
 		}
 		if r.Incomplete {
 			t.Errorf("%s: scan incomplete", name)

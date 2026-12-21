@@ -32,7 +32,7 @@ repos:
     url: anthropics/skills/skills   # owner/repo[/path]
 ```
 
-- Cloned once into the local cache (`~/.ask/repos/`) by `ask repo sync`, then searched and resolved offline without API rate limits
+- Cloned once into the local cache (`~/.ask/repos/`) by `ask repo sync`, then searched and resolved offline without API rate limits. Only `SKILL.md` files are downloaded (git 2.35 or later); installing fetches the complete skill
 - Nested skills (any directory with a `SKILL.md`) are discovered
 - Can be private (`private: true`) or hosted on GitHub Enterprise (`base_url`)
 
@@ -131,7 +131,7 @@ Removing a built-in default source is remembered in `ask.yaml` (`disabled_defaul
 
 ## Search Priority
 
-`ask search` uses the local cache first (fast, offline) and falls back to querying the configured sources live, up to 5 in parallel. If the same skill exists in several sources, each entry shows its source. Run `ask repo sync` to refresh the cache; a cache older than three days is refreshed in the background automatically.
+`ask search` uses the local cache first (fast, offline) and falls back to querying the sources the cache does not cover live, up to 5 in parallel. If the same skill exists in several sources, each entry shows its source. Run `ask repo sync` to refresh the cache; a cache older than three days is refreshed in the background automatically.
 
 ---
 

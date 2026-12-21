@@ -931,9 +931,13 @@
         let skills = state.skills;
         if (agent) skills = skills.filter((s) => (s.agents || []).includes(agent));
         if (repo) skills = skills.filter((s) => s.repo === repo);
-        if (q) {
-            skills = skills.filter((s) => s.name.toLowerCase().includes(q) ||
-                (s.description || '').toLowerCase().includes(q));
+        // Same rule as the server's search: every word, in any order.
+        const words = q.split(/[\s\-_/.,:]+/).filter(Boolean);
+        if (words.length) {
+            skills = skills.filter((s) => {
+                const text = `${s.name}\n${s.description || ''}`.toLowerCase();
+                return words.every((word) => text.includes(word));
+            });
         }
 
         const list = byId('skills-list');

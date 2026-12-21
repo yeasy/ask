@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/yeasy/ask/internal/cache"
 	"github.com/yeasy/ask/internal/config"
@@ -36,6 +38,24 @@ func NewCacheScope(repos []config.Repo, index map[string]cache.RepoInfo) CacheSc
 		scope[dir] = cachedSource{alias: repo.Name, root: filepath.Join(root, dir), base: spec.Subdir, repoName: spec.Repo}
 	}
 	return scope
+}
+
+// Unsearched returns the repositories a local search did not cover: those
+// that are not "dir" sources, not cached for this project, or cached too long
+// ago. Querying the others again online could only repeat the local answer.
+func (scope CacheScope) Unsearched(repos []config.Repo, index map[string]cache.RepoInfo) []config.Repo {
+	var rest []config.Repo
+	for _, repo := range repos {
+		dir := cache.RepoDirName(CacheName(repo))
+		source, cached := scope[dir]
+		if repo.Type == "dir" && cached && source.alias == repo.Name && time.Since(index[dir].LastSyncedAt) <= cacheStaleAfter {
+			if fi, err := os.Stat(source.root); err == nil && fi.IsDir() {
+				continue
+			}
+		}
+		rest = append(rest, repo)
+	}
+	return rest
 }
 
 // Skill returns a copy with the configured alias and a repository-relative

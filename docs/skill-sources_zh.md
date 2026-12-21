@@ -32,7 +32,7 @@ repos:
     url: anthropics/skills/skills   # owner/repo[/path]
 ```
 
-- 由 `ask repo sync` 克隆一次到本地缓存（`~/.ask/repos/`），之后的搜索和名称解析都可以离线完成，不受 API 限流影响
+- 由 `ask repo sync` 克隆一次到本地缓存（`~/.ask/repos/`），之后的搜索和名称解析都可以离线完成，不受 API 限流影响。缓存只下载 `SKILL.md` 文件（需 git 2.35 或更高版本），安装时再获取完整技能
 - 会发现嵌套的技能（任何包含 `SKILL.md` 的目录）
 - 可以是私有仓库（`private: true`），也可以托管在 GitHub Enterprise 上（`base_url`）
 
@@ -131,7 +131,7 @@ ask repo remove my-team     # 移除来源
 
 ## 搜索优先级
 
-`ask search` 优先使用本地缓存（快速、可离线），没有结果时再实时查询已配置的来源，最多 5 个并行。同一技能存在于多个来源时，每条结果都会标明来源。运行 `ask repo sync` 可刷新缓存；缓存超过三天时会在后台自动刷新。
+`ask search` 优先使用本地缓存（快速、可离线），没有结果时再实时查询缓存未覆盖的来源，最多 5 个并行。同一技能存在于多个来源时，每条结果都会标明来源。运行 `ask repo sync` 可刷新缓存；缓存超过三天时会在后台自动刷新。
 
 ---
 

@@ -44,8 +44,8 @@ A UTF-8 byte-order mark and Windows (CRLF) line endings are accepted.
 | `license` | string | License identifier (e.g. `MIT`) |
 | `tags` | list | Searchable tags |
 | `compatibility` | string | Environment requirements, at most 500 characters |
-| `allowed-tools` | list | Tools the skill expects the agent to use |
-| `metadata` | map | Additional string key/value pairs |
+| `allowed-tools` | string or list | Tools the skill expects the agent to use, e.g. `Read Grep Bash(git:*)` |
+| `metadata` | map | Additional string key/value pairs (nested values are accepted and kept as JSON) |
 | `dependencies` | list | Packages or tools the skill needs (informational; shown by `ask skill info`, not installed by ASK) |
 
 ---

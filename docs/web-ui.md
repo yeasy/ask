@@ -18,7 +18,7 @@ ask service start         # Run it in the background (see `ask service`)
 The server binds to `127.0.0.1:8125` before it announces anything, and reports a port conflict with a non-zero exit. It then prints a banner with the project and a **private sign-in link**, and opens the link in your browser (unless `--no-open`) through a short-lived private redirect file (mode 0600, deleted after 30 seconds), so the token never appears on a process command line:
 
 ```
-  ASK Web UI v1.12.2
+  ASK Web UI v1.14.0
   ──────────────────
 
   Project   /home/me/my-project

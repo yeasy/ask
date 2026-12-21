@@ -48,6 +48,8 @@ ask search <name>
 ask install anthropics/skills/skills/<name>
 ```
 
+If the message adds that **SkillHub could not be checked**, the SkillHub service is unavailable. Skills in the local index and explicit sources still install normally.
+
 ### "skill name … is ambiguous"
 
 The name exists in several repositories. Install one of the listed candidates, e.g. `ask install anthropics/pdf`.
@@ -168,6 +170,12 @@ ask repo list            # Check configured sources
 ask repo sync            # Refresh the local cache
 ask search <keyword> --remote
 ```
+
+Every word must appear in the name or description, so try fewer words.
+
+### The Cache Uses Too Much Disk Space
+
+Releases up to 1.14.0 kept full copies of every source in `~/.ask/repos`, over 1 GB with the defaults. Run `ask repo sync` once to replace them with an index of `SKILL.md` files. This needs git 2.35 or later.
 
 A source you removed with `ask repo remove` stays removed (`disabled_default_repos` in `ask.yaml`).
 

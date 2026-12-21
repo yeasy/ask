@@ -58,7 +58,7 @@ graph LR
 
 ### 1. CLI Layer (`cmd/`)
 
-Commands are built with [Cobra](https://github.com/spf13/cobra). Each file holds one command; `ask install`, `list`, `search`, `uninstall`, `update`, `check` and `sync` are root-level shortcuts of `ask skill …` / `ask repo sync`.
+Commands are built with [Cobra](https://github.com/spf13/cobra). Each file holds one command; `ask install`, `list`, `search`, `info`, `uninstall`, `update`, `check` and `sync` are root-level shortcuts of `ask skill …` / `ask repo sync`.
 
 ```
 cmd/

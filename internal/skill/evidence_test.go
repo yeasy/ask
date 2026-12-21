@@ -390,3 +390,37 @@ func TestFormatCount(t *testing.T) {
 		t.Errorf("CountNoun = %q", got)
 	}
 }
+
+func TestParseFrontmatter_AcceptedVariants(t *testing.T) {
+	m, err := ParseFrontmatter([]byte(`---
+name: x
+description: d
+allowed-tools: Read, Grep Bash(git add:*)
+tags: machine learning, pdf
+dependencies:
+metadata:
+  version: 1.0
+  openclaw: { "os": ["darwin"], "requires": { "bins": ["memo"], }, }
+---
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Name != "x" || m.Description != "d" || len(m.Dependencies) != 0 {
+		t.Errorf("unexpected metadata: %+v", m)
+	}
+	if got := strings.Join(m.AllowedTools, "|"); got != "Read|Grep|Bash(git add:*)" {
+		t.Errorf("allowed-tools = %q", got)
+	}
+	if got := strings.Join(m.Tags, "|"); got != "machine learning|pdf" {
+		t.Errorf("tags = %q", got)
+	}
+	if m.Metadata["version"] != "1.0" || m.Metadata["openclaw"] != `{"os":["darwin"],"requires":{"bins":["memo"]}}` {
+		t.Errorf("metadata = %v", m.Metadata)
+	}
+	for _, bad := range []string{"name: [a, b]", "metadata: text", "description: a: b", "allowed-tools: {a: b}"} {
+		if _, err := ParseFrontmatter([]byte("---\n" + bad + "\n---\n")); err == nil {
+			t.Errorf("%q should still be reported as invalid", bad)
+		}
+	}
+}

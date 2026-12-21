@@ -100,6 +100,8 @@ func ErrorCode(err error) string {
 		return CodeNotASkill
 	case errors.Is(err, repository.ErrInvalidName):
 		return CodeInvalidName
+	case errors.Is(err, repository.ErrUnavailable):
+		return CodeNetwork
 	case git.IsRefNotFound(err):
 		return CodeNotFound
 	}

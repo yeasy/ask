@@ -2,7 +2,7 @@
 
 Complete reference for all ASK commands. Run `ask <command> --help` for the authoritative flag list of your installed version.
 
-**Shortcuts.** `ask install` (aliases `ask add`, `ask i`), `ask list`, `ask search`, `ask uninstall`, `ask update`, `ask outdated` and `ask check` are shortcuts for the matching `ask skill …` command; `ask sync` is a shortcut for `ask repo sync`. `ask skills` is an alias for `ask skill`.
+**Shortcuts.** `ask install` (aliases `ask add`, `ask i`), `ask list`, `ask search`, `ask info`, `ask uninstall`, `ask update`, `ask outdated` and `ask check` are shortcuts for the matching `ask skill …` command; `ask sync` is a shortcut for `ask repo sync`. `ask skills` is an alias for `ask skill`.
 
 In your project, run `ask install anthropics/pdf --agent codex`, then `ask list`. Look for `Codex` in the `AGENTS` column beside `pdf`. The first install initializes the project automatically. For a graphical interface, run `ask serve`. Running `ask` shows common actions, including restore and update checks when you have locked skills. Use `ask --help` for the full command list.
 
@@ -55,13 +55,15 @@ ask search mcp                   # Search the local index first
 ask search pdf --local           # Use the local cache only
 ask search pdf --remote          # Query configured remote sources
 ask search mcp --min-stars 100 --json
+ask search react testing         # Every word must match, in any order
+ask search automation --limit 0  # Show all results instead of the first 20
 ```
 
 Local search and install completions use the configured sources and their selected directories. If a cache has no recorded origin, sync the repository before installing from its results. Typing a bare name still consults the shared index. Use a full URL to specify the source.
 
-By default, ASK searches the local cache, running `ask repo sync` on first use if the index is missing. If there are no matches, it queries up to five remote sources in parallel. Caches older than three days refresh in the background. With `--local` or `--offline`, even an empty or stale cache stays offline. Run `ask repo sync` when online to refresh it. Neither option can be combined with `--remote`.
+By default, ASK searches the local cache, running `ask repo sync` on first use if the index is missing. If there are no matches, it queries the sources that the cache does not cover (registries, topics, and repositories not synced within a day), up to five in parallel. Caches older than three days refresh in the background. With `--local` or `--offline`, even an empty or stale cache stays offline. Run `ask repo sync` when online to refresh it. Neither option can be combined with `--remote`.
 
-Exact names rank first, followed by prefixes, other name matches and remaining matches. Within each group, higher GitHub star counts rank first. Use `--min-stars` to set a minimum.
+Spaces, hyphens and underscores are equivalent, so `react best practices` finds `react-best-practices`. Exact names rank first, followed by prefixes, names containing the phrase, names containing every word, names containing some words, and description matches. Within each group, higher GitHub star counts rank first. Use `--min-stars` to set a minimum. Terminals too narrow for the table show each result on separate lines. `--json` prints every match unless `--limit` is given.
 
 - `SOURCE` shows a GitHub install path when available, otherwise the source name. For skills with the same name, review the path and use it directly, for example `ask install github.com/anthropics/skills/skills/pdf`.
 - A ✓ in `INSTALLED` means the skill is recorded in the current scope. ASK also compares the repository and directory when the manifest records a source. Use `--global` to check global installations.
@@ -166,7 +168,7 @@ Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.3
 
 - `ok` is `true` exactly when the command exits 0. `skills` has one entry per requested skill (per `ask.lock` entry on restore); `input` is the argument as given (the skill name on restore).
 - `status` is `installed`, `updated` (an existing copy was replaced), `unchanged` (with `code` `already_installed`) or `failed`.
-- `code` (for `failed`) is one of `conflict`, `local_modifications`, `trust_blocked`, `not_a_skill`, `invalid_name`, `policy_blocked`, `confirmation_required` (a SkillHub-resolved name; re-run with `--yes`), `canceled`, `not_found` (repository, version, path or name), `network`, `integrity_mismatch`, `unsafe_symlink`, `invalid_input` or `failed` (anything else). Treat an unknown code like `failed`.
+- `code` (for `failed`) is one of `conflict`, `local_modifications`, `trust_blocked`, `not_a_skill`, `invalid_name`, `policy_blocked`, `confirmation_required` (a SkillHub-resolved name; re-run with `--yes`), `canceled`, `not_found` (repository, version, path or name), `network` (the remote or SkillHub could not be reached), `integrity_mismatch`, `unsafe_symlink`, `invalid_input` or `failed` (anything else). Treat an unknown code like `failed`.
 - `message` is the installer's human-readable explanation. `grade` and `score` are the trust grade and score (0–100) when the skill was scored; `blockers` lists the findings behind a `trust_blocked` refusal. `source` has `type` (`git` or `local`), `url`, and, when set, `path`, `ref` and `commit`.
 - A failure before any skill is attempted (for example an unknown `--agent`, offline mode, or nothing to restore) leaves `skills` empty and sets `"error": {"code": "…", "message": "…"}`.
 - Fields and codes are only added within `schema_version` `"1"`; ignore unknown fields.
@@ -443,7 +445,7 @@ Create a new skill from a template in the current directory.
 
 ```bash
 ask skill create <name>                  # Interactive
-ask skill create my-skill --yes          # Defaults, no prompts
+ask skill create my-skill --yes          # Defaults, no prompts (automatic without a terminal)
 ask skill create my-skill --description "My awesome skill" --author "Alice"
 ```
 
@@ -617,7 +619,7 @@ ask serve --no-open    # Don't open the browser
 - Shuts down gracefully on Ctrl+C
 
 ```
-  ASK Web UI v1.12.2
+  ASK Web UI v1.14.0
   ──────────────────
 
   Project   /home/me/my-project

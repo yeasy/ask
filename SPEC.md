@@ -20,12 +20,12 @@ ASK 是一个用于管理 AI Agent 技能的命令行工具，类似于 Homebrew
 | `ask` | 显示常用操作，有锁定技能时提示恢复和检查更新。`ask --help` 列出完整命令 | ✅ |
 | `ask init` | 可选的交互式初始化，选择智能体和入门技能包，记录对已检测智能体的取消勾选 | ✅ |
 | **技能管理 (ask skill)** | | |
-| `ask skill search [keyword]` | 按相关性搜索，区分同名技能来源，标记已安装项。`--json` 提供可选的 `install_ref` | ✅ |
+| `ask skill search [keyword]` | 按相关性搜索，区分同名技能来源，标记已安装项。默认显示前 20 项，`--limit` 可调整。`--json` 提供可选的 `install_ref` | ✅ |
 | `ask skill install <skill>` | 首次安装自动初始化项目，将技能记录到 `ask.lock` | ✅ |
 | `ask skill install owner/repo/path@v1.0` | 版本锁定安装 | ✅ |
 | `ask skill uninstall <skill>` | 完全卸载技能（`--agent` 只取消某个 Agent 的链接，`--force` 删除非 ASK 创建的同名内容） | ✅ |
 | `ask skill list` | 列出技能和关联智能体，不初始化项目。清单缺失或未列出技能时查看所选范围的默认技能目录 | ✅ |
-| `ask skill info <skill>` | 显示技能详情 | ✅ |
+| `ask skill info <skill>` | 显示技能详情（根命令别名 `ask info`） | ✅ |
 | `ask skill update [skill]` | 更新技能到最新版本 | ✅ |
 | `ask skill outdated` | 检查可更新的技能（根命令别名 `ask outdated`） | ✅ |
 | `ask skill create <name>` | 创建技能模板 | ✅ |
@@ -268,7 +268,7 @@ ask/
 
 1. **并行搜索与更新检查**: 使用 goroutines 并行查询多个来源，`git ls-remote` 并行检查更新
 2. **精确的稀疏抓取**: 每个仓库/ref 只做一次浅克隆、稀疏、不下载多余 blob 的抓取
-3. **本地缓存与搜索**。`ask repo sync` 在 `~/.ask/repos` 建立索引。搜索默认优先查缓存，`--local` 或 `--offline` 不触发同步或远程查询。结果按名称完全匹配、前缀、包含关键词、其他匹配排序，组内按星标数降序。搜索和列表的 JSON 空结果均为 `[]`。
+3. **本地缓存与搜索**。`ask repo sync` 在 `~/.ask/repos` 建立索引，只检出 `SKILL.md`（git 2.35+）。搜索默认优先查缓存，`--local` 或 `--offline` 不触发同步或远程查询。查询按词匹配且不限顺序。结果按名称完全匹配、前缀、包含短语、包含全部词、包含部分词、仅描述匹配排序，组内按星标数降序。搜索和列表的 JSON 空结果均为 `[]`。
 4. **默认来源合并**: 加载配置时自动合并默认来源（`disabled_default_repos` 中的除外）
 
 ---

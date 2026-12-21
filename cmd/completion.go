@@ -86,7 +86,7 @@ func completeSkillNames(cmd *cobra.Command, _ []string, toComplete string) ([]st
 		def := config.DefaultConfig()
 		cfg = &def
 	}
-	skills, err := searchCache(cfg, "", true)
+	skills, _, err := searchCache(cfg, "", true)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}

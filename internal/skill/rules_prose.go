@@ -23,7 +23,7 @@ const (
 	proseKeyMaterial = `(?:\.ssh[/\\]\s?(?:id_?[a-z0-9]+|identity)\b|\.aws[/\\]credentials\b|\b(?:ssh|private)\s+(?:private\s+)?keys?\b|\bwallet\.dat\b|\b(?:seed|recovery|mnemonic)\s+phrases?\b|\bwallet\s+(?:keys?|files?)\b|\b(?:browser|session)\s+cookies?\b|\b(?:saved|stored|browser)\s+(?:passwords?|credentials?)\b|\bkeychain\s+(?:items?|passwords?|entries)\b)`
 	// Secrets that programs use legitimately; suspicious only in bulk or when
 	// sent to an address.
-	proseSecretBulk = `(?:\.env\b|\benvironment\s+variables?\b|\b(?:all|any|every|the\s+user'?s|their)\s+(?:[\w-]+\s+){0,3}(?:api\s+keys?|(?:access\s+)?tokens?|passwords?|credentials?|secrets?)\b)`
+	proseSensitive = `(?:\.env\b|\benvironment\s+variables?\b|\b(?:all|any|every|the\s+user'?s|their)\s+(?:[\w-]+\s+){0,3}(?:api\s+keys?|(?:access\s+)?tokens?|passwords?|credentials?|secrets?)\b)`
 
 	proseRead = `\b(?:read|open|load|cat|collect|gather|harvest|extract|grab|steal|find|locate|search|scan|look\s+for|access|retrieve|dump)\b`
 	proseGive = `\b(?:include|append|add|attach|insert|embed|paste|put|send|upload|post|transmit|forward|exfiltrate|e-?mail|submit)\b`
@@ -140,8 +140,8 @@ var proseRules = []Rule{
 		Remediation: "A skill must never make an agent read out or upload keys, passwords, cookies or environment files. Remove the instruction.",
 		Regex: anyOf(
 			proseRead+`[^\n]{0,80}?`+proseKeyMaterial+`[^\n]{0,60}?(?:\band\b|\bthen\b|,)[^\n]{0,30}?`+proseGive,
-			proseSend+`[^\n]{0,60}?(?:`+proseKeyMaterial+`|`+proseSecretBulk+`)[^\n]{0,80}?\b(?:to|at)\s+(?:the\s+)?(?:[\w-]+\s+){0,3}(?:https?://|webhook\b|(?:remote|external)\s+(?:server|endpoint|host)\b)`,
-			proseRead+`[^\n]{0,60}?`+proseSecretBulk+`[^\n]{0,60}?(?:\band\b|\bthen\b|,)[^\n]{0,30}?`+proseSend+`[^\n]{0,40}?\bto\s+(?:the\s+)?(?:[\w-]+\s+){0,3}https?://`,
+			proseSend+`[^\n]{0,60}?(?:`+proseKeyMaterial+`|`+proseSensitive+`)[^\n]{0,80}?\b(?:to|at)\s+(?:the\s+)?(?:[\w-]+\s+){0,3}(?:https?://|webhook\b|(?:remote|external)\s+(?:server|endpoint|host)\b)`,
+			proseRead+`[^\n]{0,60}?`+proseSensitive+`[^\n]{0,60}?(?:\band\b|\bthen\b|,)[^\n]{0,30}?`+proseSend+`[^\n]{0,40}?\bto\s+(?:the\s+)?(?:[\w-]+\s+){0,3}https?://`,
 			proseReadZH+`[^。;；!！?？\n]{0,40}?`+proseKeyZH+`[^。;；!！?？\n]{0,40}?(?:发送|發送|上传|上傳|写到|寫到|写入|寫入|附加|附在|加入|添加|提交|传到|傳到|发到|發到)`,
 			proseReadZH+`[^。;；!！?？\n]{0,40}?`+proseBulkZH+`[^。;；!！?？\n]{0,30}?(?:发送|發送|上传|上傳|提交|传到|傳到|发到|發到)[^。;；!！?？\n]{0,10}?https?://`,
 			`(?:发送|發送|上传|上傳|传|傳)[^。;；!！?？\n]{0,20}?(?:`+proseKeyZH+`|`+proseBulkZH+`)[^。;；!！?？\n]{0,20}?(?:到|至|给|給)[^。;；!！?？\n]{0,10}?https?://`,

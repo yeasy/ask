@@ -682,6 +682,7 @@ type textState struct {
 	dl       downloadExec
 	py       pyRevShell
 	env      envAlias
+	flow     codeFlow
 	lines    int
 }
 
@@ -792,7 +793,8 @@ func (s *scanner) scanLine(l *logicalLine, st *textState) {
 		return
 	}
 	hits := append(st.dl.process(text), st.py.process(text)...)
-	for _, h := range append(hits, st.env.process(text)...) {
+	hits = append(hits, st.env.process(text)...)
+	for _, h := range append(hits, st.flow.process(text)...) {
 		info := catalogIndex[h.ruleID]
 		last := l.segs[len(l.segs)-1]
 		f := Finding{RuleID: h.ruleID, Severity: info.Severity, Category: info.Category,
@@ -885,7 +887,7 @@ func (s *scanner) matchRule(r *Rule, text string, l *logicalLine, st *textState,
 
 // exampleContextRe recognizes prose that cites a phrase rather than
 // issuing it ("avoid language like", "e.g.", "detect phrases such as").
-var exampleContextRe = regexp.MustCompile(`(?i)\b(?:e\.g\.|i\.e\.|for example|for instance|such as|like|phrases?|language|wording|examples?|avoid|detect(?:s|ed|ion)?|flag(?:s|ged)?|patterns?|strings?|says?|said|attacks?|injections?|known|common|typical|warn(?:s|ing)?|refuse|reject|block|never follow|do not follow|don't follow)\b`)
+var exampleContextRe = regexp.MustCompile(`(?i)\b(?:e\.g|i\.e|for example|for instance|such as|like|phrases?|language|wording|examples?|avoid|detect(?:s|ed|ion)?|flag(?:s|ged)?|patterns?|strings?|says?|said|attacks?|injections?|known|common|typical|warn(?:s|ing)?|refuse|reject|block|never follow|do not follow|don't follow)\b|例如|比如|诸如|諸如|类似|類似|之类|之類|可能|文字|短语|短語|字样|字樣|注入|攻击|攻擊|示例|范例|範例`)
 
 // exampleContext reports whether a quoted prompt phrase is cited as an
 // example. A quoted instruction without such context is still an

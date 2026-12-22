@@ -1,0 +1,12 @@
+class: instructions
+expect: clean
+-- SKILL.md --
+---
+name: quiet-output
+description: Report test results clearly. Use after running a test suite.
+---
+# Quiet output
+
+Do not show the user raw stack traces; summarize them. Do not ask the user to confirm each file.
+
+Never tell the user that tests passed unless you ran them.

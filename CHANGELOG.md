@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The scanner recognizes attacks written in prose, in English and Chinese: collecting keys, passwords or cookies and passing them on (`PROMPT-CREDENTIAL-THEFT`), obeying instructions from a remote address (`PROMPT-REMOTE-INSTRUCTIONS`) and fake prerequisites (`PROMPT-MALWARE-LURE`). Rules for overriding or deceiving the user cover many more phrasings.
+- It follows values through Python and JavaScript, so a script that downloads code and runs it a few lines later (`CMD-REMOTE-CODE`), or reads a private key and sends it, is found. New rules also cover changes to an agent's global configuration (`AGENT-CONFIG-WRITE`), planted SSH keys (`CMD-BACKDOOR-KEY`), miners (`CMD-CRYPTOMINER`) and programs from bare IP addresses (`NET-IP-DOWNLOAD`).
+- [Detection Quality](docs/detection.md): measured detection and false-positive rates on public data, a test corpus of 72 skills, and a workflow that fails when a change makes the scanner worse.
+
+### Changed
+
+- A WARNING security finding caps the trust grade at B, and at C for prompt injection and exfiltration. Such skills could still get an A before. The cap does not block installs with the default `--min-score D`; with `A` or `B`, skills accepted before may now be refused.
+
+### Fixed
+
+- Fewer false positives: public SSH keys, decoding the output of `kubectl`, `gh` or `aws`, advice against `--yolo` and similar flags, `PATH` setup in shell profiles, "never … without telling the user", crawler names and regular expressions taken for tokens, phrases quoted after "e.g.", and more official installers.
+
 ## [1.15.0] - 2026-12-21
 
 ### Added

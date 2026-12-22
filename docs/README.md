@@ -12,6 +12,7 @@ Welcome to the ASK (Agent Skills Kit) documentation.
 | [Skill Format](skill-format.md) | Creating skills with SKILL.md |
 | [Configuration](configuration.md) | ask.yaml, ask.lock, .askcheck.yaml and environment variables |
 | [Security Rules](security-rules.md) | Every scanner rule, severities and how to suppress findings |
+| [Detection Quality](detection.md) | Measured detection and false-positive rates, and the test data |
 | [Troubleshooting](troubleshooting.md) | Common issues and solutions |
 | [Architecture](architecture.md) | Internal design and structure |
 | [Web UI](web-ui.md) | Guide to the visual web interface |

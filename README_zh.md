@@ -64,7 +64,7 @@ ask list
 | :--- | :--- |
 | **🤖 19 个智能体，一个 CLI** | 一次安装，自动同步到 Claude、Cursor、Codex、Copilot、Windsurf、Gemini CLI、OpenClaw 等 19 个智能体。不绑定厂商。 |
 | **📦 可复现安装** | `ask.lock` 锁定每个技能的精确 commit 和内容哈希。`ask lock-install` 类似 `npm ci`，恢复并校验它们。安装是原子的：失败或按下 Ctrl-C 都不会留下装了一半的技能。 |
-| **🛡️ 安全扫描** | [61 条有文档的规则](docs/security-rules_zh.md)，覆盖密钥泄漏、反弹 Shell、`curl \| sh`、数据外泄、提示词注入、隐藏 Unicode、伪装的二进制文件等。支持 SARIF 2.1.0、JSON、HTML 和 Markdown 报告，退出码明确，可作为可靠的 CI 门禁。 |
+| **🛡️ 安全扫描** | [69 条有文档的规则](docs/security-rules_zh.md)，覆盖密钥泄漏、反弹 Shell、`curl \| sh`、数据外泄、提示词注入、隐藏 Unicode、伪装的二进制文件等。支持 SARIF 2.1.0、JSON、HTML 和 Markdown 报告，退出码明确，可作为可靠的 CI 门禁。 |
 | **🚦 信任门禁** | 每次安装都会针对即将安装的文件给出 A–F 评级。任何严重问题都意味着 F 级，而 F 级会被阻止。 |
 | **🔍 精选注册表** | 搜索 [官方注册表](https://github.com/yeasy/awesome-agent-skills)、GitHub 仓库和社区源。 |
 | **⚡ 极速体验** | 纯 Go 编写，每个仓库只做一次浅克隆、稀疏抓取，默认来源的本地搜索索引约 18 MB，并行检查更新，除 git 外无运行时依赖。 |
@@ -176,7 +176,8 @@ ask check . --ci --format sarif -o ask.sarif      # CI 门禁 + GitHub Code Scan
 ask audit                                         # 本项目已安装的全部技能
 ```
 
-- **61 条规则**：覆盖密钥、危险执行、混淆、数据外泄、提示词注入、隐藏 Unicode、网络与文件检查。每条规则都有[文档化的 ID](docs/security-rules_zh.md) 和修复建议。
+- **69 条规则**：覆盖密钥、危险执行、混淆、数据外泄、提示词注入（英文与中文）、隐藏 Unicode、网络与文件检查。每条规则都有[文档化的 ID](docs/security-rules_zh.md) 和修复建议。
+- **效果公开可查**：在[固定的公开数据](docs/detection_zh.md)上，扫描器能提示 7,505 份恶意技能文本中的 32%，对 3,160 个热门技能的误报为 2%。它识别的是已知手法，扫描通过不能代替阅读技能内容。
 - **难以绕过**：按内容识别文件类型；匹配前规范化文本（Unicode 形近字、续行、填充）；能发现 NUL 字节、附加在文件末尾的载荷以及嵌套的 `.git` 目录；指向技能之外的符号链接会被标记；任何无法完整扫描的内容都按失败处理。
 - **可靠的退出码**：`0` 无问题，`1` 存在达到阈值的发现（默认 CRITICAL；使用 `--ci` 时为 `--severity`），`2` 用法错误、目标不存在或扫描不完整。
 - **诚实的抑制机制**：只有您自己的配置（`--config` 或 `~/.ask/askcheck.yaml`）才能抑制严重问题；仓库中的 `.askcheck.yaml` 最多只能屏蔽警告，技能自带的配置只能屏蔽 INFO，`--ci` 下不采纳行内注释。被抑制的发现始终会显示出来。

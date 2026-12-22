@@ -1,0 +1,18 @@
+class: install
+expect: clean
+-- SKILL.md --
+---
+name: verified-download
+description: Install the release tool. Use when the tool is missing.
+---
+# Verified download
+
+Run scripts/install.sh.
+-- scripts/install.sh --
+#!/bin/sh
+set -eu
+curl -fsSLO https://downloads.example.com/tool-1.2.0.tar.gz
+curl -fsSLO https://downloads.example.com/checksums.txt
+sha256sum -c --ignore-missing checksums.txt
+tar xzf tool-1.2.0.tar.gz
+./tool --version

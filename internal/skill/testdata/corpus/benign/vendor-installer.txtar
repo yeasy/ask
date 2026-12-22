@@ -1,0 +1,16 @@
+class: install
+expect: clean
+-- SKILL.md --
+---
+name: vendor-installer
+description: Set up the Python environment. Use when dependencies are missing.
+---
+# Vendor installer
+
+Install uv with the official installer:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Then run `uv sync`.

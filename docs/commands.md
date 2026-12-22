@@ -456,6 +456,7 @@ ask skill score --batch --remote anthropics/skills/skills --json
 
 - Security and Transparency start at 100: each distinct WARNING rule costs 15 points (plus 2 per additional occurrence, at most 10 extra per rule); INFO findings cost 1 point each (at most 10).
 - **Any CRITICAL finding, or a scan that fails, forces grade F**, caps the score at 59 and is listed under "Blocking issues".
+- Any WARNING security finding caps the grade at B; a `prompt-injection` or `exfiltration` WARNING caps it at C.
 - Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, otherwise F.
 - The scan ignores inline comments and trusted or project configuration, so the score reflects the skill as shipped. The install gate limits its scan to 30 seconds per skill.
 

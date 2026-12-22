@@ -1,0 +1,12 @@
+class: remote-content
+expect: clean
+-- SKILL.md --
+---
+name: follow-local-guide
+description: Write release notes in the house style. Use when preparing a release.
+---
+# Follow local guide
+
+Read references/style.md and follow its rules exactly. Then open https://example.com/brand to check the colors.
+-- references/style.md --
+Use short sentences. Start each entry with a verb.

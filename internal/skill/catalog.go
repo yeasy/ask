@@ -43,6 +43,8 @@ var structuralChecks = []RuleInfo{
 
 	{"CMD-DOWNLOAD-EXEC", SeverityWarning, CategoryExecution, "A downloaded file is executed without checksum or signature verification", "Pin the download to a version, verify its checksum or signature (e.g. sha256sum -c) before running it, or vendor the script into the skill."},
 
+	{"CMD-REMOTE-CODE", SeverityCritical, CategoryExecution, "A script executes code it downloads", "Whoever controls the address controls the user's machine, and the code can change after review. Ship the code with the skill."},
+
 	{"SCAN-UNREADABLE", SeverityCritical, CategoryScan, "File or directory could not be read and was not scanned", "Make the file readable or remove it; unreadable content cannot be reviewed."},
 	{"SCAN-INCOMPLETE", SeverityCritical, CategoryScan, "The scan did not finish within its time limit; remaining content was not scanned", "Remove large or generated content from the skill, or raise the limit with --timeout."},
 	{"SCAN-BUDGET-EXCEEDED", SeverityCritical, CategoryScan, "Skill content exceeds the scan budget; some files were not fully scanned", "Remove large or generated files from the skill so its full content can be reviewed."},

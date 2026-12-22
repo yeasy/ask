@@ -64,7 +64,7 @@ Look for `Shared, Claude Code` in the `AGENTS` column of the `pdf` row. "Shared"
 | :--- | :--- |
 | **🤖 19 Agents, One CLI** | Install once, auto-sync to Claude, Cursor, Codex, Copilot, Windsurf, Gemini CLI, OpenClaw, and 12 more. No vendor lock-in. |
 | **📦 Reproducible Installs** | `ask.lock` pins the exact commit and a content hash of every skill. `ask lock-install` restores and verifies them, like `npm ci`. Installs are atomic: a failure or Ctrl-C never leaves a half-installed skill. |
-| **🛡️ Security Scanner** | [61 documented rules](docs/security-rules.md) for secrets, reverse shells, `curl \| sh`, exfiltration, prompt injection, hidden Unicode, disguised binaries and more. SARIF 2.1.0, JSON, HTML and Markdown reports; a reliable CI gate with clear exit codes. |
+| **🛡️ Security Scanner** | [69 documented rules](docs/security-rules.md) for secrets, reverse shells, `curl \| sh`, exfiltration, prompt injection, hidden Unicode, disguised binaries and more. SARIF 2.1.0, JSON, HTML and Markdown reports; a reliable CI gate with clear exit codes. |
 | **🚦 Trust Gate** | Every install is scored A–F on the exact files being installed. Any critical finding means grade F, and grade F is blocked. |
 | **🔍 Curated Registry** | Search across the [official registry](https://github.com/yeasy/awesome-agent-skills), GitHub repos, and community sources. |
 | **⚡ Blazing Fast** | Written in Go. One shallow, sparse fetch per repository, a local search index of about 18 MB for the default sources, parallel update checks, and no runtime dependencies besides git. |
@@ -176,7 +176,8 @@ ask check . --ci --format sarif -o ask.sarif      # CI gate + GitHub Code Scanni
 ask audit                                         # everything installed for this project
 ```
 
-- **61 rules** across secrets, dangerous execution, obfuscation, exfiltration, prompt injection, hidden Unicode, network and file checks. Each has a [documented ID](docs/security-rules.md) with remediation.
+- **69 rules** across secrets, dangerous execution, obfuscation, exfiltration, prompt injection (English and Chinese), hidden Unicode, network and file checks. Each has a [documented ID](docs/security-rules.md) with remediation.
+- **Measured in public:** on [pinned public data](docs/detection.md) the scanner flags 32% of 7,505 malicious skill texts and 2% of 3,160 popular skills. It recognizes known techniques; a clean scan does not replace reading a skill.
 - **Hard to bypass:** files are classified by content, text is normalized (Unicode look-alikes, line continuations, padding), NUL bytes, appended payloads and nested `.git` directories are caught, symlinks escaping the skill are flagged, and anything that cannot be scanned fully fails closed.
 - **Reliable exit codes:** `0` clean, `1` findings at or above the threshold (CRITICAL; or `--severity` with `--ci`), `2` usage error, missing target or incomplete scan.
 - **Honest suppressions:** only your own config (`--config` or `~/.ask/askcheck.yaml`) can suppress criticals; a repository's `.askcheck.yaml` can silence warnings at most, a skill's own config only INFO, and `--ci` ignores inline comments. Suppressed findings are always shown.

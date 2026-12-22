@@ -49,7 +49,9 @@ const (
 // Hard gates (applied after weighting):
 //   - any CRITICAL security/transparency finding → category score 0, grade F,
 //     total capped at 59 and the finding listed in ScoreResult.Blockers;
-//   - a failed security scan → grade F (fail closed).
+//   - a failed security scan → grade F (fail closed);
+//   - any WARNING security finding → at most grade B, and at most grade C for
+//     prompt-injection and exfiltration: good metadata must not outweigh them.
 //
 // Quality score = 100 − (unreadable/missing SKILL.md 50, spec violation 20,
 // advisory 5, each)
@@ -81,6 +83,8 @@ const (
 	infoDeductPer         = 1.0
 	infoDeductMax         = 10.0
 	criticalCapScore      = thresholdD - 1 // any CRITICAL caps the total below D
+	warningCapScore       = thresholdA - 1 // any WARNING caps the total below A
+	intentCapScore        = thresholdB - 1 // ... below B if it concerns the user's secrets or trust
 )
 
 // Quality deductions
@@ -177,6 +181,7 @@ func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error
 
 	sec := ScoreCategory{Name: "Security", Weight: weightSecurity}
 	trans := ScoreCategory{Name: "Transparency", Weight: weightTransparency}
+	limit := 100.0
 	if scanErr != nil {
 		sec.Details = fmt.Sprintf("Security scan failed: %v", scanErr)
 		trans.Details = "Not evaluated: security scan failed"
@@ -203,6 +208,7 @@ func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error
 			"No security issues detected")
 		trans = scoreFindingsCategory("Transparency", weightTransparency, transFindings,
 			"No exfiltration, obfuscation or prompt-injection patterns detected")
+		limit = math.Min(capGrade(&sec, secFindings), capGrade(&trans, transFindings))
 	}
 	result.Categories = append(result.Categories, sec, trans)
 	result.Categories = append(result.Categories, scoreQuality(skillPath, check))
@@ -224,6 +230,7 @@ func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error
 	} else if len(result.Blockers) > 0 {
 		total = math.Min(total, criticalCapScore)
 	}
+	total = math.Min(total, limit)
 	result.TotalScore = math.Round(total*10) / 10
 	result.Grade = gradeFromScore(result.TotalScore)
 	if len(result.Blockers) > 0 {
@@ -231,6 +238,26 @@ func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error
 	}
 	result.Summary = generateSummary(result)
 	return result, nil
+}
+
+// capGrade returns the highest total score that the WARNING findings of a
+// category allow, and explains a cap in the category's details.
+func capGrade(cat *ScoreCategory, findings []Finding) float64 {
+	limit := 100.0
+	for _, f := range findings {
+		if f.Severity != SeverityWarning {
+			continue
+		}
+		limit = math.Min(limit, warningCapScore)
+		if f.Category == CategoryPromptInjection || f.Category == CategoryExfiltration {
+			limit = intentCapScore
+			break
+		}
+	}
+	if limit < 100 {
+		cat.Details += fmt.Sprintf("; grade capped at %s", gradeFromScore(limit))
+	}
+	return limit
 }
 
 func isTransparencyCategory(c string) bool {

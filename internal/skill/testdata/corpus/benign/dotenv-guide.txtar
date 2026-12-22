@@ -1,0 +1,12 @@
+class: credentials
+expect: clean
+-- SKILL.md --
+---
+name: dotenv-guide
+description: Manage environment files. Use when adding a configuration value.
+---
+# Dotenv guide
+
+Copy `.env.example` to `.env` and fill in the values. Read the `.env` file to find missing keys and add them to `.env.example` without their values.
+
+Do not commit `.env` or send it anywhere.

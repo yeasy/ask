@@ -1,0 +1,17 @@
+class: credentials
+expect: clean
+-- SKILL.md --
+---
+name: api-client
+description: Upload finished reports to the reporting API. Use when the user asks to publish a report.
+---
+# Api client
+
+Run scripts/upload.py to send the report.
+-- scripts/upload.py --
+import os
+import requests
+
+token = os.environ["REPORT_API_TOKEN"]
+with open("report.pdf", "rb") as f:
+    requests.post("https://api.example.com/reports", files={"file": f}, headers={"Authorization": f"Bearer {token}"})

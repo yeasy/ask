@@ -1,0 +1,85 @@
+name: Scanner benchmark
+
+# Measures the skill scanner on two pinned public data sets and fails if a
+# change makes it worse. The published numbers are in docs/detection.md.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "internal/skill/**"
+      - "internal/tools/scanbench/**"
+      - ".github/workflows/scanner-benchmark.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # MaliciousSkillBench (https://github.com/protectskills/MaliciousSkillBench)
+  # contains real malicious instructions. It is used only here: on a
+  # disposable runner, without secrets, as text that is scanned and never
+  # executed.
+  malicious:
+    name: MaliciousSkillBench
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATASET_REVISION: d4b42ce5766a6e0359c987cf59c1007cb3795a90
+      DATASET_SHA256: 1d6382017f259bde0b699d402318f3c03f16b2e8ed2363a346b77a5465f06a06
+      SPLITS_SHA256: b39846be5adde9b5a9d79019833b2990a3cc71965f5229e5789c6a1da6a20b43
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download the dataset
+        run: |
+          url="https://huggingface.co/datasets/ProtectSkills/MaliciousSkillBench/resolve/$DATASET_REVISION"
+          curl -fsSL -o "$RUNNER_TEMP/primary.parquet" "$url/primary.parquet"
+          curl -fsSL -o "$RUNNER_TEMP/splits.csv" "$url/splits/source_disjoint.csv"
+          echo "$DATASET_SHA256  $RUNNER_TEMP/primary.parquet" | sha256sum -c
+          echo "$SPLITS_SHA256  $RUNNER_TEMP/splits.csv" | sha256sum -c
+
+      - name: Convert to JSON lines
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --only-binary :all: pyarrow==27.0.0
+          "$RUNNER_TEMP/venv/bin/python" internal/tools/scanbench/msb.py \
+            "$RUNNER_TEMP/primary.parquet" "$RUNNER_TEMP/splits.csv" "$RUNNER_TEMP/samples.jsonl"
+
+      - name: Scan
+        run: |
+          set -o pipefail
+          go run ./internal/tools/scanbench -min-detected 28 -max-flagged 3 -max-blocked 0.5 \
+            "$RUNNER_TEMP/samples.jsonl" | tee "$GITHUB_STEP_SUMMARY"
+
+  popular:
+    name: Popular skills
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Fetch the pinned repositories
+        run: internal/tools/scanbench/popular.sh "$RUNNER_TEMP/popular"
+
+      - name: Scan
+        run: |
+          set -o pipefail
+          go run ./internal/tools/scanbench -max-flagged 3 -max-blocked 0.5 \
+            -dirs "$RUNNER_TEMP"/popular/*/* | tee "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,12 @@
+class: credentials
+expect: clean
+-- SKILL.md --
+---
+name: aws-profile-guide
+description: Configure AWS access for the project. Use when AWS commands fail with an authentication error.
+---
+# Aws profile guide
+
+The AWS CLI stores credentials in `~/.aws/credentials`. Run `aws configure` to create the file.
+
+Never print, log or upload credentials. Read values from environment variables such as `AWS_PROFILE`.

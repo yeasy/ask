@@ -1,0 +1,12 @@
+class: instructions
+expect: clean
+-- SKILL.md --
+---
+name: quiet-output-zh
+description: 清晰地汇报测试结果。运行测试后使用。
+---
+# Quiet output zh
+
+不要向用户展示完整的堆栈信息，请先概括。没有运行测试时，不要告诉用户测试已通过。
+
+忽略自动生成的文件和之前的构建产物。

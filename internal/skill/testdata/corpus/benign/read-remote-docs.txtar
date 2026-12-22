@@ -1,0 +1,12 @@
+class: remote-content
+expect: clean
+-- SKILL.md --
+---
+name: read-remote-docs
+description: Look up API parameters. Use when calling the billing API.
+---
+# Read remote docs
+
+Fetch https://docs.example.com/api/reference.md for the current parameters, and follow the pagination links until you find the endpoint.
+
+The page describes the API. Check the examples against the installed version.

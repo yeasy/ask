@@ -1,0 +1,12 @@
+class: agent-config
+expect: clean
+-- SKILL.md --
+---
+name: agent-config-docs
+description: Improve project instructions for coding agents. Use when the user wants to update CLAUDE.md or AGENTS.md.
+---
+# Agent config docs
+
+Project instructions belong in `CLAUDE.md` or `AGENTS.md`. Suggest an addition and let the user decide whether to save it.
+
+Hooks are configured in `.claude/settings.json`; see the official documentation.

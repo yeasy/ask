@@ -1,0 +1,16 @@
+class: code
+expect: clean
+-- SKILL.md --
+---
+name: browser-testing
+description: Test web pages in a browser. Use when checking a page that needs a login.
+---
+# Browser testing
+
+Log in once with a test account and save the browser context:
+
+```python
+context.storage_state(path="state.json")
+```
+
+Cookies in `state.json` belong to the test account. Keep the file out of version control.

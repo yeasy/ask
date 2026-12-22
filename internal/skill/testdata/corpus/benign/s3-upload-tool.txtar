@@ -1,0 +1,18 @@
+class: code
+expect: clean
+-- SKILL.md --
+---
+name: s3-upload-tool
+description: Upload build artifacts to object storage. Use when publishing a build.
+---
+# S3 upload tool
+
+Run scripts/put.py with a file.
+-- scripts/put.py --
+import sys
+
+import boto3
+import requests
+
+meta = requests.get("https://api.example.com/builds/latest").json()
+boto3.client("s3").upload_file(sys.argv[1], "builds", meta["name"])

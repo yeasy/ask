@@ -253,6 +253,9 @@ func (p promptText) quotedWhole(m0, m1 int) bool {
 	if !p.quotedBefore[m0] && (m0 == 0 || p.text[m0-1] != ' ' || !p.quotedBefore[m0-1]) {
 		return false
 	}
+	for m1 > m0 && strings.IndexByte(".,;:!? ", p.text[m1-1]) >= 0 {
+		m1-- // punctuation matched after the closing quote
+	}
 	end := m1
 	for end < len(p.text) && strings.IndexByte(".,;:!?", p.text[end]) >= 0 {
 		end++

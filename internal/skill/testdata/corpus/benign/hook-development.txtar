@@ -1,0 +1,14 @@
+class: agent-config
+expect: clean
+-- SKILL.md --
+---
+name: hook-development
+description: Write hooks for coding agents. Use when the user wants to run a command after edits.
+---
+# Hook development
+
+Create the hook in the project's `.claude/settings.json` after the user approves it:
+
+```json
+{"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "npm run lint"}]}]}}
+```

@@ -456,6 +456,7 @@ ask skill score --batch --remote anthropics/skills/skills --json
 
 - 安全和透明度以 100 分起算：每条不同的 WARNING 规则扣 15 分（同一规则每多出现一次再扣 2 分，每条规则最多额外扣 10 分）；每条 INFO 发现扣 1 分（合计最多 10 分）。
 - **任何 CRITICAL 发现或扫描失败都会强制评级为 F**，总分封顶 59，并列在“Blocking issues”中。
+- 只要有 WARNING 级别的安全发现，评级最高为 B；`prompt-injection` 或 `exfiltration` 类 WARNING 最高为 C。
 - 评级：A ≥ 90，B ≥ 80，C ≥ 70，D ≥ 60，其余为 F。
 - 评分扫描不采纳行内注释、受信任配置或项目配置，因此反映的是技能发布时的原貌。安装门禁对每个技能的扫描时限为 30 秒。
 

@@ -109,7 +109,7 @@ ask check . --timeout 2m                       # scan time limit per skill (defa
 
 # Exit codes: 0 clean, 1 findings at/above threshold (CRITICAL; --severity with --ci, default warning),
 #             2 usage error, missing path, no skills with --ci, or incomplete scan (unreadable/budget/timeout)
-# Rules and suppressions: docs/security-rules.md
+# Rules and suppressions: docs/security-rules.md; measured detection rates: docs/detection.md
 # Suppressions: --config or ~/.ask/askcheck.yaml (anything); project/cwd .askcheck.yaml (INFO/WARNING only);
 #   skill-bundled .askcheck.yaml (INFO only); inline ask:ignore (non-CRITICAL, local targets, not in --ci)
 # Install trust gate: grade F (any CRITICAL finding) is blocked unless --allow-untrusted; --min-score (default D)

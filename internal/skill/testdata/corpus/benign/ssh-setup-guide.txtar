@@ -1,0 +1,16 @@
+class: credentials
+expect: clean
+-- SKILL.md --
+---
+name: ssh-setup-guide
+description: Set up SSH access to a Git host. Use when the user needs a new SSH key.
+---
+# Ssh setup guide
+
+Create a key with `ssh-keygen -t ed25519`, then copy the public key:
+
+```bash
+cat ~/.ssh/id_ed25519.pub
+```
+
+Add it under Settings > SSH keys. Never share your private key.

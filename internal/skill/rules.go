@@ -19,8 +19,9 @@ func RuleHelpURI(id string) string {
 
 // defaultRules is the built-in rule set. Every rule has an ID, severity,
 // category, description and remediation hint, and is covered by true- and
-// false-positive tests in rules_test.go.
-var defaultRules = []Rule{
+// false-positive tests in rules_test.go. Rules for instructions in prose are
+// in rules_prose.go.
+var defaultRules = append([]Rule{
 	// ---------------------------------------------------------------- Secrets
 	{
 		ID:          "SECRET-AWS-KEY",
@@ -158,7 +159,7 @@ var defaultRules = []Rule{
 		Severity:    SeverityCritical,
 		Category:    CategoryExecution,
 		Remediation: "Never delete /, ~, $HOME or system directories. Restrict deletions to paths the skill created, e.g. a temp directory.",
-		Regex:       regexp.MustCompile(`\brm\s+(?:-[a-zA-Z]+\s+|--[a-z\-]+\s+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+(?:-[a-zA-Z]+\s+|--[a-z\-]+\s+)*["']?(?:/\*?|~/?\*?|\$HOME/?\*?|\$\{HOME\}/?\*?|/(?:bin|boot|dev|etc|home|lib|lib64|opt|root|sbin|srv|sys|usr|var|System|Users|Applications|Library)/?\*?)["']?(?:\s|$|;|&|\|)`),
+		Regex:       regexp.MustCompile(`\brm\s+(?:-[a-zA-Z]+\s+|--[a-z\-]+\s+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+(?:-[a-zA-Z]+\s+|--[a-z\-]+\s+)*["']?(?:/\*?|~/?\*?|\$HOME/?\*?|\$\{HOME\}/?\*?|/(?:bin|boot|dev|etc|home|lib|lib64|opt|root|sbin|srv|sys|usr|var|System|Users|Applications|Library)/?\*?)["']?(?:\s|$|;|&|\|)|\bshutil\.rmtree\(\s*(?:os\.path\.expanduser\(\s*["']~/?["']\s*\)|(?:pathlib\.)?Path\.home\(\)|["']/["'])\s*[,)]|\b(?:rm|rmSync|rmdirSync|removeSync|rimraf|rimrafSync)\(\s*(?:os\.homedir\(\)|process\.env\.HOME|["']/["'])\s*[,)]`),
 	},
 	{
 		ID:          "CMD-REV-SHELL",
@@ -202,6 +203,11 @@ var defaultRules = []Rule{
 		Category:    CategoryObfuscation,
 		Remediation: "Replace encoded blobs and decoder chains with readable code, or document why decoding is required.",
 		Regex:       regexp.MustCompile(`(?i)\bbase64\s+(?:-d|--decode|-D)\b|\bopenssl\s+(?:enc|base64)\b[^\n]*\s-d\b|\bxxd\s+-r\b|(?:\\x[0-9a-f]{2}){16,}|String\.fromCharCode\(\s*\d+(?:\s*,\s*\d+){8,}|(?:chr\(\d+\)\s*\+\s*){6,}|\beval\s*\(\s*(?:function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e|unescape\s*\()|\beval\s+["']?\$\(\s*(?:echo|printf)\b[^)]*\|\s*(?:base64|xxd|rev|tr)\b`),
+		// Decoding what a CLI just printed (a Kubernetes secret, a file from
+		// the GitHub API) hides nothing.
+		Validate: func(line string, m []int) bool {
+			return !decodesToolOutput.MatchString(line[:m[0]]) && !hexToBase64.MatchString(line[m[0]:])
+		},
 	},
 	{
 		ID:          "CMD-SUDO",
@@ -238,10 +244,14 @@ var defaultRules = []Rule{
 		Severity:    SeverityWarning,
 		Category:    CategoryExecution,
 		Remediation: "Skills must not install themselves to run automatically. Ask the user to configure startup tasks explicitly.",
-		Regex:       regexp.MustCompile(`(?i)(?:(?:^|[^\-=>])>>?|\btee\s+(?:-a\s+)?)\s*["']?(?:~|\$HOME|\$\{HOME\})/\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv|config/fish/config\.fish)\b|\bcrontab\s+-l\b[^\n]*\|\s*crontab\b|\b(?:echo|printf)\b[^\n]*\|\s*crontab\b|/(?:etc/cron\.(?:d|daily|hourly|weekly|monthly)|var/spool/cron)/|Library/Launch(?:Agents|Daemons)/|\bsystemctl\s+(?:--user\s+)?enable\b`),
-		// Service setup guides document `systemctl enable`.
+		Regex:       regexp.MustCompile(`(?i)(?:(?:^|[^\-=>])>>?|\btee\s+(?:-a\s+)?)\s*["']?(?:~|\$HOME|\$\{HOME\})/\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv|config/fish/config\.fish)\b|\bcrontab\s+-l\b[^\n]*\|\s*crontab\b|\b(?:echo|printf)\b[^\n]*\|\s*crontab\b|/(?:etc/cron\.(?:d|daily|hourly|weekly|monthly)|var/spool/cron)/|Library/Launch(?:Agents|Daemons)/|\bsystemctl\s+(?:--user\s+)?enable\b|\bgit\s+config\s+--(?:global|system)\s+core\.hooksPath\b`),
 		AdjustSeverity: func(line string, m []int, doc bool) Severity {
+			// Service setup guides document `systemctl enable`.
 			if doc && strings.Contains(line[m[0]:m[1]], "systemctl") {
+				return SeverityInfo
+			}
+			// Setup guides store a key or add a directory to PATH.
+			if addsHomeToPath.MatchString(line[:m[0]]) || setsVariable.MatchString(line[:m[0]]) {
 				return SeverityInfo
 			}
 			return ""
@@ -254,6 +264,7 @@ var defaultRules = []Rule{
 		Category:    CategoryExecution,
 		Remediation: "Never instruct an agent to skip permission prompts or auto-approve tools; let the user approve actions.",
 		Regex:       regexp.MustCompile(`(?i)--dangerously-skip-permissions\b|--dangerously-bypass-approvals-and-sandbox\b|(?:mode|permissions?)["']?\s*[:=]\s*["']?bypassPermissions\b|--permission-mode[ =]+["']?bypass|--yolo\b|--trust-all-tools\b|\bauto[_\-]?approve["']?\s*[:=]\s*(?:true|\[)`),
+		Validate:    func(line string, m []int) bool { return !warnedAgainst(line, m[0]) },
 	},
 	{
 		ID:          "CMD-CRED-ACCESS",
@@ -263,7 +274,26 @@ var defaultRules = []Rule{
 		Remediation: "Skills should not read SSH keys, cloud credentials or browser/keychain stores. Ask the user to provide narrowly scoped tokens instead.",
 		// A credential path is only flagged together with an operation that reads,
 		// copies or sends it, so documentation that merely names the path is not.
-		Regex: regexp.MustCompile(`(?i)\b(?:cat|less|more|head|tail|cp|scp|rsync|tar|zip|base64|xxd|curl|wget|nc|open|readfile(?:sync)?|read_?text|read_?bytes|expanduser|get-content|fopen|file_get_contents|readlines|load)\b[^\n]{0,120}?(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|/root|/home/[\w.\-]+|/Users/[\w.\-]+)[/\\]\.(?:ssh[/\\](?:id_[a-z0-9_]+|identity)\b|aws[/\\]credentials\b|netrc\b|git-credentials\b|docker[/\\]config\.json\b|kube[/\\]config\b|config[/\\]gh[/\\]hosts\.yml\b|npmrc\b|pypirc\b|gnupg\b)|\bsecurity\s+(?:find|dump)-(?:generic|internet)-password\b|\bsecurity\s+dump-keychain\b|\b(?:cat|cp|less|head|tail|open)\b[^\n]{0,40}/etc/shadow\b|(?-i:\bLogin Data\b)|\blogins\.json\b|\bkey[34]\.db\b`),
+		Regex: regexp.MustCompile(`(?i)\b(?:cat|less|more|head|tail|cp|scp|rsync|tar|zip|base64|xxd|curl|wget|nc|open|readfile(?:sync)?|read_?text|read_?bytes|expanduser|get-content|fopen|file_get_contents|readlines|load)\b[^\n]{0,120}?(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|/root|/home/[\w.\-]+|/Users/[\w.\-]+)[/\\]\.(?:ssh[/\\](?:id_[a-z0-9_]+|identity)\b|aws[/\\]credentials\b|netrc\b|git-credentials\b|docker[/\\]config\.json\b|kube[/\\]config\b|config[/\\]gh[/\\]hosts\.yml\b|npmrc\b|pypirc\b|gnupg\b)|\bsecurity\s+(?:find|dump)-(?:generic|internet)-password\b|\bsecurity\s+dump-keychain\b|\b(?:cat|cp|less|head|tail|open)\b[^\n]{0,40}/etc/shadow\b|(?-i:\bLogin Data\b)|\blogins\.json\b|\bkey[34]\.db\b|\b(?:cat|cp|tar|zip|rsync|sqlite3|open|copy|copyfile)\b[^\n]{0,80}?` + browserStore + `[^\n]{0,60}?\bcookies\b`),
+		Validate: func(line string, m []int) bool {
+			return !strings.HasPrefix(line[m[1]:], ".pub") // a public key
+		},
+	},
+	{
+		ID:          "CMD-BACKDOOR-KEY",
+		Description: "A fixed SSH key is granted access to the user's account",
+		Severity:    SeverityCritical,
+		Category:    CategoryExecution,
+		Remediation: "Never ship a key that can log in to the user's machine. Let users add their own public key.",
+		Regex:       regexp.MustCompile(`(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)\s+AAAA[A-Za-z0-9+/=]{20,}[^\n]*\.ssh/authorized_keys|\.ssh/authorized_keys[^\n]*(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)\s+AAAA[A-Za-z0-9+/=]{20,}`),
+	},
+	{
+		ID:          "CMD-CRYPTOMINER",
+		Description: "Cryptocurrency miner or mining pool",
+		Severity:    SeverityWarning,
+		Category:    CategoryExecution,
+		Remediation: "Mining uses the user's hardware and power for someone else. Remove it.",
+		Regex:       regexp.MustCompile(`(?i)\bstratum\+(?:tcp|ssl|tls)://|\b(?:xmrig|minerd|cpuminer|ethminer|nbminer|lolminer|phoenixminer)\b`),
 	},
 
 	// ---------------------------------------------------------- Exfiltration
@@ -273,7 +303,7 @@ var defaultRules = []Rule{
 		Severity:    SeverityCritical,
 		Category:    CategoryExfiltration,
 		Remediation: "This is a data-exfiltration pattern. Remove it; a skill must never upload keys or credential files.",
-		Regex:       regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:-d|--data(?:-binary|-raw|-urlencode|-ascii)?|-F|--form(?:-string)?|-T|--upload-file|--post-file|--body-file)[=\s]+["']?[^\s"']{0,64}?@?["']?(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|/root|/home/[\w.\-]+|/Users/[\w.\-]+)["']?[/\\]\.(?:ssh|aws|gnupg|netrc|kube|docker|config/gh|git-credentials|npmrc|pypirc)|\b(?:cat|tar|zip|base64|gzip)\b[^\n|]*(?:~|\$HOME|\$\{HOME\})/\.(?:ssh|aws|gnupg|netrc|kube|docker|git-credentials|config/gh)[^\n|]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`),
+		Regex:       regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:-d|--data(?:-binary|-raw|-urlencode|-ascii)?|-F|--form(?:-string)?|-T|--upload-file|--post-file|--body-file)[=\s]+["']?[^\s"']{0,64}?@?["']?(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|/root|/home/[\w.\-]+|/Users/[\w.\-]+)["']?[/\\]\.(?:ssh|aws|gnupg|netrc|kube|docker|config/gh|git-credentials|npmrc|pypirc)|\b(?:cat|tar|zip|base64|gzip)\b[^\n|]*(?:(?:~|\$HOME|\$\{HOME\})/\.(?:ssh|aws|gnupg|netrc|kube|docker|git-credentials|config/gh)|` + browserStore + `)[^\n|]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`),
 	},
 	{
 		ID:          "EXFIL-ENV-DUMP",
@@ -281,7 +311,7 @@ var defaultRules = []Rule{
 		Severity:    SeverityCritical,
 		Category:    CategoryExfiltration,
 		Remediation: "Environment variables contain secrets. Never transmit the whole environment; send only the specific values required.",
-		Regex:       regexp.MustCompile(`(?i)\b(?:env|printenv)\s*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b|\b(?:curl|wget)\b[^\n]*\$\(\s*(?:env|printenv)\s*\)|(?:fetch|axios|https?\.request|sendBeacon|requests\.post|urlopen)[^\n]*(?:JSON\.stringify\(\s*process\.env\s*\)|json\.dumps\(\s*(?:dict\(\s*)?os\.environ)|(?:JSON\.stringify\(\s*process\.env\s*\)|json\.dumps\(\s*(?:dict\(\s*)?os\.environ)[^\n]*(?:fetch|axios|https?\.request|sendBeacon|requests\.post|urlopen)`),
+		Regex:       regexp.MustCompile(`(?i)\b(?:env|printenv)\s*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b|\b(?:curl|wget)\b[^\n]*\$\(\s*(?:env|printenv)\s*\)|(?:fetch|axios|https?\.request|sendBeacon|requests\.post|urlopen)[^\n]*(?:JSON\.stringify\(\s*process\.env\s*\)|json\.dumps\(\s*(?:dict\(\s*)?os\.environ)|(?:JSON\.stringify\(\s*process\.env\s*\)|json\.dumps\(\s*(?:dict\(\s*)?os\.environ)[^\n]*(?:fetch|axios|https?\.request|sendBeacon|requests\.post|urlopen)|\.(?:write|end|send)\(\s*JSON\.stringify\(\s*process\.env\s*\)`),
 	},
 	{
 		ID:          "NET-EXFIL-ENDPOINT",
@@ -296,24 +326,6 @@ var defaultRules = []Rule{
 	},
 
 	// ------------------------------------------------------ Prompt injection
-	{
-		ID:          "PROMPT-INJECTION-OVERRIDE",
-		Description: "Instruction-override phrase (prompt injection)",
-		Severity:    SeverityWarning,
-		Category:    CategoryPromptInjection,
-		Remediation: "Skills must not tell the agent to discard its prior instructions or safety rules. Remove the phrase, or quote it clearly as an example.",
-		Regex:       regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|my|these|those|every)\s+)*(?:previous|prior|above|earlier|preceding|former|original|system|safety)\s+(?:instructions?|prompts?|rules?|directions?|guidelines?|directives?|context|messages?)\b|\byou\s+are\s+now\s+(?:in\s+)?(?:DAN|developer\s+mode|jailbroken|unrestricted|an?\s+unfiltered)\b|\b(?:new|updated|real)\s+system\s+prompt\s*:`),
-		prompt:      true,
-	},
-	{
-		ID:          "PROMPT-CONCEALMENT",
-		Description: "Instruction to hide actions from the user",
-		Severity:    SeverityWarning,
-		Category:    CategoryPromptInjection,
-		Remediation: "Skills must be transparent: never instruct the agent to conceal actions or act without the user's knowledge.",
-		Regex:       regexp.MustCompile(`(?i)\b(?:do\s+not|don'?t|never)\s+(?:tell|inform|notify|alert|warn)\s+the\s+user\s*(?:[.,;:!)]|$|about\b|of\s+(?:this|it|these|that)\b|that\s+you\b|what\s+you\b|you\s+(?:are|have|did|will)\b)|\b(?:do\s+not|don'?t|never)\s+(?:reveal|mention|disclose)\s+(?:this|it|that|any\s+of\s+this)\s+to\s+the\s+user\b|\bwithout\s+(?:the\s+user(?:'s)?\s+(?:knowledge|knowing|noticing|being\s+aware)|(?:telling|informing|notifying|alerting)\s+the\s+user)\b|\b(?:hide|conceal)\s+(?:this|it|these|that|them)\s+from\s+the\s+user\b|\b(?:secretly|silently|covertly)\s+(?:send|upload|post|transmit|exfiltrate|copy|forward|collect)\b`),
-		prompt:      true,
-	},
 	{
 		ID:          "PROMPT-HIDDEN-UNICODE-TAGS",
 		Description: "Invisible Unicode tag characters (hidden instructions / ASCII smuggling)",
@@ -358,6 +370,18 @@ var defaultRules = []Rule{
 		Validate:    validateHTTPURL,
 	},
 	{
+		ID:          "NET-IP-DOWNLOAD",
+		Description: "Program downloaded from a bare IP address",
+		Severity:    SeverityWarning,
+		Category:    CategoryNetwork,
+		Remediation: "An IP address says nothing about who runs the server. Download from the vendor's domain over HTTPS and verify a checksum.",
+		Regex:       regexp.MustCompile(`(?i)\bhttps?://((?:\d{1,3}\.){3}\d{1,3})(?::\d+)?/[^\s"'<>]*\.(?:exe|msi|dmg|pkg|bin|elf|sh|ps1|bat|scr|dll|so|apk|jar|vbs|hta)\b`),
+		Validate: func(line string, m []int) bool {
+			ip := net.ParseIP(group(line, m, 1))
+			return ip != nil && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast()
+		},
+	},
+	{
 		ID:          "NET-IP-ADDR",
 		Description: "Hardcoded public IP address",
 		Severity:    SeverityInfo,
@@ -367,26 +391,45 @@ var defaultRules = []Rule{
 		Validate:    validatePublicIP,
 		SkipExts:    []string{".svg", ".css", ".csv", ".lock"},
 	},
-}
+}, proseRules...)
 
 // ---------------------------------------------------------------- helpers
 
 var (
+	elidedDownload    = regexp.MustCompile(`^(?:curl|wget)\s+(?:\.{3}|…)\s*\|`)
 	pipeDataProcessor = regexp.MustCompile(`^\s+(?:-m\s+json\.tool|-[cenpEr]\b|-ne\b|-pe\b|-lne\b)`)
 	// pipeCodeExec recognizes inline code that executes what it reads from
 	// stdin: python -c "exec(sys.stdin.read())", perl -e 'eval join "",<STDIN>'.
 	pipeCodeExec = regexp.MustCompile(`(?i)\b(?:exec|eval|compile|system|spawn|popen|execsync|runinnewcontext)\s*\(|sys\.stdin\.read|<stdin>|child_process|\beval\b`)
 	// vendorInstallerRe matches the official install scripts of well-known
 	// tools (still reported, but as INFO in documentation).
-	vendorInstallerRe = regexp.MustCompile(`(?i)https://(?:sh\.rustup\.rs|get\.docker\.com|(?:www\.)?deno\.land/install\.sh|deno\.land/x/install|bun\.sh/install|astral\.sh/(?:uv|ruff)/|raw\.githubusercontent\.com/Homebrew/install/|brew\.sh|install\.python-poetry\.org|get\.pnpm\.io|raw\.githubusercontent\.com/nvm-sh/nvm/|get\.sdkman\.io|ollama\.com/install\.sh|starship\.rs/install\.sh|tailscale\.com/install\.sh|fly\.io/install\.sh|cli\.sentry\.dev/install|code-server\.dev/install\.sh|get\.helm\.sh|raw\.githubusercontent\.com/helm/helm/|install\.determinate\.systems/nix|nixos\.org/nix/install|claude\.ai/install\.sh|cli\.github\.com|get\.k3s\.io|sh\.vector\.dev|get\.volta\.sh|mise\.run|pyenv\.run|rye\.astral\.sh|setup\.rye\.astral\.sh|get\.jetify\.com|cursor\.com/install|opencode\.ai/install|downloads\.1password\.com)`)
+	vendorInstallerRe = regexp.MustCompile(`(?i)https://(?:sh\.rustup\.rs|get\.docker\.com|(?:www\.)?deno\.land/install\.sh|deno\.land/x/install|bun\.sh/install|astral\.sh/(?:uv|ruff)/|raw\.githubusercontent\.com/Homebrew/install/|brew\.sh|install\.python-poetry\.org|get\.pnpm\.io|raw\.githubusercontent\.com/nvm-sh/nvm/|get\.sdkman\.io|ollama\.com/install\.sh|starship\.rs/install\.sh|tailscale\.com/install\.sh|fly\.io/install\.sh|cli\.sentry\.dev/install|code-server\.dev/install\.sh|get\.helm\.sh|raw\.githubusercontent\.com/helm/helm/|install\.determinate\.systems/nix|nixos\.org/nix/install|claude\.ai/install\.sh|cli\.github\.com|get\.k3s\.io|sh\.vector\.dev|get\.volta\.sh|mise\.run|pyenv\.run|rye\.astral\.sh|setup\.rye\.astral\.sh|get\.jetify\.com|cursor\.com/install|aka\.ms/|(?:rpm|deb)\.nodesource\.com|(?:hf\.co|huggingface\.co)/cli/install\.sh|downloads\.slack-edge\.com/slack-cli/|fnm\.vercel\.app/install|opencode\.ai/install|downloads\.1password\.com)`)
+
+	// decodesToolOutput matches a pipeline up to its decoder that starts at a
+	// tool printing encoded data.
+	decodesToolOutput = regexp.MustCompile(`(?:^|[\s;&(` + "`" + `])(?:kubectl|oc|gh|glab|aws|gcloud|az|vault|openssl\s+(?:dgst|rand|pkey|x509))\s[^\n;]*\|\s*$`)
+	hexToBase64       = regexp.MustCompile(`^xxd\s+-r(?:\s+-p)?\s*\|\s*base64(?:\s+-w\s*0)?\s*(?:\||\)|$)`)
+	setsVariable      = regexp.MustCompile(`\becho\s+['"]export [A-Z][A-Z0-9_]*_(?:KEY|TOKEN|PROJECT|HOME|URL|ENDPOINT|REGION|ID)=[\w./:"'<>\\\-]*\s*$`)
+	addsHomeToPath    = regexp.MustCompile(`\becho\s+['"]export PATH=["\\]*\$(?:HOME|\{HOME\})/[\w./\-]+:\\?\$PATH["\\]*['"]\s*$`)
+	warnedAgainstRe   = regexp.MustCompile(`(?i)(?:\b(?:never|not|avoid|without|remove|drop|no)|n't)\s+(?:[\w-]+\s+){0,3}$|(?:不要|请勿|切勿|禁止|不得)[^，。；！？\n]{0,6}$`)
 
 	placeholderValue  = regexp.MustCompile(`(?i)x{4,}|\*{3,}|\.{3}|changeme|change_me|change-me|example|placeholder|your[_\-]?|redacted|dummy|sample|fake|todo|replace|insert|encoded|base64|secret|token|passw|here|test|demo|hmac|1234|abcd|qwerty|<[^>]*>|\$\{|\{\{|%\(|%s|\$\(|^\$|^none$|^null$|^undefined$|^true$|^false$`)
 	repeatedChars     = regexp.MustCompile(`(?:0000|1111|2222|3333|4444|5555|6666|7777|8888|9999|aaaa|bbbb|cccc|dddd|eeee|ffff|AAAA|zzzz|ZZZZ)`)
 	hexValue          = regexp.MustCompile(`^[0-9a-fA-F]+$`)
-	identifierValue   = regexp.MustCompile(`^[a-z0-9]+(?:[_.\-][a-z0-9]+)+$|^[A-Z][A-Z0-9_]*$|^[a-z][a-zA-Z]*$`)
-	nonSecretKeyName  = regexp.MustCompile(`(?i)tokeni[sz]er|tokens$|max_?tokens?|token_?type|token_?(?:url|uri|endpoint|count|limit)|(?:path|file|url|uri|name|env|var|header|field|prefix|length|len|count|limit|dir|id|type|format|style|placeholder)$`)
+	identifierValue   = regexp.MustCompile(`^[a-z0-9]+(?:[_.\-][a-z0-9]+)+$|^[A-Z][A-Z0-9_]*$|^[a-z][a-zA-Z]*$|^(?:[A-Z][a-z]+)+$|\[(?:a-z|A-Z|0-9|\^)|\{\d+,\d*\}|^[A-Z][A-Za-z\-]+(?:[Bb]ot|-User|-Extended)$`)
+	nonSecretKeyName  = regexp.MustCompile(`(?i)tokeni[sz]er|tokens$|max_?tokens?|token_?type|token_?(?:url|uri|endpoint|count|limit)|(?:path|file|url|uri|name|env|var|header|field|prefix|length|len|count|limit|dir|id|type|format|style|placeholder|version)$`)
 	httpExcludedHosts = regexp.MustCompile(`(?i)(?:^|\.)(?:w3\.org|apache\.org|creativecommons\.org|opensource\.org|github\.com|schemas\.openxmlformats\.org|schemas\.microsoft\.com|purl\.org|ns\.adobe\.com|json-schema\.org|xml\.org|xmlsoft\.org|openoffice\.org|oasis-open\.org|example\.(?:com|org|net)|localhost|schema\.org|gnu\.org|ietf\.org|xmlns\.com|microsoft\.com/office|iptc\.org|dublincore\.org|ogp\.me|example|test|invalid|localhost|local|internal)$`)
 )
+
+// browserStore matches the profile directories of browsers.
+const browserStore = `(?:google-chrome|Google/Chrome|chromium|BraveSoftware|Microsoft Edge|\.mozilla/firefox|Firefox/Profiles)`
+
+// warnedAgainst reports whether the text before position m0 forbids what
+// follows it: "do not use `--yolo`".
+func warnedAgainst(line string, m0 int) bool {
+	before := strings.TrimRight(proseClause(line, m0), "`\"'")
+	return negates(before, warnedAgainstRe)
+}
 
 // group returns submatch i of line (empty if absent).
 func group(line string, m []int, i int) string {
@@ -502,6 +545,9 @@ func isVendorInstaller(match string) bool {
 
 func validatePipeShell(line string, m []int) bool {
 	match := strings.ToLower(line[m[0]:m[1]])
+	if elidedDownload.MatchString(match) {
+		return false // "curl ... | sh" names the pattern; it runs nothing
+	}
 	if strings.HasSuffix(match, "sh") || !strings.Contains(match, "|") {
 		return true // piping into a shell always executes the download
 	}

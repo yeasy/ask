@@ -82,7 +82,7 @@
             manage_agents: 'Manage Agents', integrations: 'Configure integrations',
             installed: 'Installed', available: 'Available', more: 'Show more',
             link_hint: 'Add project skills locally. Existing files are kept.', select_all: 'Select all',
-            add_skills: 'Add skills', adding: 'Adding…', linked: 'Added', failed: 'Failed', choose_agent: 'Choose an agent',
+            add_skills: 'Add skills', reads_store: 'Reads the project store directly', adding: 'Adding…', linked: 'Added', failed: 'Failed', choose_agent: 'Choose an agent',
             target_agent: 'Target agent', all_agents: 'All enabled agents', all_repos: 'All repos', filter_agents: 'All agents',
             project_only: 'Project only', details: 'Details', conflict: 'Name in use', missing: 'Files missing',
             first_skill: 'Choose your first skill', pdf: 'Work with PDFs', docx: 'Edit Word documents',
@@ -144,7 +144,7 @@
             manage_agents: '管理智能体', integrations: '配置技能关联',
             installed: '已安装', available: '可安装', more: '显示更多',
             link_hint: '从当前项目关联技能，无需下载。已有文件会保留。', select_all: '全选',
-            add_skills: '关联技能', adding: '正在关联…', linked: '已关联', failed: '未能关联', choose_agent: '选择智能体',
+            add_skills: '关联技能', reads_store: '直接读取项目存储目录', adding: '正在关联…', linked: '已关联', failed: '未能关联', choose_agent: '选择智能体',
             target_agent: '目标智能体', all_agents: '所有已启用的智能体', all_repos: '全部仓库', filter_agents: '全部智能体',
             project_only: '仅当前项目', details: '查看详情', conflict: '已存在同名技能', missing: '未找到文件',
             first_skill: '选择第一个技能', pdf: '处理 PDF 文件', docx: '编辑 Word 文档',
@@ -600,7 +600,7 @@
         return names[name] || capitalize(name);
     }
 
-    // The shared project store (.agent/skills) holds every installed skill;
+    // The shared project store (.agents/skills) holds every installed skill;
     // it is not an agent, so it is left out of per-skill agent lists.
     function isStoreTarget(name) {
         return name === ((state.config && state.config.store_target) || 'agent');
@@ -680,7 +680,7 @@
             h('input', { type: 'checkbox', value: s.name, dataset: { change: 'link-check' } }),
             h('span', { class: 'scan-result-info' },
                 h('span', { class: 'scan-result-name', text: s.name }),
-                h('span', { class: 'scan-result-path', text: s.repo || '.agent/skills/' + s.name }),
+                h('span', { class: 'scan-result-path', text: s.repo || s.path || s.name }),
                 h('span', { class: 'scan-result-note', hidden: true })))));
         updateLinkSelection();
         openModal('link-modal', '#link-all');
@@ -759,13 +759,13 @@
             const label = labelOf(agent);
             return h('div', { class: `agent-item${agent.enabled ? ' is-enabled' : ''}` },
                 h('div', { class: 'agent-info' },
-                    h('label', { class: 'agent-name', for: id, text: label }),
+                    h(agent.reads_store ? 'span' : 'label', { class: 'agent-name', for: agent.reads_store ? null : id, text: label }),
                     h('span', { class: 'agent-path', text: displayDir(agent.skills_dir) }),
-                    coverage(agent, skills),
+                    agent.reads_store ? h('span', { class: 'agent-note', text: tr('reads_store') }) : coverage(agent, skills),
                     agent.shared_with && agent.shared_with.length
                         ? h('span', { class: 'agent-note', text: `Also used by ${agent.shared_with.join(', ')}` })
                         : null),
-                h('label', { class: 'switch' },
+                agent.reads_store ? null : h('label', { class: 'switch' },
                     h('input', {
                         type: 'checkbox',
                         id,

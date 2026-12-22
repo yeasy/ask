@@ -77,7 +77,7 @@ The source panel links to the exact GitHub revision when known. If files differ 
 ![Repositories](images/repos.png)
 
 ### 4. Agents
-- Lists **every supported agent** (19) by its product name (Claude Code, GitHub Copilot, Gemini CLI, …) and lets you enable or disable each one for the project. There is one entry per folder: the shared store is shown as **Project (.agent/skills)**, marked "Also used by Antigravity", since Antigravity reads it directly, and is listed first; enabled agents come next. Each group is sorted by name. Enabling an agent keeps the store target.
+- Lists **every supported agent** (19) by its product name (Claude Code, GitHub Copilot, Gemini CLI, …) and lets you enable or disable each one for the project. There is one entry per folder: the shared store is shown as **Project store** (`.agents/skills`) and listed first. Agents that read it directly, such as Codex and Cursor, are marked **Reads the project store directly** and need no switch; enabled agents come next. Each group is sorted by name. Enabling an agent keeps the store target.
 
 ![Agents](images/agents.png)
 

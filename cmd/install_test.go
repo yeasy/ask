@@ -131,7 +131,7 @@ func TestUninstallRemovesBrokenSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(".claude", "skills", "pdf")
-	if err := os.Symlink("../../.agent/skills/pdf", link); err != nil {
+	if err := os.Symlink("../../.agents/skills/pdf", link); err != nil {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 	// The link's target does not exist: it is dangling.

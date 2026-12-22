@@ -63,7 +63,7 @@ func storedProjectConfig(root string) (cfg *config.Config, exists bool, err erro
 	cfg, err = config.LoadConfigFrom(root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			def := config.DefaultConfig()
+			def := config.DefaultConfigFor(root)
 			return &def, false, nil
 		}
 		return nil, true, fmt.Errorf("load %s: %w", config.ConfigFileName, err)
@@ -124,7 +124,7 @@ func isWithin(path, base string) bool {
 
 // skillRoots returns the resolved (symlink-free) directories that may hold
 // skill folders for a project: every configured tool target, the central
-// project store (.agent/skills) and the global store (~/.ask/skills).
+// project store (.agents/skills) and the global store (~/.ask/skills).
 // The installer links agent directories to the central store, so a skill
 // folder that is a symlink is accepted if its target lies inside one of these.
 func skillRoots(root string, cfg *config.Config) []string {
@@ -140,7 +140,7 @@ func skillRoots(root string, cfg *config.Config) []string {
 	for _, t := range cfg.GetToolTargets() {
 		add(resolveIn(root, t.SkillsDir))
 	}
-	add(resolveIn(root, config.DefaultSkillsDir))
+	add(resolveIn(root, config.StoreDir(root)))
 	add(resolveIn(root, cfg.GetSkillsDir()))
 	if g, err := config.GetGlobalSkillsDir(); err == nil {
 		add(g)

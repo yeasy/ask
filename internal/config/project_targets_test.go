@@ -28,10 +28,10 @@ func TestInitHonorsSelectedAndDeselectedAgents(t *testing.T) {
 		t.Errorf("expected the store, three selections and one opt-out, got %+v", cfg.ToolTargets)
 	}
 	// A new agent appearing after init should still be detected automatically.
-	if err := os.Mkdir(".gemini", 0o755); err != nil {
+	if err := os.Mkdir(".trae", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{DefaultSkillsDir, ".codex/skills", ".claude/skills", ".gemini/skills"}
+	want := []string{DefaultSkillsDir, ".claude/skills", ".trae/skills"} // Codex reads the store
 	if got := cfg.GetActiveSkillsDirs("."); !slices.Equal(got, want) {
 		t.Errorf("first install targets = %v, want %v", got, want)
 	}
@@ -47,10 +47,11 @@ func TestActiveSkillsDirsUseBuiltInPaths(t *testing.T) {
 		ToolTargets: []ToolTarget{
 			{Name: "claude-code", SkillsDir: ".claude/skills", Enabled: false},
 			{Name: "codex", SkillsDir: "../external", Enabled: true},
+			{Name: "trae", SkillsDir: "../external", Enabled: true},
 			{Name: "custom", SkillsDir: "../custom", Enabled: true},
 		},
 	}
-	if got := cfg.GetActiveSkillsDirs(root); !slices.Equal(got, []string{DefaultSkillsDir, ".codex/skills"}) {
+	if got := cfg.GetActiveSkillsDirs(root); !slices.Equal(got, []string{DefaultSkillsDir, ".trae/skills"}) {
 		t.Errorf("install should only link enabled built-in directories, got %v", got)
 	}
 }

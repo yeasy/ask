@@ -59,6 +59,10 @@ type AgentConfig struct {
 	ProjectDir string   // Project-level skills directory (e.g., ".claude/skills")
 	GlobalDir  string   // User-level skills directory (e.g., "~/.claude/skills")
 	Aliases    []string // Alternative names for this agent
+	// ReadsShared marks agents that also read the project's .agents/skills
+	// themselves, according to their vendor's documentation (checked
+	// 2026-12). They need no link when that directory is the store.
+	ReadsShared bool
 }
 
 // SupportedAgents maps agent types to their configurations
@@ -70,76 +74,88 @@ var SupportedAgents = map[AgentType]AgentConfig{
 		Aliases:    []string{"claude-code"},
 	},
 	AgentCursor: {
-		Name:       "Cursor",
-		ProjectDir: ".cursor/skills",
-		GlobalDir:  ".cursor/skills",
-		Aliases:    []string{},
+		Name:        "Cursor",
+		ProjectDir:  ".cursor/skills",
+		GlobalDir:   ".cursor/skills",
+		Aliases:     []string{},
+		ReadsShared: true,
 	},
 	AgentCodex: {
-		Name:       "Codex",
-		ProjectDir: ".codex/skills",
-		GlobalDir:  ".codex/skills",
-		Aliases:    []string{"openai-codex"},
+		Name:        "Codex",
+		ProjectDir:  ".codex/skills",
+		GlobalDir:   ".codex/skills",
+		Aliases:     []string{"openai-codex"},
+		ReadsShared: true,
 	},
 	AgentOpenCode: {
-		Name:       "OpenCode",
-		ProjectDir: ".opencode/skills",
-		GlobalDir:  ".config/opencode/skills",
-		Aliases:    []string{},
+		Name:        "OpenCode",
+		ProjectDir:  ".opencode/skills",
+		GlobalDir:   ".config/opencode/skills",
+		Aliases:     []string{},
+		ReadsShared: true,
 	},
 	AgentAntigravity: {
-		Name:       "Antigravity",
-		ProjectDir: ".agent/skills",
-		GlobalDir:  ".gemini/antigravity/skills",
-		Aliases:    []string{"gemini-antigravity"},
+		Name:        "Antigravity",
+		ProjectDir:  ".agent/skills",
+		GlobalDir:   ".gemini/antigravity/skills",
+		Aliases:     []string{"gemini-antigravity"},
+		ReadsShared: true,
 	},
 	AgentGemini: {
-		Name:       "Gemini CLI",
-		ProjectDir: ".gemini/skills",
-		GlobalDir:  ".gemini/skills",
-		Aliases:    []string{"gemini-cli"},
+		Name:        "Gemini CLI",
+		ProjectDir:  ".gemini/skills",
+		GlobalDir:   ".gemini/skills",
+		Aliases:     []string{"gemini-cli"},
+		ReadsShared: true,
 	},
 	AgentCopilot: {
-		Name:       "GitHub Copilot",
-		ProjectDir: ".github/skills",
-		GlobalDir:  ".copilot/skills",
-		Aliases:    []string{"github-copilot"},
+		Name:        "GitHub Copilot",
+		ProjectDir:  ".github/skills",
+		GlobalDir:   ".copilot/skills",
+		Aliases:     []string{"github-copilot"},
+		ReadsShared: true,
 	},
 	AgentWindsurf: {
-		Name:       "Windsurf",
-		ProjectDir: ".windsurf/skills",
-		GlobalDir:  ".codeium/windsurf/skills",
-		Aliases:    []string{},
+		Name:        "Windsurf",
+		ProjectDir:  ".windsurf/skills",
+		GlobalDir:   ".codeium/windsurf/skills",
+		Aliases:     []string{},
+		ReadsShared: true,
 	},
 	AgentAmp: {
-		Name:       "Amp",
-		ProjectDir: ".agents/skills",
-		GlobalDir:  ".config/agents/skills",
-		Aliases:    []string{"agents"},
+		Name:        "Amp",
+		ProjectDir:  ".agents/skills",
+		GlobalDir:   ".config/agents/skills",
+		Aliases:     []string{"agents"},
+		ReadsShared: true,
 	},
 	AgentGoose: {
-		Name:       "Goose",
-		ProjectDir: ".goose/skills",
-		GlobalDir:  ".config/goose/skills",
-		Aliases:    []string{},
+		Name:        "Goose",
+		ProjectDir:  ".goose/skills",
+		GlobalDir:   ".config/goose/skills",
+		Aliases:     []string{},
+		ReadsShared: true,
 	},
 	AgentKilo: {
-		Name:       "Kilo Code",
-		ProjectDir: ".kilocode/skills",
-		GlobalDir:  ".kilocode/skills",
-		Aliases:    []string{"kilocode"},
+		Name:        "Kilo Code",
+		ProjectDir:  ".kilocode/skills",
+		GlobalDir:   ".kilocode/skills",
+		Aliases:     []string{"kilocode"},
+		ReadsShared: true,
 	},
 	AgentKiro: {
-		Name:       "Kiro",
-		ProjectDir: ".kiro/skills",
-		GlobalDir:  ".kiro/skills",
-		Aliases:    []string{"kiro-cli"},
+		Name:        "Kiro",
+		ProjectDir:  ".kiro/skills",
+		GlobalDir:   ".kiro/skills",
+		Aliases:     []string{"kiro-cli"},
+		ReadsShared: true,
 	},
 	AgentRoo: {
-		Name:       "Roo Code",
-		ProjectDir: ".roo/skills",
-		GlobalDir:  ".roo/skills",
-		Aliases:    []string{},
+		Name:        "Roo Code",
+		ProjectDir:  ".roo/skills",
+		GlobalDir:   ".roo/skills",
+		Aliases:     []string{},
+		ReadsShared: true,
 	},
 	AgentTrae: {
 		Name:       "Trae",
@@ -148,10 +164,11 @@ var SupportedAgents = map[AgentType]AgentConfig{
 		Aliases:    []string{},
 	},
 	AgentDroid: {
-		Name:       "Factory Droid",
-		ProjectDir: ".factory/skills",
-		GlobalDir:  ".factory/skills",
-		Aliases:    []string{},
+		Name:        "Factory Droid",
+		ProjectDir:  ".factory/skills",
+		GlobalDir:   ".factory/skills",
+		Aliases:     []string{},
+		ReadsShared: true,
 	},
 	AgentClawdBot: {
 		Name:       "Clawdbot",
@@ -172,20 +189,21 @@ var SupportedAgents = map[AgentType]AgentConfig{
 		Aliases:    []string{},
 	},
 	AgentOpenClaw: {
-		Name:       "OpenClaw",
-		ProjectDir: ".openclaw/skills",
-		GlobalDir:  ".openclaw/workspace/skills",
-		Aliases:    []string{"openclaw-ai"},
+		Name:        "OpenClaw",
+		ProjectDir:  ".openclaw/skills",
+		GlobalDir:   ".openclaw/workspace/skills",
+		Aliases:     []string{"openclaw-ai"},
+		ReadsShared: true,
 	},
 }
 
 // StoreTargetName is the tool-target name ask.yaml uses for the shared
-// project skills store (DefaultSkillsDir, ".agent/skills"). It is not an
+// project skills store (see StoreDir). It is not an
 // agent: every installed skill lives there and agent directories link to it.
 const StoreTargetName = "agent"
 
 // StoreDisplayName is how the shared project skills store is shown to users.
-const StoreDisplayName = "Project (" + DefaultSkillsDir + ")"
+const StoreDisplayName = "Project store"
 
 // DisplayName returns the human-readable name for an agent or tool-target
 // name as stored in ask.yaml or typed on the command line: agent keys and
@@ -213,12 +231,22 @@ func DisplayNames(names []string) []string {
 	return out
 }
 
-// UsesStore reports whether agent's project skills directory is the shared
-// project store itself (Antigravity reads .agent/skills), so it never needs
-// a link of its own in a project.
-func UsesStore(agent AgentType) bool {
-	ac, ok := SupportedAgents[agent]
-	return ok && ac.ProjectDir == DefaultSkillsDir
+// AgentProjectDir returns the project directory that agent reads skills from
+// when the project's store is store: the store itself if the agent reads it,
+// else the agent's own directory, which gets a link.
+func AgentProjectDir(agent AgentType, store string) string {
+	ac := SupportedAgents[agent]
+	if ac.ReadsShared && store == DefaultSkillsDir {
+		return store
+	}
+	return ac.ProjectDir
+}
+
+// UsesStore reports whether agent reads the project store itself, so it
+// never needs a link of its own.
+func UsesStore(agent AgentType, store string) bool {
+	_, ok := SupportedAgents[agent]
+	return ok && AgentProjectDir(agent, store) == store
 }
 
 // GetSupportedAgentNames returns a list of all supported agent type names
@@ -282,5 +310,5 @@ func GetAgentSkillsDir(agent AgentType, global bool) (string, error) {
 		return filepath.Join(home, config.GlobalDir), nil
 	}
 
-	return config.ProjectDir, nil
+	return AgentProjectDir(agent, StoreDir(".")), nil
 }

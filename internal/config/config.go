@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -220,9 +221,6 @@ func IsSourceAllowed(sourceURL string, allowedPatterns []string) bool {
 	return false
 }
 
-// DefaultSkillsDir is the default directory to install skills
-const DefaultSkillsDir = ".agent/skills"
-
 // GlobalConfigDirName is the name of the global config directory
 // Global installation paths
 const GlobalConfigDirName = ".ask"
@@ -291,15 +289,15 @@ func GetSkillsDirByScope(global bool) (string, error) {
 	if global {
 		return GetGlobalSkillsDir()
 	}
-	return DefaultSkillsDir, nil
+	return StoreDir("."), nil
 }
 
 // GetSkillsDir returns the skills directory, using default if not set
 func (c *Config) GetSkillsDir() string {
-	if c.SkillsDir == "" {
-		return DefaultSkillsDir
+	if c.SkillsDir != "" {
+		return c.SkillsDir
 	}
-	return c.SkillsDir
+	return c.Store()
 }
 
 // OptionalRepos returns a list of optional repositories that are not enabled by default
@@ -356,7 +354,9 @@ const maxConfigFileSize = 1024 * 1024 // 1MB
 
 // loadConfigFromPath loads and merges a config from the given file path.
 // Uses Lstat pre-check for symlinks, then open-then-fstat for size validation.
-func loadConfigFromPath(path string) (*Config, error) {
+// readConfigFile reads a configuration file, which may come from an untrusted
+// project: links, special files and oversized files are refused.
+func readConfigFile(path string) ([]byte, error) {
 	// Pre-check for symlinks (Lstat does not follow symlinks)
 	linfo, err := os.Lstat(path)
 	if err != nil {
@@ -382,7 +382,11 @@ func loadConfigFromPath(path string) (*Config, error) {
 	if info.Size() > maxConfigFileSize {
 		return nil, fmt.Errorf("config file too large: %d bytes (max %d)", info.Size(), maxConfigFileSize)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileSize))
+	return io.ReadAll(io.LimitReader(f, maxConfigFileSize))
+}
+
+func loadConfigFromPath(path string) (*Config, error) {
+	data, err := readConfigFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +397,7 @@ func loadConfigFromPath(path string) (*Config, error) {
 	}
 
 	warnLegacyTokens(path, &cfg)
-	mergeDefaults(&cfg)
+	mergeDefaults(&cfg, filepath.Dir(path))
 	return &cfg, nil
 }
 
@@ -432,7 +436,7 @@ func marshalConfig(c *Config) ([]byte, error) {
 
 // mergeDefaults merges default repos and tool targets into the config.
 // Default repositories the user explicitly removed are not re-added.
-func mergeDefaults(cfg *Config) {
+func mergeDefaults(cfg *Config, root string) {
 	defaultRepos := DefaultConfig().Repos
 	existingNames := make(map[string]bool)
 	for _, r := range cfg.Repos {
@@ -449,6 +453,7 @@ func mergeDefaults(cfg *Config) {
 
 	// Merge default tool targets with existing
 	defaultTargets := DefaultToolTargets()
+	defaultTargets[0].SkillsDir = storeOnDisk(root)
 	existingTargets := make(map[string]bool)
 	for _, t := range cfg.ToolTargets {
 		existingTargets[t.Name] = true
@@ -465,7 +470,7 @@ const ConfigFileName = "ask.yaml"
 
 // LoadConfig loads the current ask.yaml configuration
 func LoadConfig() (*Config, error) {
-	return loadConfigFromPath(ConfigFileName)
+	return LoadConfigFrom(".")
 }
 
 // LoadConfigFrom loads <dir>/ask.yaml with the same validation, legacy-token
@@ -548,20 +553,40 @@ func (c *Config) GetSkillInfo(name string) *SkillInfo {
 
 // CreateDefaultConfig creates a new ask.yaml in the current directory
 func CreateDefaultConfig() error {
-	config := DefaultConfig()
+	config := DefaultConfigFor(".")
 	return config.Save()
+}
+
+// DefaultConfigFor returns the default configuration for the project at root,
+// which has no ask.yaml yet.
+func DefaultConfigFor(root string) Config {
+	cfg := DefaultConfig()
+	cfg.ToolTargets = projectToolTargets(root)
+	return cfg
+}
+
+// Store returns the project skills store this configuration records.
+func (c *Config) Store() string {
+	return cmp.Or(storeTarget(c.GetToolTargets()), DefaultSkillsDir)
+}
+
+// projectToolTargets is DefaultToolTargets with the store that the project at
+// root uses.
+func projectToolTargets(root string) []ToolTarget {
+	targets := DefaultToolTargets()
+	targets[0].SkillsDir = StoreDir(root)
+	return targets
 }
 
 // CreateConfigWithAgents creates ask.yaml with specific agents enabled
 func CreateConfigWithAgents(agents []string) error {
 	cfg := DefaultConfig()
-	cfg.ToolTargets = DefaultToolTargets()
+	cfg.ToolTargets = projectToolTargets(".")
 	for _, name := range agents {
 		if agentType, ok := ResolveAgentType(name); ok && cfg.GetToolTargetByName(string(agentType)) == nil {
-			ac := SupportedAgents[agentType]
 			cfg.ToolTargets = append(cfg.ToolTargets, ToolTarget{
 				Name:      string(agentType),
-				SkillsDir: ac.ProjectDir,
+				SkillsDir: SupportedAgents[agentType].ProjectDir,
 				Enabled:   true,
 			})
 		}
@@ -677,6 +702,7 @@ func DetectExistingToolDirs(projectDir string) []ToolTarget {
 	}
 	var detected []ToolTarget
 	seenDirs := make(map[string]bool)
+	store := StoreDir(projectDir)
 	addUnique := func(t ToolTarget) {
 		if !seenDirs[t.SkillsDir] {
 			seenDirs[t.SkillsDir] = true
@@ -685,10 +711,10 @@ func DetectExistingToolDirs(projectDir string) []ToolTarget {
 	}
 
 	// Check for default agent directory
-	if detect(DefaultSkillsDir) {
+	if detect(store) {
 		addUnique(ToolTarget{
 			Name:      StoreTargetName,
-			SkillsDir: DefaultSkillsDir,
+			SkillsDir: store,
 			Enabled:   true,
 		})
 	}
@@ -760,14 +786,15 @@ func (c *Config) ProjectTargets(root string) []ToolTarget {
 // GetActiveSkillsDirs selects project install destinations by agent identity.
 // Never use a project-supplied path as a link destination.
 func (c *Config) GetActiveSkillsDirs(projectDir string) []string {
-	dirs := []string{DefaultSkillsDir}
-	seen := map[string]bool{DefaultSkillsDir: true}
+	store := StoreDir(projectDir)
+	dirs := []string{store}
+	seen := map[string]bool{store: true}
 	for _, t := range c.ProjectTargets(projectDir) {
 		agent, ok := ResolveAgentType(t.Name)
 		if !t.Enabled || !ok {
 			continue
 		}
-		dir := SupportedAgents[agent].ProjectDir
+		dir := AgentProjectDir(agent, store)
 		if !seen[dir] {
 			dirs = append(dirs, dir)
 			seen[dir] = true

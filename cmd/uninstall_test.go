@@ -49,7 +49,7 @@ func uninstallProject(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(".claude", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join("..", "..", ".agent", "skills", "pdf"), filepath.Join(".claude", "skills", "pdf")); err != nil {
+	if err := os.Symlink(filepath.Join("..", "..", ".agents", "skills", "pdf"), filepath.Join(".claude", "skills", "pdf")); err != nil {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 	if err := filesystem.CopyDir(store, filepath.Join(".cursor", "skills", "pdf")); err != nil {
@@ -75,7 +75,7 @@ func TestUninstallRemovesEverything(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Removed pdf (source + 2 links: Claude Code, Cursor)") {
 		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", code, out, errOut)
 	}
-	for _, p := range []string{".agent/skills/pdf", ".claude/skills/pdf", ".cursor/skills/pdf"} {
+	for _, p := range []string{".agents/skills/pdf", ".claude/skills/pdf", ".cursor/skills/pdf"} {
 		if exists(p) {
 			t.Errorf("%s still exists", p)
 		}
@@ -98,13 +98,16 @@ func TestUninstallAgentKeepsSourceWhileUsed(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Unlinked pdf from Claude Code") {
 		t.Fatalf("exit %d\n%s%s", code, out, errOut)
 	}
-	if exists(".claude/skills/pdf") || !exists(".cursor/skills/pdf") || !exists(".agent/skills/pdf/SKILL.md") {
+	if exists(".claude/skills/pdf") || !exists(".cursor/skills/pdf") || !exists(".agents/skills/pdf/SKILL.md") {
 		t.Fatal("--agent claude must remove only the Claude Code link")
 	}
-	// The last agent: nothing else uses the store copy, so it goes too.
-	code, out, _ = runUninstallForTest(t, uninstallOptions{name: "pdf", agents: []string{"cursor"}})
-	if code != 0 || !strings.Contains(out, "Removed pdf (source + 1 link: Cursor)") || exists(".agent/skills/pdf") {
-		t.Fatalf("last agent: exit %d, %s", code, out)
+	if !strings.Contains(out, "kept the source") {
+		t.Errorf("output: %s", out)
+	}
+	// Cursor reads the store, so only a complete uninstall affects it.
+	code, _, errOut = runUninstallForTest(t, uninstallOptions{name: "pdf", agents: []string{"cursor"}})
+	if code != 1 || !strings.Contains(errOut, "reads the skills store") || !exists(".agents/skills/pdf") {
+		t.Fatalf("store reader: exit %d, %s", code, errOut)
 	}
 }
 
@@ -118,7 +121,7 @@ func TestUninstallNeverDeletesUnmanagedWithoutForce(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "refusing to uninstall pdf; nothing was changed") || !strings.Contains(errOut, "--force") {
 		t.Fatalf("exit %d, stderr %s", code, errOut)
 	}
-	if !exists(mine) || !exists(".claude/skills/pdf") || !exists(".agent/skills/pdf") {
+	if !exists(mine) || !exists(".claude/skills/pdf") || !exists(".agents/skills/pdf") {
 		t.Fatal("a refused uninstall must change nothing")
 	}
 	if code, _, _ := runUninstallForTest(t, uninstallOptions{name: "pdf", force: true}); code != 0 || exists(mine) {

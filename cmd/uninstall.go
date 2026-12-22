@@ -22,12 +22,13 @@ var uninstallCmd = &cobra.Command{
 	Long: `Remove a skill from the project (or, with --global, from ~/.ask/skills).
 
 By default the skill is removed completely: ask's copy in the skills store
-(.agent/skills), its links in every agent directory, and its entries in
+(.agents/skills), its links in every agent directory, and its entries in
 ask.yaml and ask.lock.
 
 Use --agent (-a) to remove only the named agents' links (e.g. claude, cursor).
-When no other agent links to the skill afterwards, the store copy and the
-manifest entries are removed too.
+The store copy stays, because agents such as Codex read it directly. With
+--global, or in a project still using .agent/skills, it is removed together
+with the manifest entries when no other agent links to it.
 
 ask only deletes what it created: links to its own copy, and copies whose
 contents match it. A different folder or link with the same name in an agent
@@ -35,7 +36,7 @@ directory is left alone and the uninstall stops; use --force to delete it.
 
 --all is accepted for compatibility and is now the default behavior.`,
 	Example: `  ask uninstall pdf                    # remove pdf completely
-  ask uninstall pdf --agent cursor     # unlink pdf from Cursor only
+  ask uninstall pdf --agent claude     # unlink pdf from Claude Code only
   ask uninstall --global pdf
   ask uninstall pdf --force            # also delete unmanaged folders named pdf`,
 	Args: cobra.ExactArgs(1),
@@ -90,7 +91,7 @@ func runUninstall(o uninstallOptions, stdout, stderr io.Writer) int {
 		scope = "globally"
 	}
 
-	centralDir := config.DefaultSkillsDir
+	centralDir := config.StoreDir(".")
 	if o.global {
 		dir, err := config.GetSkillsDirByScope(true)
 		if err != nil {
@@ -205,7 +206,8 @@ func runUninstall(o uninstallOptions, stdout, stderr io.Writer) int {
 
 	// --agent: keep the store copy while another agent still links to it.
 	removeSource := len(o.agents) == 0
-	if !removeSource && len(links) > 0 {
+	if !removeSource && len(links) > 0 && (o.global || centralDir != config.DefaultSkillsDir) {
+		// (Agents that read .agents/skills directly always still use it.)
 		removeSource = !otherAgentsUse(targets, links, name, centralPath, known)
 	}
 	if len(o.agents) > 0 && len(links) == 0 {
@@ -328,6 +330,12 @@ func uninstallTargets(cfg *config.Config, global bool, centralDir string) []link
 			active = statErr == nil
 		}
 		add(dir, config.DisplayName(name), active)
+		if !global {
+			// Also remove links made before the project moved to a store
+			// that this agent reads itself.
+			own := config.SupportedAgents[t].ProjectDir
+			add(own, config.DisplayName(name), detected[filepath.Clean(own)])
+		}
 	}
 	return out
 }

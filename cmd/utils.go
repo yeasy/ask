@@ -41,7 +41,7 @@ func ensureInitialized() bool {
 
 // runInit executes the initialization logic. Returns true on success.
 func runInit() bool {
-	skillsDir := config.DefaultSkillsDir
+	skillsDir := config.StoreDir(".")
 	if err := os.MkdirAll(skillsDir, 0755); err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating skills directory: %v\n", err)
 		return false

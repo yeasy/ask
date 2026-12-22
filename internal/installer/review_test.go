@@ -169,7 +169,7 @@ func TestInstall_RestoreNeverDeletesUserDirInAgentDir(t *testing.T) {
 		assertUserDirIntact(t, mine)
 	}
 	// Restore after the central copy was lost: still no deletion.
-	if err := os.RemoveAll(filepath.Join(".agent", "skills", "pdf")); err != nil {
+	if err := os.RemoveAll(filepath.Join(".agents", "skills", "pdf")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := installOne(t, opts, req); err == nil {
@@ -190,7 +190,7 @@ func TestInstall_CopyFallbackIsRecognizedAndRefreshed(t *testing.T) {
 	if err := os.Remove(copyPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := filesystem.CopyDir(filepath.Join(".agent", "skills", "pdf"), copyPath); err != nil {
+	if err := filesystem.CopyDir(filepath.Join(".agents", "skills", "pdf"), copyPath); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := installOne(t, opts, request(t, remote.URL(), "skills/pdf", "")); err != nil || res.Status != StatusUnchanged {
@@ -231,7 +231,7 @@ func TestUpdate_LinkConflictLeavesPreviousVersion(t *testing.T) {
 		t.Fatalf("expected a link conflict, got %v", err)
 	}
 	assertUserDirIntact(t, mine)
-	if _, err := os.Stat(filepath.Join(".agent", "skills", "pdf", "new.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(".agents", "skills", "pdf", "new.md")); !os.IsNotExist(err) {
 		t.Fatal("the new version must not be installed when linking would fail")
 	}
 	if got := lockEntry(t, "pdf"); got.Commit != c1 {
@@ -262,16 +262,16 @@ func TestUpdate_RecordFailureRollsBack(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "could not be recorded") {
 		t.Fatalf("expected a record failure, got %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(".agent", "skills", "pdf", "new.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(".agents", "skills", "pdf", "new.md")); !os.IsNotExist(err) {
 		t.Fatal("a failed record must roll back to the previous version")
 	}
-	if h, _ := filesystem.HashDir(filepath.Join(".agent", "skills", "pdf")); h != e.Integrity {
+	if h, _ := filesystem.HashDir(filepath.Join(".agents", "skills", "pdf")); h != e.Integrity {
 		t.Fatal("previous version not restored byte for byte")
 	}
 	if got := lockEntry(t, "pdf"); got.Commit != c1 {
 		t.Fatalf("ask.lock changed to %s", got.Commit)
 	}
-	entries, _ := os.ReadDir(filepath.Join(".agent", "skills"))
+	entries, _ := os.ReadDir(filepath.Join(".agents", "skills"))
 	for _, en := range entries {
 		if en.Name() != "pdf" {
 			t.Errorf("leftover after rollback: %s", en.Name())
@@ -340,7 +340,7 @@ func TestReinstallWithoutRefKeepsLockedRef(t *testing.T) {
 	}
 	remote.Write("skills/pdf/new.md", "x")
 	remote.Commit("v2 on main")
-	if err := os.RemoveAll(filepath.Join(".agent", "skills", "pdf")); err != nil {
+	if err := os.RemoveAll(filepath.Join(".agents", "skills", "pdf")); err != nil {
 		t.Fatal(err)
 	}
 	res, err := installOne(t, opts, request(t, remote.URL(), "skills/pdf", ""))
@@ -384,7 +384,7 @@ func TestRestore_KeepsLocalModificationsWithoutForce(t *testing.T) {
 	if _, err := installOne(t, opts, request(t, remote.URL(), "skills/pdf", "")); err != nil {
 		t.Fatal(err)
 	}
-	edited := filepath.Join(".agent", "skills", "pdf", "SKILL.md")
+	edited := filepath.Join(".agents", "skills", "pdf", "SKILL.md")
 	if err := os.WriteFile(edited, []byte("my edits"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestRestore_KeepsLocalModificationsWithoutForce(t *testing.T) {
 	if _, err := installOne(t, opts, req); err != nil {
 		t.Fatal(err)
 	}
-	if h, _ := filesystem.HashDir(filepath.Join(".agent", "skills", "pdf")); h != e.Integrity {
+	if h, _ := filesystem.HashDir(filepath.Join(".agents", "skills", "pdf")); h != e.Integrity {
 		t.Fatal("--force should restore the locked files")
 	}
 }
@@ -412,10 +412,10 @@ func TestRestore_KeepsLocalModificationsWithoutForce(t *testing.T) {
 func TestInstall_StagesInsideSymlinkedSkillsDir(t *testing.T) {
 	opts := project(t)
 	store := t.TempDir()
-	if err := os.MkdirAll(".agent", 0o755); err != nil {
+	if err := os.MkdirAll(".agents", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(store, filepath.Join(".agent", "skills")); err != nil {
+	if err := os.Symlink(store, filepath.Join(".agents", "skills")); err != nil {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 	p, err := newPlan(opts)
@@ -456,13 +456,13 @@ func TestIntegrityErrorBlamesLocalCheckoutForPinnedCommit(t *testing.T) {
 func TestInstall_AgentDirLinkedToSkillsDirIsNotTouched(t *testing.T) {
 	opts := project(t)
 	opts.Agents = []string{"claude"}
-	if err := os.MkdirAll(filepath.Join(".agent", "skills"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(".agents", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(".claude", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	abs, _ := filepath.Abs(filepath.Join(".agent", "skills"))
+	abs, _ := filepath.Abs(filepath.Join(".agents", "skills"))
 	if err := os.Symlink(abs, filepath.Join(".claude", "skills")); err != nil {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestInstall_AgentDirLinkedToSkillsDirIsNotTouched(t *testing.T) {
 	if _, err := installOne(t, opts, Request{Source: src, Name: "pdf", Commit: c2, Force: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(".agent", "skills", "pdf", "new.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(".agents", "skills", "pdf", "new.md")); err != nil {
 		t.Fatalf("the update must stay installed: %v", err)
 	}
 }
@@ -491,7 +491,7 @@ func TestUpdate_KeepsLocalModificationsWithoutForce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	edited := filepath.Join(".agent", "skills", "pdf", "SKILL.md")
+	edited := filepath.Join(".agents", "skills", "pdf", "SKILL.md")
 	if err := os.WriteFile(edited, []byte("my edits"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func TestUpdate_KeepsLocalModificationsWithoutForce(t *testing.T) {
 	if e := lockEntry(t, "pdf"); e.Commit != c2 {
 		t.Fatal("--force should update pdf")
 	}
-	if h, _ := filesystem.HashDir(filepath.Join(".agent", "skills", "pdf")); h != lockEntry(t, "pdf").Integrity {
+	if h, _ := filesystem.HashDir(filepath.Join(".agents", "skills", "pdf")); h != lockEntry(t, "pdf").Integrity {
 		t.Fatal("--force should install the new files")
 	}
 	if !filesystem.IsSymlink(mine) {

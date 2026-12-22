@@ -77,7 +77,7 @@ make build-desktop   # 产物位于 build/bin/
 ![仓库管理](images/repos.png)
 
 ### 4. Agent
-- 以产品名称（Claude Code、GitHub Copilot、Gemini CLI 等）列出**所有受支持的 Agent**（19 个），可为当前项目逐个启用或停用。每个文件夹只对应一项：共享存储显示为 **Project (.agent/skills)**，并标注“Also used by Antigravity”，因为 Antigravity 直接读取它，该项排在最前，接着列出已启用的智能体，各组内按名称排序。启用 Agent 时会保留存储目标。
+- 以产品名称（Claude Code、GitHub Copilot、Gemini CLI 等）列出**所有受支持的 Agent**（19 个），可为当前项目逐个启用或停用。每个文件夹只对应一项：共享存储显示为 **Project store**（`.agents/skills`），排在最前。Codex、Cursor 等直接读取它的智能体标注为**直接读取项目存储目录**，无需开关；接着列出已启用的智能体，各组内按名称排序。启用 Agent 时会保留存储目标。
 
 ![为 Cursor 选择项目技能](images/link-skills_zh.png)
 

@@ -148,6 +148,12 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 	// 2. Scan each enabled agent directory for installed skills. Entries may
 	// be real directories or symlinks into the central store.
 	roots := skillRoots(root, cfg)
+	var storeReaders []string // enabled agents that need no link
+	for _, target := range cfg.GetEnabledToolTargets() {
+		if readsStore(target.Name, cfg.Store()) {
+			storeReaders = append(storeReaders, target.Name)
+		}
+	}
 	for _, target := range cfg.GetEnabledToolTargets() {
 		dir := resolveIn(root, target.SkillsDir)
 		entries, err := os.ReadDir(dir)
@@ -170,8 +176,14 @@ func collectSkills(root string, cfg *config.Config) []SkillInfo {
 			}
 
 			info := getOrCreate(name)
-			if !containsString(info.Agents, target.Name) {
-				info.Agents = append(info.Agents, target.Name)
+			readers := []string{target.Name}
+			if resolveIn(root, cfg.Store()) == dir {
+				readers = append(readers, storeReaders...)
+			}
+			for _, reader := range readers {
+				if !containsString(info.Agents, reader) {
+					info.Agents = append(info.Agents, reader)
+				}
 			}
 			if info.Path == "" {
 				info.Path = skillPath
@@ -671,7 +683,7 @@ func isSkillInstalled(root string, cfg *config.Config, name string) bool {
 		}
 	}
 	if isSafeSkillDirName(name) {
-		if _, err := os.Lstat(filepath.Join(resolveIn(root, config.DefaultSkillsDir), name)); err == nil {
+		if _, err := os.Lstat(filepath.Join(resolveIn(root, config.StoreDir(root)), name)); err == nil {
 			return true
 		}
 	}

@@ -30,7 +30,7 @@ graph LR
 
     subgraph "Agent Environment"
         direction TB
-        Project[.agent/skills/]
+        Project[.agents/skills/]
         Global[~/.ask/skills/]
         Agents{19 Agents}
     end
@@ -140,7 +140,7 @@ sequenceDiagram
     P->>FS: Copy into staging dir (.ask-staging, no .git)
     P->>S: Trust score of the staged files
     S-->>P: Grade (F always blocks)
-    P->>FS: Atomic rename into .agent/skills/<name>
+    P->>FS: Atomic rename into .agents/skills/<name>
     P->>FS: Link into agent directories
     P->>L: Record source and pin commit + h1 hash (under ~/.ask/locks)
     P-->>U: Installed (exit 0) / failed (exit 1) / interrupted (exit 130)
@@ -249,13 +249,14 @@ my-agent-project/
 ├── ask.yaml              # 您请求的内容（来源）
 ├── ask.lock              # 实际安装的内容（提交 + 哈希）
 ├── .askcheck.yaml        # 可选的受信任扫描配置
-├── .agent/
+├── .agents/
 │   └── skills/           # 已安装技能的中心副本
 │       ├── pdf/
 │       └── mcp-builder/
-├── .claude/skills/pdf -> ../../.agent/skills/pdf
-└── .cursor/skills/pdf -> ../../.agent/skills/pdf
+└── .claude/skills/pdf -> ../../.agents/skills/pdf   # 仅用于不读取 .agents/skills 的 Agent
 ```
+
+ASK 1.15 之前创建的项目以 `.agent/skills` 作为存储目录（记录在 `ask.yaml` 的 `agent` 目标中），并为每个 Agent 建立链接。可用 `ask migrate` 迁移。
 
 不支持符号链接时，技能会被复制到各 Agent 目录。
 

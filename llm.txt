@@ -16,8 +16,8 @@ brew tap yeasy/tap && brew install --cask yeasy/tap/ask
 
 ```bash
 # From the project directory, install and verify a skill
-ask install anthropics/pdf --agent codex
-ask list                            # Look for Codex in the pdf row
+ask install anthropics/pdf            # Claude Code: add --agent claude
+ask list                            # "Shared": agents that read .agents/skills directly
 ask                                 # Contextual help, or ask --help for every command
 ask init                            # Optional BEFORE first install to select agents and a pack
 
@@ -43,7 +43,7 @@ ask lock-install
 
 # Install for specific agent(s)
 ask install anthropics/pdf --agent claude,cursor
-ask install --agent cursor          # Restore all locked skills for Cursor
+ask install --agent claude          # Restore all locked skills, linked for Claude Code
 
 # List installed skills (NAME, VERSION = ref or 7-char commit, SOURCE, AGENTS)
 ask skill list
@@ -55,7 +55,7 @@ ask info <name> --json  # source_kind, source_record, source_url when known, ver
 
 # Uninstall skills (default: remove completely - store copy, all agent links, ask.yaml + ask.lock entries)
 ask uninstall <name>
-ask uninstall pdf --agent cursor   # unlink from one agent only; last link removes the skill
+ask uninstall pdf --agent claude   # unlink from one agent only; agents reading .agents/skills keep it
 ask uninstall pdf --force          # also delete same-named folders ask did not create
 
 # Update skills (branch-tracking skills move; tag-pinned stay unless --latest)
@@ -70,7 +70,7 @@ ask skill outdated --json
 
 Local search and completions use only configured repository directories. Search ranks exact names, prefixes, names with the phrase, names with every word, names with some words, then description matches. More stars rank higher within each group. Check SOURCE to distinguish duplicate names. Search JSON includes the source name and, when available, an install_ref to pass as one argument to ask install. Verify the path before installing. Bare names require a unique local index match or confirmation for SkillHub. Neither --local nor --offline syncs the cache or allows --remote.
 
-Search and list JSON return [] for no results. Listing never initializes a project. With a missing or empty manifest, ask list looks for SKILL.md in visible first-level skill directories under .agent/skills or ~/.ask/skills (--global).
+Search and list JSON return [] for no results. Listing never initializes a project. With a missing or empty manifest, ask list looks for SKILL.md in visible first-level skill directories under .agents/skills or ~/.ask/skills (--global).
 
 ### Repository Management
 
@@ -171,7 +171,7 @@ ask completion fish
 ### Start a new project
 ```bash
 cd my-project
-ask install anthropics/pdf --agent codex
+ask install anthropics/pdf            # Claude Code: add --agent claude
 ask list
 ask search mcp
 ask serve                       # Optional graphical interface

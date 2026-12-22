@@ -4,7 +4,7 @@ Complete reference for all ASK commands. Run `ask <command> --help` for the auth
 
 **Shortcuts.** `ask install` (aliases `ask add`, `ask i`), `ask list`, `ask search`, `ask info`, `ask uninstall`, `ask update`, `ask outdated` and `ask check` are shortcuts for the matching `ask skill …` command; `ask sync` is a shortcut for `ask repo sync`. `ask skills` is an alias for `ask skill`.
 
-In your project, run `ask install anthropics/pdf --agent codex`, then `ask list`. Look for `Codex` in the `AGENTS` column beside `pdf`. The first install initializes the project automatically. For a graphical interface, run `ask serve`. Running `ask` shows common actions, including restore and update checks when you have locked skills. Use `ask --help` for the full command list.
+In your project, run `ask install anthropics/pdf`, then `ask list`. `Shared` in the `AGENTS` column beside `pdf` means that Codex, Cursor and the other agents that read `.agents/skills` can use it. For Claude Code, add `--agent claude`. The first install initializes the project automatically. For a graphical interface, run `ask serve`. Running `ask` shows common actions, including restore and update checks when you have locked skills. Use `ask --help` for the full command list.
 
 ---
 
@@ -22,10 +22,27 @@ ask init --yes  # Non-interactive with defaults
 
 **What it does:**
 - Walks you through selecting your AI agents; agent directories already present in the project are detected and pre-selected
-- Creates `ask.yaml` and the `.agent/skills/` directory in the current directory (does nothing if `ask.yaml` already exists)
+- Creates `ask.yaml` and the `.agents/skills/` directory in the current directory (does nothing if `ask.yaml` already exists)
 - Optionally installs a starter pack (`essentials` or `developer`, see [`ask quickstart`](#ask-quickstart)); exits non-zero if any skill of the pack fails to install
 
 If you deselect a detected agent, ASK records it as disabled in `ask.yaml`. Selecting an agent works even before its directory exists. With `--yes`, ASK skips the prompts and uses automatic detection.
+
+---
+
+## ask migrate
+
+Projects created before ASK 1.15 store skills in `.agent/skills` and need a link for almost every agent. This command moves them to `.agents/skills`, which most agents read directly.
+
+```bash
+ask migrate --dry-run   # Show what would change
+ask migrate
+```
+
+- Moves only skills recorded in `ask.yaml` or `ask.lock`; anything else stays where it is and is listed
+- Removes links that are no longer needed, updates the rest (such as Claude Code's), and records the new store in `ask.yaml`
+- Changes nothing if a file is in the way, and restores the previous state if a step fails
+
+Older ASK versions do not know the new store, so everyone working on the project should upgrade first. Without migrating, existing projects keep working as before.
 
 ---
 
@@ -123,12 +140,12 @@ ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # Replace wit
 1. Resolves each source and compares it with `ask.lock`. An unchanged install repairs missing agent links without fetching the skill again. Replacing a different source or version under an existing name requires `--force`.
 2. Fetches each repository/ref once with a shallow, sparse, blob-less fetch of exactly one commit. A missing tag, branch or commit is an error, never a silent fallback to the default branch.
 3. Verifies the staged files: path containment, `SKILL.md`, content hash and the [trust score](#ask-skill-score). Grade F (any CRITICAL finding) is always blocked unless `--allow-untrusted` is given.
-4. Renames the staged copy into `.agent/skills/<name>/` atomically and links it into every target agent directory. `.git` is never copied.
+4. Renames the staged copy into `.agents/skills/<name>/` atomically and links it into the directory of every target agent that does not read `.agents/skills` itself. `.git` is never copied.
 5. Records the source in `ask.yaml` and pins the exact commit and content hash in `ask.lock`, under an inter-process lock.
 
-A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Project installs stage files in `.agent/skills/.ask-staging/`, create `ask.yaml` if needed and record the skill in `ask.lock`.
+A failure or Ctrl-C (exit code 130) leaves no partial directories behind. Project installs stage files in `.agents/skills/.ask-staging/`, create `ask.yaml` if needed and record the skill in `ask.lock`.
 
-By default, ASK creates links for agents enabled in `ask.yaml` and newly detected agents. Explicitly disabled targets stay disabled. `--agent` selects the targets for this invocation. To link all locked skills to another agent, run `ask install --agent cursor` and verify with `ask list --agent cursor`. If the skill name is also an agent name, use `--` to separate it from the agent arguments. For a configured repository named `team` with a skill called `cursor`, use `ask install --repo team --agent codex -- cursor`.
+By default, ASK creates links for agents enabled in `ask.yaml` and newly detected agents. Explicitly disabled targets stay disabled. `--agent` selects the targets for this invocation. To link all locked skills to another agent, run `ask install --agent claude` and verify with `ask list --agent claude`. If the skill name is also an agent name, use `--` to separate it from the agent arguments. For a configured repository named `team` with a skill called `cursor`, use `ask install --repo team --agent codex -- cursor`.
 
 Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.35 the whole commit is checked out instead of only the skill directory).
 
@@ -181,7 +198,7 @@ Remove a skill from your project (or, with `--global`, from `~/.ask/skills`).
 
 ```bash
 ask skill uninstall pdf                  # Remove pdf completely
-ask skill uninstall pdf --agent cursor   # Unlink pdf from Cursor only
+ask skill uninstall pdf --agent claude   # Unlink pdf from Claude Code only
 ask skill uninstall --global pdf
 ask skill uninstall pdf --force          # Also delete unmanaged folders named pdf
 ```
@@ -189,8 +206,8 @@ ask skill uninstall pdf --force          # Also delete unmanaged folders named p
 ```
 $ ask uninstall pdf
 Removed pdf (source + 1 link: Claude Code)
-$ ask uninstall pdf --agent cursor
-Unlinked pdf from Cursor (kept the source; other agents still use it)
+$ ask uninstall pdf --agent claude
+Unlinked pdf from Claude Code (kept the source; other agents still use it)
 ```
 
 **Flags:**
@@ -199,8 +216,8 @@ Unlinked pdf from Cursor (kept the source; other agents still use it)
 - `--global, -g`: Uninstall from the global scope
 
 **What it does:**
-- By default removes the skill **completely**: ASK's copy in the skills store (`.agent/skills/<name>`), its links in every agent directory, and its entries in `ask.yaml` and `ask.lock`
-- With `--agent`, removes only those agents' links; when no other agent links to the skill afterwards, the store copy and the manifest entries are removed too. `--agent antigravity` is an error: Antigravity reads the store (`.agent/skills`) directly and has no link of its own
+- By default removes the skill **completely**: ASK's copy in the skills store (`.agents/skills/<name>`), its links in every agent directory, and its entries in `ask.yaml` and `ask.lock`
+- With `--agent`, removes only those agents' links and keeps the store copy, which other agents read directly. With `--global`, or in a project that still uses `.agent/skills`, the copy and the manifest entries are removed when no other agent links to the skill. Naming an agent that reads the store itself, such as `codex`, is an error
 - Only deletes what ASK created: links to its own copy and copies whose contents match it. A different folder or link with the same name, a copy that differs from the locked hash, or a store copy not recorded in `ask.lock` stops the uninstall with nothing changed; `--force` deletes them too
 - Removes dangling symlinks whose target is already gone; a skill that is not installed is reported as "nothing to remove" (exit 0)
 - Rejects names that could escape a skills directory
@@ -210,7 +227,7 @@ Unlinked pdf from Cursor (kept the source; other agents still use it)
 
 ### ask skill list
 
-List skills without initializing a project. If the manifest is missing or lists no skills, ASK checks direct, non-hidden skill directories containing `SKILL.md` in `.agent/skills/` or `~/.ask/skills/` for the selected scope. An empty `--json` result is `[]`.
+List skills without initializing a project. If the manifest is missing or lists no skills, ASK checks direct, non-hidden skill directories containing `SKILL.md` in `.agents/skills/` or `~/.ask/skills/` for the selected scope. An empty `--json` result is `[]`.
 
 ```bash
 ask skill list                   # Project skills
@@ -224,7 +241,9 @@ $ ask list
 Project skills:
 
   NAME  VERSION  SOURCE                        AGENTS
-  pdf   e4bb5d9  anthropics/skills/skills/pdf  Claude Code, Cursor
+  pdf   e4bb5d9  anthropics/skills/skills/pdf  Shared, Claude Code
+
+  Shared: Amp, Antigravity, Codex, Cursor, … read .agents/skills directly.
 ```
 
 **Flags:**
@@ -233,7 +252,7 @@ Project skills:
 - `--global, -g`: Show global skills only
 - `--json`: Output results in JSON format
 
-`VERSION` is the requested ref (tag or branch) or else the 7-character locked commit; `SOURCE` is `owner/repo/path` (or the local directory); `AGENTS` lists agent display names. `--json` prints an array of entries with `name`, `version`, `ref`, `commit`, `source`, `description`, `url`, `scope`, `agents` and `agents_detail` (with `--agent`: `agent` and `path` instead of `agents`). `agents` lists agent keys such as `claude` for every agent that reads the skill, including `antigravity`, which reads the project store (`.agent/skills`) directly; `agents_detail` is one `{"key", "display_name", "via_store"}` object per key, and the `AGENTS` column is the `display_name` of the entries whose `via_store` is `false`. New fields may be added; ignore unknown fields. Symlinked skills are followed, so skills linked into agent directories are listed; broken links are reported as warnings.
+`VERSION` is the requested ref (tag or branch) or else the 7-character locked commit; `SOURCE` is `owner/repo/path` (or the local directory); `AGENTS` lists the agents that can use the skill. `--json` prints an array of entries with `name`, `version`, `ref`, `commit`, `source`, `description`, `url`, `scope`, `agents` and `agents_detail` (with `--agent`: `agent` and `path` instead of `agents`). `agents` lists the key of every agent that reads the skill, such as `claude`; `agents_detail` is one `{"key", "display_name", "via_store"}` object per key. Agents with `via_store: true` read the project store directly, and the `AGENTS` column shows them together as `Shared`. New fields may be added; ignore unknown fields. Symlinked skills are followed, so skills linked into agent directories are listed; broken links are reported as warnings.
 
 ---
 
@@ -322,7 +341,7 @@ ask check --remote <owner/repo[/path][@ref] | configured-repo/skill> [flags]
 
 **Targets:**
 - A directory containing `SKILL.md` is scanned as one skill.
-- Any other directory is scanned as a project: every skill in `.agent/skills`, `skills/`, agent directories (`.claude/skills`, …) and the tree below it. Without an argument the current directory is used.
+- Any other directory is scanned as a project: every skill in `.agents/skills`, `skills/`, agent directories (`.claude/skills`, …) and the tree below it. Without an argument the current directory is used.
 - Remote repositories are scanned only when you ask explicitly: an `https://`, `http://`, `ssh://` or `git@` URL (browser URLs such as `https://github.com/owner/repo/tree/main/skills/pdf` work), or `--remote` with any source `ask install` accepts (`owner/repo[/path][@ref]`, `<configured-repo>/<skill>`). The source is resolved like an install and only the requested directory is fetched (not possible with `--offline`). Configuration files inside the fetched tree are never trusted.
 - A local path that does not exist is an error (exit 2) with a hint to use `--remote`; it is never cloned implicitly.
 
@@ -463,7 +482,7 @@ Generate an `<available_skills>` XML block for agent system prompts.
 
 ```bash
 ask skill prompt                          # All installed skills
-ask skill prompt .agent/skills/pdf        # Single skill
+ask skill prompt .agents/skills/pdf        # Single skill
 ask skill prompt ./skills/a ./skills/b    # Multiple skills
 ask skill prompt -o skills.xml            # Write to file
 ```

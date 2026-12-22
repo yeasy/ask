@@ -72,7 +72,7 @@ ask update pdf                                            # or move to the lates
 ask uninstall pdf                                         # or remove it completely first
 ```
 
-The same applies to a directory in `.agent/skills/` that ASK did not install (or whose `ask.lock` entry was lost).
+The same applies to a directory in `.agents/skills/` that ASK did not install (or whose `ask.lock` entry was lost).
 
 ### "… has local modifications"
 
@@ -88,7 +88,7 @@ Installing needs git 2.25 or newer; private repositories need 2.31+ (tokens are 
 
 ### "refusing to uninstall …; nothing was changed"
 
-`ask uninstall` only deletes what ASK created. A folder or link with the skill's name that ASK did not create, a copy whose contents differ from ASK's, or a store copy not recorded in `ask.lock` stops the uninstall before anything is removed. Move those away, or run `ask uninstall <name> --force` to delete them too. To remove only one agent's link, use `ask uninstall <name> --agent <agent>`; Antigravity has no link of its own (it reads `.agent/skills`), so remove the skill completely instead.
+`ask uninstall` only deletes what ASK created. A folder or link with the skill's name that ASK did not create, a copy whose contents differ from ASK's, or a store copy not recorded in `ask.lock` stops the uninstall before anything is removed. Move those away, or run `ask uninstall <name> --force` to delete them too. To remove only one agent's link, use `ask uninstall <name> --agent <agent>`; agents that read `.agents/skills` directly, such as Codex, have no link of their own, so remove the skill completely instead.
 
 ### "… is a symbolic link in the repository"
 
@@ -127,7 +127,7 @@ ask install my-org/private-skills/skills/tool
 
 ### Installation interrupted
 
-Ctrl-C cancels cleanly (exit code 130) and leaves no partial directories. Staging folders left by a killed process (`.agent/skills/.ask-staging`) are cleaned up automatically on a later install.
+Ctrl-C cancels cleanly (exit code 130) and leaves no partial directories. Staging folders left by a killed process (`.agents/skills/.ask-staging`) are cleaned up automatically on a later install.
 
 ### "Waiting for another ask process to finish"
 
@@ -274,11 +274,11 @@ The service is considered started only when `/healthz` answers from the launched
 
 ## Permission Issues
 
-### Cannot Create .agent Directory
+### Cannot Create .agents Directory
 
 ```bash
 ls -la .
-mkdir -p .agent/skills
+mkdir -p .agents/skills
 ```
 
 Avoid running `ask` with `sudo`.
@@ -286,7 +286,7 @@ Avoid running `ask` with `sudo`.
 ### Cannot Execute Script Files
 
 ```bash
-chmod +x .agent/skills/<skill>/scripts/*.sh
+chmod +x .agents/skills/<skill>/scripts/*.sh
 ```
 
 ---
@@ -312,7 +312,7 @@ Report security vulnerabilities privately, see [SECURITY.md](../SECURITY.md).
 
 ```bash
 # Careful: removes installed skills and configuration
-rm -rf .agent/skills ask.yaml ask.lock
+rm -rf .agents/skills ask.yaml ask.lock
 ask init
 ```
 

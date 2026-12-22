@@ -8,7 +8,7 @@ import (
 )
 
 func TestE2E_FirstRun(t *testing.T) {
-	e := newE2E(t)
+	e := newSharedE2E(t)
 	welcome := e.MustRun(0).Stdout
 	e2eContains(t, "welcome", welcome, "Usage:", "ask init", "ask install anthropics/pdf", "ask list", "ask serve", "ask --help")
 	for _, out := range []string{welcome, e.MustRun(0, "install", "--help").Stdout} {
@@ -24,20 +24,23 @@ func TestE2E_FirstRun(t *testing.T) {
 	}
 	e2eContains(t, "empty project", e.MustRun(0, "list").Stdout, "(none)", "ask install anthropics/pdf")
 	e2eContains(t, "empty global store", e.MustRun(0, "list", "--global").Stdout, "--global")
-	if e2eExists(e.Path("ask.yaml")) || e2eExists(e.Path(".agent")) ||
+	if e2eExists(e.Path("ask.yaml")) || e2eExists(e.Path(".agents")) ||
 		e2eExists(filepath.Join(e.Home, ".ask", "skills")) || e2eExists(filepath.Join(e.Home, ".ask", "config.yaml")) {
 		t.Fatal("help and list must not initialize the project or global store")
 	}
 
-	e2eContains(t, "init", e.MustRun(0, "init", "--yes").Stdout, "ask install anthropics/pdf", "--agent", "ask list")
+	e2eContains(t, "init", e.MustRun(0, "init", "--yes").Stdout, "ask install anthropics/pdf", "--agent claude", "ask list")
 	e.Write("sample/SKILL.md", "---\nname: sample\ndescription: A local skill\n---\n")
 	e.MustRun(0, "install", "./sample")
 	e2eContains(t, "existing project", e.MustRun(0).Stdout, "ask outdated", "ask list")
-	e2eContains(t, "store only", e.MustRun(0, "list").Stdout, "ask install --agent codex")
+	e2eContains(t, "store only", e.MustRun(0, "list").Stdout, "Shared", "Codex", ".agents/skills directly")
 	e.MustRun(0, "install", "--agent", "codex")
-	e.assertLinked(".codex/skills/sample")
+	if e2eExists(e.Path(".codex")) {
+		t.Error("Codex reads the store and needs no link")
+	}
+	e.MustRun(0, "install", "--agent", "claude")
 	out := e.MustRun(0, "list").Stdout
-	e2eContains(t, "linked", out, "Codex")
+	e2eContains(t, "linked", out, "Shared, Claude Code")
 	if strings.Contains(out, "ask install --agent") {
 		t.Fatalf("unexpected setup hint after linking:\n%s", out)
 	}

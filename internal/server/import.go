@@ -236,7 +236,7 @@ func isGrade(g string) bool {
 // Such folders are already installed; importing them would only conflict.
 func projectSkillsDirContaining(root string, cfg *config.Config, src string) string {
 	realRoot := realPath(root)
-	dirs := []string{config.DefaultSkillsDir}
+	dirs := []string{config.StoreDir(root)}
 	for _, t := range cfg.GetToolTargets() {
 		dirs = append(dirs, t.SkillsDir)
 	}

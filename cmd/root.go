@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -93,7 +94,11 @@ func runWelcome(cmd *cobra.Command, _ []string) {
 				cfg = &config.Config{}
 			}
 		}
-		_, _ = fmt.Fprintln(out, "  "+installExample(cfg, global)+suffix)
+		example := installExample(cfg, global)
+		_, _ = fmt.Fprintln(out, "  "+example+suffix)
+		if !global && !agentsConfigured(cfg) && example == firstInstall {
+			_, _ = fmt.Fprintln(out, "    "+sharedStoreNote)
+		}
 		hint("ask list"+suffix, "Show skills and connected agents")
 	}
 	hint("ask search pdf", "Find skills")
@@ -106,15 +111,23 @@ func runWelcome(cmd *cobra.Command, _ []string) {
 
 // Keep the example from overriding the user's project agent choices.
 func installExample(cfg *config.Config, global bool) string {
-	if !global && cfg != nil {
-		for _, target := range cfg.ProjectTargets(".") {
-			if target.Enabled && config.IsValidAgent(target.Name) {
-				return firstInstall
-			}
-		}
+	if !global && agentsConfigured(cfg) {
+		return firstInstall
+	}
+	if !global && config.StoreDir(".") == config.DefaultSkillsDir {
+		return firstInstall // most agents read the store; see sharedStoreNote
 	}
 	return firstInstall + " --agent codex"
 }
+
+// agentsConfigured reports whether the project enables or contains an agent.
+func agentsConfigured(cfg *config.Config) bool {
+	return cfg != nil && slices.ContainsFunc(cfg.ProjectTargets("."), func(t config.ToolTarget) bool {
+		return t.Enabled && config.IsValidAgent(t.Name)
+	})
+}
+
+const sharedStoreNote = "Codex, Cursor, Copilot, Gemini CLI and others find it in .agents/skills. For Claude Code, add --agent claude."
 
 // Version is the current version of the application
 const Version = "1.14.0"

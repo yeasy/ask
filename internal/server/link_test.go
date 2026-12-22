@@ -23,13 +23,14 @@ func newLinkProject(t *testing.T) (root string, s *Server) {
 	writeConfig(t, root, config.Config{
 		Version: "1.2",
 		ToolTargets: []config.ToolTarget{
-			{Name: "agent", SkillsDir: ".agent/skills", Enabled: true},
+			{Name: "agent", SkillsDir: ".agents/skills", Enabled: true},
 			{Name: "claude", SkillsDir: ".claude/skills", Enabled: true},
 			{Name: "cursor", SkillsDir: ".cursor/skills", Enabled: true},
+			{Name: "trae", SkillsDir: ".trae/skills", Enabled: true},
 			{Name: "codex", SkillsDir: ".codex/skills", Enabled: false},
 		},
 	})
-	writeFile(t, filepath.Join(root, ".agent/skills/foo/SKILL.md"), "---\nname: foo\ndescription: Foo\n---\n# Foo\n")
+	writeFile(t, filepath.Join(root, ".agents/skills/foo/SKILL.md"), "---\nname: foo\ndescription: Foo\n---\n# Foo\n")
 	return root, newProjectServer(t, root)
 }
 
@@ -89,18 +90,41 @@ func TestSkillLink_LinksStoreCopyWithoutNetwork(t *testing.T) {
 
 func TestSkillLink_RefusesForeignDestination(t *testing.T) {
 	root, s := newLinkProject(t)
-	mine := filepath.Join(root, ".cursor/skills/foo/notes.md")
+	mine := filepath.Join(root, ".trae/skills/foo/notes.md")
 	writeFile(t, mine, "my own skill")
 
-	rr := postJSON(t, s.handleSkillLink, "/api/skills/link", `{"name":"foo","agent":"cursor"}`)
+	rr := postJSON(t, s.handleSkillLink, "/api/skills/link", `{"name":"foo","agent":"trae"}`)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("status = %d (%s), want 409", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), ".cursor/skills/foo") {
+	if !strings.Contains(rr.Body.String(), ".trae/skills/foo") {
 		t.Errorf("error should name the conflicting path: %s", rr.Body.String())
 	}
 	if data, err := os.ReadFile(mine); err != nil || string(data) != "my own skill" {
 		t.Error("existing files must be left alone")
+	}
+}
+
+func TestSkillLink_StoreReadersNeedNoLink(t *testing.T) {
+	root, s := newLinkProject(t)
+	writeFile(t, filepath.Join(root, ".cursor/skills/mine/SKILL.md"), "# Mine")
+	rr := postJSON(t, s.handleSkillLink, "/api/skills/link", `{"name":"foo","agent":"cursor"}`)
+	if rr.Code != http.StatusOK || decodeBody(t, rr)["linked"] != false || skill.FindSkillMD(filepath.Join(root, ".cursor/skills/foo")) {
+		t.Errorf("status %d (%s), want no link", rr.Code, rr.Body.String())
+	}
+	cfg, _, _ := loadProjectConfig(root)
+	got := map[string][]string{}
+	for _, info := range collectSkills(root, cfg) {
+		got[info.Name] = info.Agents
+	}
+	// Skills in the agent's own directory stay visible.
+	if !containsString(got["foo"], "cursor") || containsString(got["foo"], "codex") || containsString(got["foo"], "claude") || !containsString(got["mine"], "cursor") {
+		t.Errorf("agents = %v", got)
+	}
+	for _, a := range agentTargets(cfg, cfg.ProjectTargets(root)) {
+		if want := a.Name != "agent" && a.Name != "claude" && config.SupportedAgents[config.AgentType(a.Name)].ReadsShared; a.ReadsStore != want {
+			t.Errorf("%s: reads_store = %v", a.Name, a.ReadsStore)
+		}
 	}
 }
 

@@ -40,8 +40,10 @@ Installing a different source or version under an existing name fails unless
 --force is given.
 
 Use --agent (-a) to specify target agents (e.g., claude, cursor, codex).
-Without --agent, project installs link skills from .agent/skills/ to enabled
-agents and newly detected agents. Disabled agents are skipped.`,
+Project skills go to .agents/skills, which Codex, Cursor, GitHub Copilot,
+Gemini CLI and most other agents read directly. Without --agent, they are also
+linked for enabled and newly detected agents that need it, such as Claude
+Code. Disabled agents are skipped.`,
 	Example: `  # Install a skill from a configured repository
   ask skill install anthropics/pdf
 

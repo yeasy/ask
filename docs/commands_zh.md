@@ -4,7 +4,7 @@
 
 **快捷命令。** `ask install`（别名 `ask add`、`ask i`）、`ask list`、`ask search`、`ask info`、`ask uninstall`、`ask update`、`ask outdated` 和 `ask check` 分别是对应 `ask skill …` 命令的快捷方式；`ask sync` 是 `ask repo sync` 的快捷方式。`ask skills` 是 `ask skill` 的别名。
 
-在项目目录运行 `ask install anthropics/pdf --agent codex`，再用 `ask list` 确认 `pdf` 行的 `AGENTS` 列包含 `Codex`。首次安装会自动初始化项目。也可以用 `ask serve` 打开图形界面。直接运行 `ask` 可查看常用操作，有锁定技能时会提示如何恢复和检查更新。用 `ask --help` 查看全部命令。
+在项目目录运行 `ask install anthropics/pdf`，再运行 `ask list`。`pdf` 行的 `AGENTS` 列显示 `Shared`，表示 Codex、Cursor 等读取 `.agents/skills` 的智能体都能使用它。使用 Claude Code 时，请加上 `--agent claude`。首次安装会自动初始化项目。也可以用 `ask serve` 打开图形界面。直接运行 `ask` 可查看常用操作，有锁定技能时会提示如何恢复和检查更新。用 `ask --help` 查看全部命令。
 
 ---
 
@@ -22,10 +22,27 @@ ask init --yes  # 非交互式，使用默认值
 
 **功能说明：**
 - 引导您选择所用的 AI Agent；项目中已存在的 Agent 目录会被自动检测并预先勾选
-- 在当前目录创建 `ask.yaml` 和 `.agent/skills/` 目录（若 `ask.yaml` 已存在则不做任何事）
+- 在当前目录创建 `ask.yaml` 和 `.agents/skills/` 目录（若 `ask.yaml` 已存在则不做任何事）
 - 可选安装入门技能包（`essentials` 或 `developer`，见 [`ask quickstart`](#ask-quickstart)）；技能包中任一技能安装失败时以非零状态退出
 
 取消勾选已检测到的智能体，ASK 会在 `ask.yaml` 中将其标为禁用。即使智能体目录还不存在，也可以提前选中。使用 `--yes` 会跳过选择，保留自动检测。
+
+---
+
+## ask migrate
+
+ASK 1.15 之前创建的项目把技能存放在 `.agent/skills`，几乎每个 Agent 都需要链接。此命令把它们移到大多数 Agent 会直接读取的 `.agents/skills`。
+
+```bash
+ask migrate --dry-run   # 预览改动
+ask migrate
+```
+
+- 只移动 `ask.yaml` 或 `ask.lock` 中记录的技能，其余内容原样保留并列出
+- 移除不再需要的链接，更新其余链接（如 Claude Code 的链接），并在 `ask.yaml` 中记录新的存储目录
+- 有文件冲突时不做任何改动；任一步骤失败都会恢复原状
+
+旧版 ASK 不认识新的存储目录，因此项目成员应先升级。不迁移的话，现有项目仍照常工作。
 
 ---
 
@@ -123,12 +140,12 @@ ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # 替换为�
 1. 解析每个来源并与 `ask.lock` 比对。来源和版本相同时会补齐缺少的智能体链接，无需重新下载。同名但来源或版本不同的技能需要用 `--force` 才能替换。
 2. 每个仓库/ref 只抓取一次：浅克隆、稀疏、不下载多余 blob，且只获取恰好一个提交。标签、分支或提交不存在即报错，绝不会悄悄回退到默认分支。
 3. 校验暂存文件：路径限制、`SKILL.md`、内容哈希以及[信任评分](#ask-skill-score)。评级 F（存在任何 CRITICAL 发现）始终会被阻止，除非指定 `--allow-untrusted`。
-4. 将暂存副本以原子方式重命名为 `.agent/skills/<name>/`，并链接到每个目标 Agent 目录。`.git` 永远不会被复制。
+4. 将暂存副本以原子方式重命名为 `.agents/skills/<name>/`，并链接到不直接读取 `.agents/skills` 的目标 Agent 的目录。`.git` 永远不会被复制。
 5. 在进程间锁保护下，把来源记录到 `ask.yaml`，并把精确提交和内容哈希锁定到 `ask.lock`。
 
-失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。项目安装会把文件暂存在 `.agent/skills/.ask-staging/`，按需创建 `ask.yaml`，并将技能记录到 `ask.lock`。
+失败或按 Ctrl-C 中断（退出码 130）都不会留下残缺目录。项目安装会把文件暂存在 `.agents/skills/.ask-staging/`，按需创建 `ask.yaml`，并将技能记录到 `ask.lock`。
 
-默认链接到 `ask.yaml` 中启用的智能体和新检测到的智能体，跳过明确禁用的目标。`--agent` 只指定本次安装的目标。想让另一个智能体使用全部锁定技能，可以运行 `ask install --agent cursor`，再用 `ask list --agent cursor` 验证。技能与智能体同名时，把技能名放在 `--` 后面。比如已配置的 `team` 仓库中有一个名为 `cursor` 的技能，可用 `ask install --repo team --agent codex -- cursor` 安装。
+默认链接到 `ask.yaml` 中启用的智能体和新检测到的智能体，跳过明确禁用的目标。`--agent` 只指定本次安装的目标。想让另一个智能体使用全部锁定技能，可以运行 `ask install --agent claude`，再用 `ask list --agent claude` 验证。技能与智能体同名时，把技能名放在 `--` 后面。比如已配置的 `team` 仓库中有一个名为 `cursor` 的技能，可用 `ask install --repo team --agent codex -- cursor` 安装。
 
 安装需要 git 2.25 或更高版本（私有仓库需要 2.31+；低于 2.35 时会检出整个提交，而不是只检出技能目录）。
 
@@ -181,7 +198,7 @@ ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # 替换为�
 
 ```bash
 ask skill uninstall pdf                  # 完全移除 pdf
-ask skill uninstall pdf --agent cursor   # 只取消 pdf 在 Cursor 中的链接
+ask skill uninstall pdf --agent claude   # 只取消 pdf 在 Claude Code 中的链接
 ask skill uninstall --global pdf
 ask skill uninstall pdf --force          # 同时删除名为 pdf、但并非 ASK 创建的文件夹
 ```
@@ -189,8 +206,8 @@ ask skill uninstall pdf --force          # 同时删除名为 pdf、但并非 AS
 ```
 $ ask uninstall pdf
 Removed pdf (source + 1 link: Claude Code)
-$ ask uninstall pdf --agent cursor
-Unlinked pdf from Cursor (kept the source; other agents still use it)
+$ ask uninstall pdf --agent claude
+Unlinked pdf from Claude Code (kept the source; other agents still use it)
 ```
 
 **参数：**
@@ -199,8 +216,8 @@ Unlinked pdf from Cursor (kept the source; other agents still use it)
 - `--global, -g`：从全局范围卸载
 
 **功能说明：**
-- 默认**完全**移除技能：技能存储中 ASK 的副本（`.agent/skills/<name>`）、所有 Agent 目录中的链接，以及 `ask.yaml` 和 `ask.lock` 中的记录
-- 使用 `--agent` 时只移除这些 Agent 的链接；之后若再没有其他 Agent 链接该技能，存储中的副本和清单记录也会一并删除。`--agent antigravity` 会报错：Antigravity 直接读取存储目录（`.agent/skills`），没有自己的链接
+- 默认**完全**移除技能：技能存储中 ASK 的副本（`.agents/skills/<name>`）、所有 Agent 目录中的链接，以及 `ask.yaml` 和 `ask.lock` 中的记录
+- 使用 `--agent` 时只移除这些 Agent 的链接，保留其他 Agent 直接读取的存储副本。使用 `--global` 或项目仍使用 `.agent/skills` 时，若再没有其他 Agent 链接该技能，存储中的副本和清单记录也会一并删除。指定 `codex` 等直接读取存储目录的 Agent 会报错
 - 只删除 ASK 创建的内容：指向其副本的链接，以及内容与副本一致的拷贝。同名的其他文件夹或链接、与锁定哈希不一致的副本，或未记录在 `ask.lock` 中的存储副本，都会让卸载停止且不做任何改动；`--force` 会把它们一并删除
 - 目标已不存在的悬空符号链接也会被清除；未安装的技能会提示“nothing to remove”（退出码 0）
 - 拒绝可能逃逸出技能目录的名称
@@ -210,7 +227,7 @@ Unlinked pdf from Cursor (kept the source; other agents still use it)
 
 ### ask skill list
 
-列出技能，不会初始化项目。若配置文件不存在或没有记录技能，ASK 会根据所选范围查看 `.agent/skills/` 或 `~/.ask/skills/` 中直接包含 `SKILL.md` 的一级非隐藏子目录。`--json` 在空列表时返回 `[]`。
+列出技能，不会初始化项目。若配置文件不存在或没有记录技能，ASK 会根据所选范围查看 `.agents/skills/` 或 `~/.ask/skills/` 中直接包含 `SKILL.md` 的一级非隐藏子目录。`--json` 在空列表时返回 `[]`。
 
 ```bash
 ask skill list                   # 项目技能
@@ -224,7 +241,9 @@ $ ask list
 Project skills:
 
   NAME  VERSION  SOURCE                        AGENTS
-  pdf   e4bb5d9  anthropics/skills/skills/pdf  Claude Code, Cursor
+  pdf   e4bb5d9  anthropics/skills/skills/pdf  Shared, Claude Code
+
+  Shared: Amp, Antigravity, Codex, Cursor, … read .agents/skills directly.
 ```
 
 **参数：**
@@ -233,7 +252,7 @@ Project skills:
 - `--global, -g`：仅显示全局技能
 - `--json`：以 JSON 格式输出
 
-`VERSION` 为请求的 ref（标签或分支），否则为锁定提交的前 7 位；`SOURCE` 为 `owner/repo/path`（或本地目录）；`AGENTS` 列出 Agent 的显示名称。`--json` 输出一个数组，每一项包含 `name`、`version`、`ref`、`commit`、`source`、`description`、`url`、`scope`、`agents` 和 `agents_detail`（使用 `--agent` 时改为 `agent` 和 `path`）。`agents` 列出能读取该技能的所有 Agent 的键名（如 `claude`），其中包括直接读取项目存储目录（`.agent/skills`）的 `antigravity`；`agents_detail` 为每个键名给出一个 `{"key", "display_name", "via_store"}` 对象，`AGENTS` 列即 `via_store` 为 `false` 的各项的 `display_name`。今后可能新增字段，请忽略未知字段。会跟随符号链接，因此链接到 Agent 目录的技能也会列出；损坏的链接会以警告形式报告。
+`VERSION` 为请求的 ref（标签或分支），否则为锁定提交的前 7 位；`SOURCE` 为 `owner/repo/path`（或本地目录）；`AGENTS` 列出能使用该技能的 Agent。`--json` 输出一个数组，每一项包含 `name`、`version`、`ref`、`commit`、`source`、`description`、`url`、`scope`、`agents` 和 `agents_detail`（使用 `--agent` 时改为 `agent` 和 `path`）。`agents` 列出能读取该技能的所有 Agent 的键名（如 `claude`）；`agents_detail` 为每个键名给出一个 `{"key", "display_name", "via_store"}` 对象。`via_store` 为 `true` 的 Agent 直接读取项目存储目录，在 `AGENTS` 列中合并显示为 `Shared`。今后可能新增字段，请忽略未知字段。会跟随符号链接，因此链接到 Agent 目录的技能也会列出；损坏的链接会以警告形式报告。
 
 ---
 
@@ -322,7 +341,7 @@ ask check --remote <owner/repo[/path][@ref] | configured-repo/skill> [flags]
 
 **扫描目标：**
 - 包含 `SKILL.md` 的目录按单个技能扫描。
-- 其他目录按项目扫描：`.agent/skills`、`skills/`、各 Agent 目录（`.claude/skills` 等）以及其下目录树中的所有技能。未指定参数时使用当前目录。
+- 其他目录按项目扫描：`.agents/skills`、`skills/`、各 Agent 目录（`.claude/skills` 等）以及其下目录树中的所有技能。未指定参数时使用当前目录。
 - 只有在您明确要求时才会扫描远程仓库：传入 `https://`、`http://`、`ssh://` 或 `git@` URL（`https://github.com/owner/repo/tree/main/skills/pdf` 这样的网页 URL 也可以），或者用 `--remote` 加上 `ask install` 接受的任意来源（`owner/repo[/path][@ref]`、`<已配置仓库>/<技能>`）。来源按安装时的方式解析，且只抓取所请求的目录（`--offline` 下不可用）。抓取下来的目录中的配置文件永远不受信任。
 - 不存在的本地路径会报错（退出码 2）并提示使用 `--remote`；绝不会被隐式克隆。
 
@@ -463,7 +482,7 @@ ask skill create my-skill --description "My awesome skill" --author "Alice"
 
 ```bash
 ask skill prompt                          # 所有已安装技能
-ask skill prompt .agent/skills/pdf        # 单个技能
+ask skill prompt .agents/skills/pdf        # 单个技能
 ask skill prompt ./skills/a ./skills/b    # 多个技能
 ask skill prompt -o skills.xml            # 写入文件
 ```

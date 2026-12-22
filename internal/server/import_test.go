@@ -85,7 +85,7 @@ func importProject(t *testing.T) (home, root string, s *Server) {
 	writeConfig(t, root, config.Config{
 		Version: "1.2",
 		ToolTargets: []config.ToolTarget{
-			{Name: "agent", SkillsDir: ".agent/skills", Enabled: true},
+			{Name: "agent", SkillsDir: ".agents/skills", Enabled: true},
 			{Name: "claude", SkillsDir: ".claude/skills", Enabled: true},
 		},
 	})
@@ -129,7 +129,7 @@ func TestSkillImport_InstallsThroughCLI(t *testing.T) {
 		t.Errorf("response = %v, want name my-skill", ok)
 	}
 
-	if _, err := os.Stat(filepath.Join(root, ".agent", "skills", "my-skill", "scripts", "notes.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "my-skill", "scripts", "notes.md")); err != nil {
 		t.Errorf("skill not installed into the central store: %v", err)
 	}
 	claude := filepath.Join(root, ".claude", "skills", "my-skill")
@@ -174,7 +174,7 @@ func TestSkillImport_InstallsThroughCLI(t *testing.T) {
 	}
 
 	// The installed copy itself is part of the project already.
-	rr, body = postImport(t, s, filepath.Join(root, ".agent", "skills", "my-skill"))
+	rr, body = postImport(t, s, filepath.Join(root, ".agents", "skills", "my-skill"))
 	if rr.Code != http.StatusConflict || body.Code != importCodeAlreadyInstalled {
 		t.Errorf("import from the store: %d %+v; want 409 already_installed", rr.Code, body)
 	}
@@ -206,7 +206,7 @@ func TestSkillImport_TrustGateBlocks(t *testing.T) {
 	}
 
 	for _, p := range []string{
-		filepath.Join(root, ".agent", "skills", "shady"),
+		filepath.Join(root, ".agents", "skills", "shady"),
 		filepath.Join(root, ".claude", "skills", "shady"),
 	} {
 		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
@@ -267,9 +267,9 @@ func TestWriteImportFailure(t *testing.T) {
 		},
 		{
 			name:       "local modifications",
-			outcome:    cliInstallOutcome{Code: "local_modifications", Message: "demo has local modifications: /p/.agent/skills/demo differs from ask.lock; use --force to discard the changes"},
+			outcome:    cliInstallOutcome{Code: "local_modifications", Message: "demo has local modifications: /p/.agents/skills/demo differs from ask.lock; use --force to discard the changes"},
 			wantStatus: http.StatusConflict, wantCode: importCodeConflict,
-			wantDetail: "Demo has local modifications: /p/.agent/skills/demo differs from ask.lock.",
+			wantDetail: "Demo has local modifications: /p/.agents/skills/demo differs from ask.lock.",
 		},
 		{
 			name: "trust grade below minimum",

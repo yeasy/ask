@@ -113,7 +113,7 @@ func runInteractiveInit(cmd *cobra.Command, _ []string) {
 	}
 
 	// --- Step 2: Create config and directories ---
-	skillsDir := config.DefaultSkillsDir
+	skillsDir := config.StoreDir(".")
 	if err := os.MkdirAll(skillsDir, 0755); err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating skills directory: %v\n", err)
 		os.Exit(1)
@@ -175,7 +175,7 @@ func runInteractiveInit(cmd *cobra.Command, _ []string) {
 }
 
 func runNonInteractiveInit() {
-	skillsDir := config.DefaultSkillsDir
+	skillsDir := config.StoreDir(".")
 	if err := os.MkdirAll(skillsDir, 0755); err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating skills directory: %v\n", err)
 		os.Exit(1)
@@ -218,6 +218,9 @@ func printInitNextSteps(hasAgents, triedPack bool) {
 	if !triedPack {
 		if hasAgents {
 			fmt.Println("  " + firstInstall)
+		} else if config.StoreDir(".") == config.DefaultSkillsDir {
+			fmt.Println("  " + firstInstall)
+			fmt.Println("    " + sharedStoreNote)
 		} else {
 			fmt.Println("  " + firstInstall + " --agent codex  # Replace codex with your agent")
 		}

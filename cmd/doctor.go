@@ -263,7 +263,7 @@ func checkSkillsDirectory() DoctorResult {
 		Children: []CheckItem{},
 	}
 
-	skillsDir := config.DefaultSkillsDir
+	skillsDir := config.StoreDir(".")
 
 	if _, err := os.Stat(skillsDir); err == nil {
 		entries, err := os.ReadDir(skillsDir)
@@ -295,6 +295,14 @@ func checkSkillsDirectory() DoctorResult {
 			Status:  "ok",
 			Message: fmt.Sprintf("%s exists (%d skills installed)", skillsDir, skillCount),
 		})
+
+		if skillsDir == config.LegacySkillsDir {
+			result.Children = append(result.Children, CheckItem{
+				Name:    "migrate",
+				Status:  "ok",
+				Message: "Run `ask migrate` to use " + config.DefaultSkillsDir + ", which most agents read without links",
+			})
+		}
 
 		if len(missingSkillMD) > 0 {
 			result.Children = append(result.Children, CheckItem{
@@ -458,7 +466,7 @@ func checkAgentDirectories() DoctorResult {
 		result.Children = append(result.Children, CheckItem{
 			Name:    "none",
 			Status:  "ok",
-			Message: "No agent-specific directories detected (using .agent/skills)",
+			Message: "No agent-specific directories detected",
 		})
 	}
 

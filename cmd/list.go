@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -17,10 +18,9 @@ import (
 
 // listJSONHelp documents the agent fields of --json for both list commands.
 const listJSONHelp = `With --json, "agents" holds agent keys (such as "claude") for every agent
-that reads the skill, including agents that read the shared .agent/skills
-store directly (Antigravity), which the AGENTS column omits. "agents_detail"
-gives each agent's key, display_name and via_store, so the column is the
-display names of the entries with via_store false.`
+that reads the skill. Agents that read the project store (.agents/skills)
+directly have via_store true in "agents_detail"; the AGENTS column shows them
+together as "Shared". The others are listed by display_name.`
 
 // listCmd represents the list command
 var listCmd = &cobra.Command{
@@ -127,10 +127,8 @@ type SkillListItem struct {
 	Agent string `json:"agent,omitempty"`
 	// Agents lists the keys (e.g. "claude", "cursor") of every agent that
 	// can read the skill, in key order. In a project this includes agents
-	// that read the shared .agent/skills store directly (Antigravity): the
-	// skill is genuinely available to them. The table omits those because
-	// they read every installed skill; AgentsDetail marks them (via_store)
-	// so consumers can reproduce the table.
+	// that read the shared project store directly, which AgentsDetail marks
+	// (via_store). They read every installed skill, so the table groups them.
 	Agents       []string      `json:"agents,omitempty"`
 	AgentsDetail []AgentDetail `json:"agents_detail,omitempty"`
 	Path         string        `json:"path,omitempty"`
@@ -141,8 +139,7 @@ type AgentDetail struct {
 	Key         string `json:"key"`          // agent key, as in Agents
 	DisplayName string `json:"display_name"` // name shown in the AGENTS column
 	// ViaStore is true when the agent reads the shared skills store itself
-	// rather than a link of its own (Antigravity in a project); the AGENTS
-	// column omits such agents.
+	// rather than a link of its own; the AGENTS column groups such agents.
 	ViaStore bool `json:"via_store"`
 }
 
@@ -151,12 +148,13 @@ func agentDetails(agents []string, global bool) []AgentDetail {
 	if len(agents) == 0 {
 		return nil
 	}
+	store := config.StoreDir(".")
 	out := make([]AgentDetail, len(agents))
 	for i, a := range agents {
 		out[i] = AgentDetail{
 			Key:         a,
 			DisplayName: config.DisplayName(a),
-			ViaStore:    !global && config.UsesStore(config.AgentType(a)),
+			ViaStore:    !global && config.UsesStore(config.AgentType(a), store),
 		}
 	}
 	return out
@@ -354,8 +352,12 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 		w := newListTable()
 		_, _ = fmt.Fprintln(w, "  NAME\tVERSION\tSOURCE\tAGENTS")
 		canLink := false
+		shared := sharedStoreAgents(global)
 		for _, it := range items {
 			names := tableAgents(it.AgentsDetail)
+			if len(shared) > 0 && slices.ContainsFunc(it.AgentsDetail, func(d AgentDetail) bool { return d.ViaStore }) {
+				names = append([]string{"Shared"}, names...)
+			}
 			if _, ok := locked[it.Name]; ok && len(names) == 0 {
 				canLink = true
 			}
@@ -363,7 +365,9 @@ func showSkills(scope string, global bool, jsonOutput bool) []SkillListItem {
 				orDash(ellipsizeLeft(ui.Sanitize(it.Source), 56)), orDash(strings.Join(names, ", ")))
 		}
 		_ = w.Flush()
-		if canLink {
+		if len(shared) > 0 {
+			fmt.Printf("\n  Shared: %s read %s directly.\n", joinAnd(shared), config.DefaultSkillsDir)
+		} else if canLink {
 			fmt.Printf("\n  To link all locked skills to Codex: ask install --agent codex%s\n", suffix)
 		}
 		fmt.Println()
@@ -416,13 +420,37 @@ func storeLess(agents []string, global bool) []string {
 	if global {
 		return agents
 	}
+	store := config.StoreDir(".")
 	out := make([]string, 0, len(agents))
 	for _, a := range agents {
-		if !config.UsesStore(config.AgentType(a)) {
+		if !config.UsesStore(config.AgentType(a), store) {
 			out = append(out, a)
 		}
 	}
 	return out
+}
+
+// sharedStoreAgents returns the display names of the agents that read this
+// project's store themselves, or nil unless it is .agents/skills.
+func sharedStoreAgents(global bool) []string {
+	if global || config.StoreDir(".") != config.DefaultSkillsDir {
+		return nil
+	}
+	var names []string
+	for _, a := range config.GetSupportedAgentNames() {
+		if config.UsesStore(config.AgentType(a), config.DefaultSkillsDir) {
+			names = append(names, config.DisplayName(a))
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return names
+}
+
+func joinAnd(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 func newListTable() *tabwriter.Writer {

@@ -30,7 +30,7 @@ graph LR
 
     subgraph "Agent Environment"
         direction TB
-        Project[.agent/skills/]
+        Project[.agents/skills/]
         Global[~/.ask/skills/]
         Agents{19 Agents}
     end
@@ -140,7 +140,7 @@ sequenceDiagram
     P->>FS: Copy into staging dir (.ask-staging, no .git)
     P->>S: Trust score of the staged files
     S-->>P: Grade (F always blocks)
-    P->>FS: Atomic rename into .agent/skills/<name>
+    P->>FS: Atomic rename into .agents/skills/<name>
     P->>FS: Link into agent directories
     P->>L: Record source and pin commit + h1 hash (under ~/.ask/locks)
     P-->>U: Installed (exit 0) / failed (exit 1) / interrupted (exit 130)
@@ -249,13 +249,14 @@ my-agent-project/
 ├── ask.yaml              # What you asked for (sources)
 ├── ask.lock              # What was installed (commits + hashes)
 ├── .askcheck.yaml        # Optional trusted scanner config
-├── .agent/
+├── .agents/
 │   └── skills/           # Central copy of installed skills
 │       ├── pdf/
 │       └── mcp-builder/
-├── .claude/skills/pdf -> ../../.agent/skills/pdf
-└── .cursor/skills/pdf -> ../../.agent/skills/pdf
+└── .claude/skills/pdf -> ../../.agents/skills/pdf   # only for agents that do not read .agents/skills
 ```
+
+Projects created before ASK 1.15 use `.agent/skills` as the store, recorded as the `agent` target in `ask.yaml`, and link every agent. `ask migrate` moves them.
 
 Where symlinks are not supported, skills are copied into agent directories instead.
 

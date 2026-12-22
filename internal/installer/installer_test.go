@@ -109,7 +109,7 @@ func TestLockRoundTrip_ReproducesLockedCommit(t *testing.T) {
 	if si := cfg.GetSkillInfo("pdf"); si == nil || si.URL != remote.URL() || si.Path != "skills/pdf" || si.Ref != "v1.0.0" {
 		t.Fatalf("ask.yaml not recorded canonically: %+v", si)
 	}
-	if _, err := os.Stat(filepath.Join(".agent/skills/pdf/.git")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(".agents/skills/pdf/.git")); !os.IsNotExist(err) {
 		t.Error(".git must never be installed")
 	}
 
@@ -119,7 +119,7 @@ func TestLockRoundTrip_ReproducesLockedCommit(t *testing.T) {
 	remote.Git("tag", "-f", "-a", "v1.0.0", "-m", "moved")
 
 	// Delete the skill and restore from the lock: same commit, same bytes.
-	if err := os.RemoveAll(".agent/skills/pdf"); err != nil {
+	if err := os.RemoveAll(".agents/skills/pdf"); err != nil {
 		t.Fatal(err)
 	}
 	req, err := LockRequest(context.Background(), *e, &repository.Resolver{})
@@ -133,11 +133,11 @@ func TestLockRoundTrip_ReproducesLockedCommit(t *testing.T) {
 	if res.Commit != c1 {
 		t.Fatalf("restored commit %s, want locked %s", res.Commit, c1)
 	}
-	data, _ := os.ReadFile(".agent/skills/pdf/scripts/readme.txt")
+	data, _ := os.ReadFile(".agents/skills/pdf/scripts/readme.txt")
 	if string(data) != "v1 helper" {
 		t.Fatalf("restored content %q, want the locked version", data)
 	}
-	if h, _ := filesystem.HashDir(".agent/skills/pdf"); h != e.Integrity {
+	if h, _ := filesystem.HashDir(".agents/skills/pdf"); h != e.Integrity {
 		t.Fatal("restored files do not match the locked integrity")
 	}
 }
@@ -169,10 +169,10 @@ func TestInstall_MissingVersionIsErrorAndLeavesNothing(t *testing.T) {
 
 func assertNothingInstalled(t *testing.T, name string) {
 	t.Helper()
-	if _, err := os.Lstat(filepath.Join(".agent/skills", name)); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(".agents/skills", name)); !os.IsNotExist(err) {
 		t.Errorf("%s should not be installed (err=%v)", name, err)
 	}
-	entries, _ := os.ReadDir(filepath.Join(".agent", "skills", stagingDirName))
+	entries, _ := os.ReadDir(filepath.Join(".agents", "skills", stagingDirName))
 	if len(entries) != 0 {
 		t.Errorf("staging directory not cleaned up: %v", entries)
 	}
@@ -237,7 +237,7 @@ func TestInstall_NameConflictAndVersionChange(t *testing.T) {
 	if res.Status != StatusUpdated || lockEntry(t, "pdf").URL != remoteB.URL() {
 		t.Fatalf("force install did not replace the skill: %+v", res)
 	}
-	data, _ := os.ReadFile(".agent/skills/pdf/SKILL.md")
+	data, _ := os.ReadFile(".agents/skills/pdf/SKILL.md")
 	if !strings.Contains(string(data), "a different pdf skill") {
 		t.Fatal("replaced skill content not installed")
 	}
@@ -246,7 +246,7 @@ func TestInstall_NameConflictAndVersionChange(t *testing.T) {
 func TestInstall_UnmanagedDirectoryConflict(t *testing.T) {
 	opts := project(t)
 	remote, _ := skillRepo(t)
-	if err := os.MkdirAll(".agent/skills/pdf", 0o755); err != nil {
+	if err := os.MkdirAll(".agents/skills/pdf", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_, err := installOne(t, opts, request(t, remote.URL(), "skills/pdf", ""))
@@ -301,7 +301,7 @@ func TestInstallMany_OneFetchPerRepository(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"pdf", "docx"} {
-		if _, err := os.Stat(filepath.Join(".agent/skills", n, "SKILL.md")); err != nil {
+		if _, err := os.Stat(filepath.Join(".agents/skills", n, "SKILL.md")); err != nil {
 			t.Fatalf("%s not installed: %v", n, err)
 		}
 	}
@@ -409,7 +409,7 @@ func TestCheckUpdatesAndUpdate(t *testing.T) {
 	if e := lockEntry(t, "pdf"); e.Commit != c2 {
 		t.Fatalf("lock not updated: %+v", e)
 	}
-	if _, err := os.Stat(".agent/skills/pdf/new.md"); err != nil {
+	if _, err := os.Stat(".agents/skills/pdf/new.md"); err != nil {
 		t.Fatal("updated content missing")
 	}
 }

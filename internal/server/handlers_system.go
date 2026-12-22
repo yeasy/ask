@@ -25,7 +25,7 @@ type ConfigInfo struct {
 	AgentTargets []AgentTarget `json:"agent_targets"`
 	// DisplayNames maps agent and tool-target names (as used in "agents"
 	// fields) to their human-readable names, e.g. "copilot" -> "GitHub
-	// Copilot" and the shared store "agent" -> "Project (.agent/skills)".
+	// Copilot" and the shared store "agent" -> "Project store".
 	DisplayNames map[string]string `json:"display_names"`
 	// StoreTarget is the tool-target name of the shared project store,
 	// which holds every installed skill and is not an agent.
@@ -49,6 +49,24 @@ type AgentTarget struct {
 	// read the same directory (e.g. Antigravity reads the project store),
 	// which therefore have no entry of their own.
 	SharedWith []string `json:"shared_with,omitempty"`
+	// ReadsStore means the agent reads every skill in the project store
+	// itself: it needs no links and cannot be switched off.
+	ReadsStore bool `json:"reads_store,omitempty"`
+}
+
+// readsStore reports whether the agent called name reads the project store.
+func readsStore(name, store string) bool {
+	agent, ok := config.ResolveAgentType(name)
+	return ok && config.UsesStore(agent, store)
+}
+
+// linkDir returns the directory that needs a link for target: the store when
+// the agent reads it, else the configured directory.
+func linkDir(target config.ToolTarget, store string) string {
+	if readsStore(target.Name, store) {
+		return store
+	}
+	return target.SkillsDir
 }
 
 // agentTargets merges the configured tool targets with every supported
@@ -67,6 +85,7 @@ func agentTargets(cfg *config.Config, targets []config.ToolTarget) []AgentTarget
 			return
 		}
 		byDir[dir] = len(out)
+		t.ReadsStore = readsStore(t.Name, cfg.Store())
 		out = append(out, t)
 	}
 	for _, t := range targets {
@@ -317,7 +336,7 @@ func isKnownAgent(cfg *config.Config, name string) bool {
 // setAgentEnabled enables or disables a tool target. It starts from the
 // effective target list (which falls back to the defaults when none are
 // configured) so enabling an agent never silently drops the default
-// .agent/skills target.
+// store target.
 func setAgentEnabled(cfg *config.Config, name string, enabled bool) {
 	targets := cfg.ExplicitTargets()
 	if cfg.Version == "1.0" {

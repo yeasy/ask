@@ -41,14 +41,14 @@ You find a great skill on Claude, but you also use Cursor.
 You set up rules in Cursor, but your teammate uses Copilot.
 You want to audit third-party skills, but there's no standard tool.
 
-**Share one skill across agents in the same project.** ASK scans the files before installing and records the commit and content hash in `ask.lock`. Try the PDF skill with Claude Code and Cursor from your project directory.
+**Share one skill across agents in the same project.** ASK scans the files before installing and records the commit and content hash in `ask.lock`. Try the PDF skill from your project directory.
 
 ```bash
-ask install anthropics/pdf --agent claude,cursor
+ask install anthropics/pdf --agent claude
 ask list
 ```
 
-Look for `Claude Code, Cursor` in the `AGENTS` column of the `pdf` row.
+Look for `Shared, Claude Code` in the `AGENTS` column of the `pdf` row. "Shared" covers Codex, Cursor, GitHub Copilot, Gemini CLI and ten more agents that read `.agents/skills` directly; ASK links the skill for Claude Code, which does not.
 
 **Help agents navigate your project.** Run `ask doctor --project` at the project root to spot stale paths and commands in your guide. Or open `ask serve` and choose **Review project** to preview and copy or append suggestions. This works even before you install a skill.
 
@@ -65,7 +65,7 @@ Look for `Claude Code, Cursor` in the `AGENTS` column of the `pdf` row.
 | **🔍 Curated Registry** | Search across the [official registry](https://github.com/yeasy/awesome-agent-skills), GitHub repos, and community sources. |
 | **⚡ Blazing Fast** | Written in Go. One shallow, sparse fetch per repository, a local search index of about 18 MB for the default sources, parallel update checks, and no runtime dependencies besides git. |
 | **🔌 Offline & Enterprise** | Offline mode, private repos and GitHub Enterprise (tokens are never written to disk), source allow-lists, `require_lock`, and audit reports. |
-| **🌎 Global & Local** | Project-specific skills (`.agent/skills`) or user-wide tools (`~/.ask/skills`). |
+| **🌎 Global & Local** | Project-specific skills (`.agents/skills`) or user-wide tools (`~/.ask/skills`). |
 | **🖥️ Desktop & Web** | Beautiful UI via `ask serve` web server or native desktop app via [Wails](https://wails.io). |
 
 ## 🖥️ Web UI & Desktop App
@@ -136,14 +136,14 @@ make build-desktop  # Build Desktop App (requires Wails)
 
 ### 2. Install and verify your first skill
 
-From your project directory, run the two commands below. Replace `codex` with `claude`, `cursor` or a list such as `claude,cursor` to target other agents.
+From your project directory, run the two commands below. If you use Claude Code, add `--agent claude`.
 
 ```bash
-ask install anthropics/pdf --agent codex
+ask install anthropics/pdf
 ask list
 ```
 
-Look for `Codex` in the `AGENTS` column of the `pdf` row. Your first install creates `ask.yaml` and `ask.lock`. To choose several agents up front, run `ask init` before the first install. Prefer a browser? Run `ask serve` to find and install skills in the web UI.
+`Shared` in the `AGENTS` column of the `pdf` row means that Codex, Cursor, GitHub Copilot, Gemini CLI and the other agents listed below the table can use it. Your first install creates `ask.yaml` and `ask.lock`. To choose several agents up front, run `ask init` before the first install. Prefer a browser? Run `ask serve` to find and install skills in the web UI.
 
 ### 3. Find more skills and check for updates
 
@@ -156,7 +156,7 @@ ask update --dry-run   # Preview changes
 
 When names overlap, check the `SOURCE` column. If it shows a full `github.com/…` path, review it and paste it after `ask install`. If you use a bare name, check for a unique match in the local index. Scripts can use the optional `install_ref` field from `ask search mcp --json`. Words match in any order, and the first 20 results are shown; add `--limit 0` for all.
 
-Without `--agent`, project installs link skills to enabled and newly detected agents, skipping explicitly disabled targets. On another machine, run `ask install` to restore the versions in `ask.lock`. Run `ask update` to apply updates.
+Without `--agent`, project installs also link skills for enabled and newly detected agents that do not read `.agents/skills`, skipping explicitly disabled targets. Projects created before ASK 1.15 keep `.agent/skills` until you run [`ask migrate`](docs/commands.md#ask-migrate). On another machine, run `ask install` to restore the versions in `ask.lock`. Run `ask update` to apply updates.
 
 See the [pre-install checks](docs/commands.md#ask-skill-check) and [installation options](docs/commands.md#ask-skill-install) for version pins and batch installs. Run `ask` for a short list of actions for your project.
 

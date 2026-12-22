@@ -4,7 +4,7 @@
 
 | 范围 | 配置 | 锁文件 | 技能目录 |
 | :--- | :--- | :--- | :--- |
-| 项目 | `./ask.yaml` | `./ask.lock` | `./.agent/skills/`（并链接到各 Agent 目录） |
+| 项目 | `./ask.yaml` | `./ask.lock` | `./.agents/skills/`（并链接到各 Agent 目录） |
 | 全局（`--global`） | `~/.ask/config.yaml` | `~/.ask/ask.lock` | `~/.ask/skills/` |
 
 ---
@@ -18,10 +18,10 @@
 ```yaml
 version: "1.2"
 
-# 技能会被链接到这些目录。"agent"（.agent/skills）始终存在。
+# 为哪些 Agent 安装。"agent" 是存放全部技能的项目存储目录。
 tool_targets:
   - name: agent
-    skills_dir: .agent/skills
+    skills_dir: .agents/skills
     enabled: true
   - name: claude
     skills_dir: .claude/skills
@@ -72,7 +72,7 @@ enterprise:
 | 字段 | 说明 |
 | :--- | :--- |
 | `version` | 配置文件格式版本 |
-| `skills_dir` | 技能中心目录（默认 `.agent/skills`） |
+| `skills_dir` | 技能中心目录（默认 `.agents/skills`） |
 | `tool_targets` | 已安装技能要链接到的 Agent 目录（`name`、`skills_dir`、`enabled`） |
 | `skills_info` | 已安装技能，含 `name`、`description`、`url`（规范的克隆 URL 或本地目录）、`path`（仓库内的技能目录）和 `ref`（请求的标签、分支或提交） |
 | `skills` | 已安装技能名称的简单列表，为兼容而保留；没有对应 `skills_info` 条目的名称在恢复时会在本地重新解析 |
@@ -86,31 +86,33 @@ enterprise:
 
 ## 支持的 Agent
 
-技能只会安装一次到项目存储目录（显示为 **Project (.agent/skills)**），再链接到每个已启用 Agent 的目录。命令接受键名（或 `claude-code`、`github-copilot`、`gemini-cli` 等别名）；输出中使用显示名称。
+技能只会安装一次到项目存储目录 `.agents/skills`。根据各厂商文档（2026 年 12 月核对），大多数 Agent 会直接读取它（Kiro CLI 需要 3.7.1 或更高版本）；对于其他 Agent，ASK 会把技能链接到其自有目录。命令接受键名（或 `claude-code`、`github-copilot`、`gemini-cli` 等别名）；输出中使用显示名称。
 
-| 键名（`--agent`） | 显示名称 | 项目目录 | 全局目录 |
-| :--- | :--- | :--- | :--- |
-| `claude` | Claude Code | `.claude/skills` | `~/.claude/skills` |
-| `cursor` | Cursor | `.cursor/skills` | `~/.cursor/skills` |
-| `codex` | Codex | `.codex/skills` | `~/.codex/skills` |
-| `opencode` | OpenCode | `.opencode/skills` | `~/.config/opencode/skills` |
-| `antigravity` | Antigravity | `.agent/skills`（即存储目录本身） | `~/.gemini/antigravity/skills` |
-| `gemini` | Gemini CLI | `.gemini/skills` | `~/.gemini/skills` |
-| `copilot` | GitHub Copilot | `.github/skills` | `~/.copilot/skills` |
-| `windsurf` | Windsurf | `.windsurf/skills` | `~/.codeium/windsurf/skills` |
-| `amp` | Amp | `.agents/skills` | `~/.config/agents/skills` |
-| `goose` | Goose | `.goose/skills` | `~/.config/goose/skills` |
-| `kilo` | Kilo Code | `.kilocode/skills` | `~/.kilocode/skills` |
-| `kiro` | Kiro | `.kiro/skills` | `~/.kiro/skills` |
-| `roo` | Roo Code | `.roo/skills` | `~/.roo/skills` |
-| `trae` | Trae | `.trae/skills` | `~/.trae/skills` |
-| `droid` | Factory Droid | `.factory/skills` | `~/.factory/skills` |
-| `clawdbot` | Clawdbot | `skills` | `~/.clawdbot/skills` |
-| `neovate` | Neovate | `.neovate/skills` | `~/.neovate/skills` |
-| `codebuddy` | CodeBuddy | `.codebuddy/skills` | `~/.codebuddy/skills` |
-| `openclaw` | OpenClaw | `.openclaw/skills` | `~/.openclaw/workspace/skills` |
+| 键名（`--agent`） | 显示名称 | 读取 `.agents/skills` | 自有项目目录 | 全局目录 |
+| :--- | :--- | :---: | :--- | :--- |
+| `claude` | Claude Code | – | `.claude/skills` | `~/.claude/skills` |
+| `cursor` | Cursor | 是 | `.cursor/skills` | `~/.cursor/skills` |
+| `codex` | Codex | 是 | `.codex/skills` | `~/.codex/skills` |
+| `opencode` | OpenCode | 是 | `.opencode/skills` | `~/.config/opencode/skills` |
+| `antigravity` | Antigravity | 是 | `.agent/skills` | `~/.gemini/antigravity/skills` |
+| `gemini` | Gemini CLI | 是 | `.gemini/skills` | `~/.gemini/skills` |
+| `copilot` | GitHub Copilot | 是 | `.github/skills` | `~/.copilot/skills` |
+| `windsurf` | Windsurf | 是 | `.windsurf/skills` | `~/.codeium/windsurf/skills` |
+| `amp` | Amp | 是 | `.agents/skills` | `~/.config/agents/skills` |
+| `goose` | Goose | 是 | `.goose/skills` | `~/.config/goose/skills` |
+| `kilo` | Kilo Code | 是 | `.kilocode/skills` | `~/.kilocode/skills` |
+| `kiro` | Kiro | 是 | `.kiro/skills` | `~/.kiro/skills` |
+| `roo` | Roo Code | 是 | `.roo/skills` | `~/.roo/skills` |
+| `trae` | Trae | – | `.trae/skills` | `~/.trae/skills` |
+| `droid` | Factory Droid | 是 | `.factory/skills` | `~/.factory/skills` |
+| `clawdbot` | Clawdbot | – | `skills` | `~/.clawdbot/skills` |
+| `neovate` | Neovate | – | `.neovate/skills` | `~/.neovate/skills` |
+| `codebuddy` | CodeBuddy | – | `.codebuddy/skills` | `~/.codebuddy/skills` |
+| `openclaw` | OpenClaw | 是 | `.openclaw/skills` | `~/.openclaw/workspace/skills` |
 
-Antigravity 直接读取存储目录，没有自己的链接：`ask uninstall <skill> --agent antigravity` 会报错。
+直接读取存储目录的 Agent 没有自己的链接，因此 `ask uninstall <skill> --agent codex` 会报错，请改为完全卸载该技能。您自行放在某个 Agent 自有目录中的技能不受影响。
+
+ASK 1.15 之前创建的项目仍使用 `.agent/skills` 作为存储目录，除 Antigravity 外的 Agent 都需要链接。运行 [`ask migrate`](commands_zh.md#ask-migrate) 可以迁移。
 
 ---
 

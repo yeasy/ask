@@ -146,13 +146,18 @@ func TestGetAgentSkillsDir(t *testing.T) {
 		}
 	})
 
-	t.Run("project dir for cursor", func(t *testing.T) {
-		dir, err := GetAgentSkillsDir(AgentCursor, false)
-		if err != nil {
-			t.Fatalf("Unexpected error: %v", err)
+	t.Run("shared project dir", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		for agent, want := range map[AgentType]string{AgentCursor: ".agents/skills", AgentClaude: ".claude/skills"} {
+			if dir, err := GetAgentSkillsDir(agent, false); err != nil || dir != want {
+				t.Errorf("%s: got %q, %v; want %q", agent, dir, err, want)
+			}
 		}
-		if dir != ".cursor/skills" {
-			t.Errorf("Expected '.cursor/skills', got %q", dir)
+		if err := os.MkdirAll(LegacySkillsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if dir, _ := GetAgentSkillsDir(AgentCursor, false); dir != ".cursor/skills" {
+			t.Errorf("legacy store: got %q", dir)
 		}
 	})
 
@@ -164,16 +169,6 @@ func TestGetAgentSkillsDir(t *testing.T) {
 		expected := filepath.Join(home, ".cursor/skills")
 		if dir != expected {
 			t.Errorf("Expected %q, got %q", expected, dir)
-		}
-	})
-
-	t.Run("project dir for windsurf", func(t *testing.T) {
-		dir, err := GetAgentSkillsDir(AgentWindsurf, false)
-		if err != nil {
-			t.Fatalf("Unexpected error: %v", err)
-		}
-		if dir != ".windsurf/skills" {
-			t.Errorf("Expected '.windsurf/skills', got %q", dir)
 		}
 	})
 
@@ -227,7 +222,7 @@ func TestDisplayName(t *testing.T) {
 			t.Errorf("DisplayName(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if StoreDisplayName != "Project (.agent/skills)" {
+	if StoreDisplayName != "Project store" {
 		t.Errorf("StoreDisplayName = %q", StoreDisplayName)
 	}
 	if got := DisplayNames([]string{"cursor", "windsurf"}); len(got) != 2 || got[0] != "Cursor" || got[1] != "Windsurf" {
@@ -242,13 +237,16 @@ func TestDisplayName(t *testing.T) {
 }
 
 func TestUsesStore(t *testing.T) {
-	if !UsesStore(AgentAntigravity) {
-		t.Error("Antigravity reads .agent/skills, the shared store")
-	}
-	for name := range SupportedAgents {
-		if name != AgentAntigravity && UsesStore(name) {
-			t.Errorf("%s should not use the store directory", name)
+	for name, agent := range SupportedAgents {
+		if got, want := UsesStore(name, LegacySkillsDir), name == AgentAntigravity; got != want {
+			t.Errorf("%s: UsesStore(legacy) = %v", name, got)
 		}
+		if got := UsesStore(name, DefaultSkillsDir); got != agent.ReadsShared {
+			t.Errorf("%s: UsesStore = %v", name, got)
+		}
+	}
+	if UsesStore(AgentClaude, DefaultSkillsDir) || !UsesStore(AgentCodex, DefaultSkillsDir) {
+		t.Error("Claude Code needs links; Codex does not")
 	}
 	// The default tool target is the store and is labeled consistently.
 	if dt := DefaultToolTargets(); len(dt) != 1 || dt[0].Name != StoreTargetName || dt[0].SkillsDir != DefaultSkillsDir {

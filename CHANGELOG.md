@@ -8,11 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `ask migrate` moves the skills of an existing project from `.agent/skills` to `.agents/skills`. `--dry-run` shows the changes, conflicts change nothing, and a failure restores the previous state.
 - `ask info <name>`, a shortcut for `ask skill info`.
 - `ask search --limit N`: human-readable results stop at 20 by default (`--limit 0` shows all). `--json` still prints every match unless `--limit` is given.
 - A misspelled skill name in `ask install` or `ask search` suggests similar names from the local index.
 
 ### Changed
+- New projects keep skills in `.agents/skills`, which Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode and nine more agents read without links. `ask list` shows them as `Shared`. Claude Code and the other agents still get links. Existing projects keep `.agent/skills` until `ask migrate` is run.
+- `ask uninstall <name> --agent <agent>` keeps the skill itself in projects that use `.agents/skills`, because other agents read it there.
 - The repository cache downloads only `SKILL.md` files. With the default sources it takes about 18 MB instead of 1.1 GB, and the first search takes seconds instead of over a minute. Existing caches are replaced on their next sync. Requires git 2.35 or later; older versions keep full checkouts.
 - Search matches every word in any order and treats spaces, hyphens and underscores alike, in the CLI, the Web UI and registries: `react best practices` now finds `react-best-practices`. Names containing more of the words rank higher.
 - A search without local matches no longer queries repositories again that were synced within the last day.

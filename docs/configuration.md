@@ -4,7 +4,7 @@ ASK uses two files per project: `ask.yaml` records what you asked for (sources a
 
 | Scope | Config | Lock | Skills |
 | :--- | :--- | :--- | :--- |
-| Project | `./ask.yaml` | `./ask.lock` | `./.agent/skills/` (linked into agent directories) |
+| Project | `./ask.yaml` | `./ask.lock` | `./.agents/skills/` (linked into agent directories) |
 | Global (`--global`) | `~/.ask/config.yaml` | `~/.ask/ask.lock` | `~/.ask/skills/` |
 
 ---
@@ -18,10 +18,10 @@ The project configuration file, created by `ask init` (or automatically by the f
 ```yaml
 version: "1.2"
 
-# Directories skills are linked into. "agent" (.agent/skills) is always present.
+# Agents to install for. "agent" is the project store that holds every skill.
 tool_targets:
   - name: agent
-    skills_dir: .agent/skills
+    skills_dir: .agents/skills
     enabled: true
   - name: claude
     skills_dir: .claude/skills
@@ -72,7 +72,7 @@ enterprise:
 | Field | Description |
 | :--- | :--- |
 | `version` | Configuration schema version |
-| `skills_dir` | Central skills directory (default `.agent/skills`) |
+| `skills_dir` | Central skills directory (default `.agents/skills`) |
 | `tool_targets` | Agent directories that installed skills are linked into (`name`, `skills_dir`, `enabled`) |
 | `skills_info` | Installed skills with `name`, `description`, `url` (canonical clone URL or local directory), `path` (directory inside the repository) and `ref` (requested tag, branch or commit) |
 | `skills` | Plain list of installed skill names, kept for compatibility; names without a `skills_info` entry are restored by resolving them locally |
@@ -86,31 +86,33 @@ The built-in default repositories are merged in on every load unless listed in `
 
 ## Supported Agents
 
-Skills are installed once into the project store, shown as **Project (.agent/skills)**, and linked into each enabled agent's directory. Commands accept the key (or an alias such as `claude-code`, `github-copilot`, `gemini-cli`); output uses the display name.
+Skills are installed once into the project store, `.agents/skills`. Most agents read it directly, according to their documentation (checked December 2026; Kiro CLI needs 3.7.1 or later). For the others, ASK links each skill into the agent's own directory. Commands accept the key (or an alias such as `claude-code`, `github-copilot`, `gemini-cli`); output uses the display name.
 
-| Key (`--agent`) | Display name | Project directory | Global directory |
-| :--- | :--- | :--- | :--- |
-| `claude` | Claude Code | `.claude/skills` | `~/.claude/skills` |
-| `cursor` | Cursor | `.cursor/skills` | `~/.cursor/skills` |
-| `codex` | Codex | `.codex/skills` | `~/.codex/skills` |
-| `opencode` | OpenCode | `.opencode/skills` | `~/.config/opencode/skills` |
-| `antigravity` | Antigravity | `.agent/skills` (the store itself) | `~/.gemini/antigravity/skills` |
-| `gemini` | Gemini CLI | `.gemini/skills` | `~/.gemini/skills` |
-| `copilot` | GitHub Copilot | `.github/skills` | `~/.copilot/skills` |
-| `windsurf` | Windsurf | `.windsurf/skills` | `~/.codeium/windsurf/skills` |
-| `amp` | Amp | `.agents/skills` | `~/.config/agents/skills` |
-| `goose` | Goose | `.goose/skills` | `~/.config/goose/skills` |
-| `kilo` | Kilo Code | `.kilocode/skills` | `~/.kilocode/skills` |
-| `kiro` | Kiro | `.kiro/skills` | `~/.kiro/skills` |
-| `roo` | Roo Code | `.roo/skills` | `~/.roo/skills` |
-| `trae` | Trae | `.trae/skills` | `~/.trae/skills` |
-| `droid` | Factory Droid | `.factory/skills` | `~/.factory/skills` |
-| `clawdbot` | Clawdbot | `skills` | `~/.clawdbot/skills` |
-| `neovate` | Neovate | `.neovate/skills` | `~/.neovate/skills` |
-| `codebuddy` | CodeBuddy | `.codebuddy/skills` | `~/.codebuddy/skills` |
-| `openclaw` | OpenClaw | `.openclaw/skills` | `~/.openclaw/workspace/skills` |
+| Key (`--agent`) | Display name | Reads `.agents/skills` | Own project directory | Global directory |
+| :--- | :--- | :---: | :--- | :--- |
+| `claude` | Claude Code | – | `.claude/skills` | `~/.claude/skills` |
+| `cursor` | Cursor | Yes | `.cursor/skills` | `~/.cursor/skills` |
+| `codex` | Codex | Yes | `.codex/skills` | `~/.codex/skills` |
+| `opencode` | OpenCode | Yes | `.opencode/skills` | `~/.config/opencode/skills` |
+| `antigravity` | Antigravity | Yes | `.agent/skills` | `~/.gemini/antigravity/skills` |
+| `gemini` | Gemini CLI | Yes | `.gemini/skills` | `~/.gemini/skills` |
+| `copilot` | GitHub Copilot | Yes | `.github/skills` | `~/.copilot/skills` |
+| `windsurf` | Windsurf | Yes | `.windsurf/skills` | `~/.codeium/windsurf/skills` |
+| `amp` | Amp | Yes | `.agents/skills` | `~/.config/agents/skills` |
+| `goose` | Goose | Yes | `.goose/skills` | `~/.config/goose/skills` |
+| `kilo` | Kilo Code | Yes | `.kilocode/skills` | `~/.kilocode/skills` |
+| `kiro` | Kiro | Yes | `.kiro/skills` | `~/.kiro/skills` |
+| `roo` | Roo Code | Yes | `.roo/skills` | `~/.roo/skills` |
+| `trae` | Trae | – | `.trae/skills` | `~/.trae/skills` |
+| `droid` | Factory Droid | Yes | `.factory/skills` | `~/.factory/skills` |
+| `clawdbot` | Clawdbot | – | `skills` | `~/.clawdbot/skills` |
+| `neovate` | Neovate | – | `.neovate/skills` | `~/.neovate/skills` |
+| `codebuddy` | CodeBuddy | – | `.codebuddy/skills` | `~/.codebuddy/skills` |
+| `openclaw` | OpenClaw | Yes | `.openclaw/skills` | `~/.openclaw/workspace/skills` |
 
-Antigravity reads the store directly, so it has no link of its own: `ask uninstall <skill> --agent antigravity` is an error.
+Agents that read the store have no link of their own, so `ask uninstall <skill> --agent codex` is an error; uninstall the skill completely instead. Skills you place in an agent's own directory yourself keep working.
+
+Projects created before ASK 1.15 keep their store in `.agent/skills`, where every agent except Antigravity needs a link. Run [`ask migrate`](commands.md#ask-migrate) to move them.
 
 ---
 

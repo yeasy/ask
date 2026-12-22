@@ -41,14 +41,14 @@
 你在 Cursor 上配置了规则，但团队有人用 Copilot。
 你想审计第三方技能，但没有标准工具。
 
-**同一个项目，多个智能体共用一份技能。** ASK 安装前会扫描文件，并把提交版本和内容哈希保存在 `ask.lock` 里。比如让 Claude Code 和 Cursor 都能使用 PDF 技能，只需在项目目录运行下面两条命令。
+**同一个项目，多个智能体共用一份技能。** ASK 安装前会扫描文件，并把提交版本和内容哈希保存在 `ask.lock` 里。在项目目录运行下面两条命令，试试 PDF 技能。
 
 ```bash
-ask install anthropics/pdf --agent claude,cursor
+ask install anthropics/pdf --agent claude
 ask list
 ```
 
-在 `pdf` 这一行，`AGENTS` 列会显示 `Claude Code, Cursor`。
+在 `pdf` 这一行，`AGENTS` 列会显示 `Shared, Claude Code`。`Shared` 表示 Codex、Cursor、GitHub Copilot、Gemini CLI 等 14 个智能体会直接读取 `.agents/skills`；Claude Code 不读取该目录，由 ASK 为它建立链接。
 
 **让智能体了解当前项目。** 在项目根目录运行 `ask doctor --project`，找出指南里已经失效的路径和命令。也可以打开 `ask serve`，点「检查项目」，核对建议后复制或追加到指定指南。无需先安装技能。
 
@@ -65,7 +65,7 @@ ask list
 | **🔍 精选注册表** | 搜索 [官方注册表](https://github.com/yeasy/awesome-agent-skills)、GitHub 仓库和社区源。 |
 | **⚡ 极速体验** | 纯 Go 编写，每个仓库只做一次浅克隆、稀疏抓取，默认来源的本地搜索索引约 18 MB，并行检查更新，除 git 外无运行时依赖。 |
 | **🔌 离线与企业** | 离线模式、私有仓库与 GitHub Enterprise（令牌绝不落盘）、来源白名单、`require_lock` 以及审计报告。 |
-| **🌎 全局与本地** | 项目级 (`.agent/skills`) 和用户级 (`~/.ask/skills`) 隔离管理。 |
+| **🌎 全局与本地** | 项目级 (`.agents/skills`) 和用户级 (`~/.ask/skills`) 隔离管理。 |
 | **🖥️ 桌面与 Web** | 精美 UI，支持 `ask serve` Web 服务器或 [Wails](https://wails.io) 原生桌面应用。 |
 
 ## 🖥️ Web UI & 桌面应用
@@ -136,14 +136,14 @@ make build-desktop # 构建桌面应用（需要 Wails）
 
 ### 2. 安装并验证第一个技能
 
-进入你的项目目录，运行下面两条命令。使用其他智能体时，把 `codex` 换成 `claude`、`cursor` 或多个名称，如 `claude,cursor`。
+进入你的项目目录，运行下面两条命令。使用 Claude Code 时，请加上 `--agent claude`。
 
 ```bash
-ask install anthropics/pdf --agent codex
+ask install anthropics/pdf
 ask list
 ```
 
-找到 `pdf` 这一行，确认 `AGENTS` 列包含 `Codex`。首次安装会自动创建 `ask.yaml` 和 `ask.lock`。想先选好多个智能体，可以在首次安装前运行 `ask init`。偏好图形界面，可以运行 `ask serve` 在浏览器里搜索和安装技能。
+`pdf` 这一行的 `AGENTS` 列显示 `Shared`，表示 Codex、Cursor、GitHub Copilot、Gemini CLI 以及表格下方列出的其他智能体都能使用它。首次安装会自动创建 `ask.yaml` 和 `ask.lock`。想先选好多个智能体，可以在首次安装前运行 `ask init`。偏好图形界面，可以运行 `ask serve` 在浏览器里搜索和安装技能。
 
 ### 3. 发现更多技能，检查更新
 
@@ -156,7 +156,7 @@ ask update --dry-run   # 预览更新
 
 同名技能可通过 `SOURCE` 列区分。看到完整的 `github.com/…` 路径时，先核对来源，再把路径复制到 `ask install` 后面。单独使用技能名时，请先确认本地索引中只有一个匹配项。脚本可读取 `ask search mcp --json` 中的可选字段 `install_ref`。多个关键词不限顺序，默认显示前 20 项，加 `--limit 0` 显示全部。
 
-不指定 `--agent` 时，项目安装会链接到已启用和新检测到的智能体，跳过明确禁用的目标。换了电脑或加入已有项目后，运行 `ask install` 可按 `ask.lock` 恢复。运行 `ask update` 应用更新。
+不指定 `--agent` 时，项目安装还会为已启用和新检测到、但不读取 `.agents/skills` 的智能体建立链接，跳过明确禁用的目标。ASK 1.15 之前创建的项目会继续使用 `.agent/skills`，直到运行 [`ask migrate`](docs/commands_zh.md#ask-migrate)。换了电脑或加入已有项目后，运行 `ask install` 可按 `ask.lock` 恢复。运行 `ask update` 应用更新。
 
 更多用法见[安装前检查](docs/commands_zh.md#ask-skill-check)和[指定版本与批量安装](docs/commands_zh.md#ask-skill-install)。直接运行 `ask` 可以查看当前项目的常用操作。
 

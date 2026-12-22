@@ -17,7 +17,7 @@ import (
 
 var (
 	// errNotInStore means the skill has no copy in the project's central
-	// store (.agent/skills), so there is nothing to link.
+	// store (.agents/skills), so there is nothing to link.
 	errNotInStore = errors.New("skill is not in the project's skill store")
 	// errLinkConflict means the destination exists and is not a link to the
 	// store copy (for example a folder the user created by hand).
@@ -51,9 +51,9 @@ func linkSkillInto(src, dest string) (linked bool, err error) {
 
 // linkInstalledSkill makes the already installed skill name available to the
 // agent whose skills directory is skillsDir, by linking the project's store
-// copy (<root>/.agent/skills/<name>) into it. Nothing is downloaded.
+// copy (<root>/.agents/skills/<name>) into it. Nothing is downloaded.
 func linkInstalledSkill(root, name, skillsDir string) (dest string, linked bool, err error) {
-	central := resolveIn(root, config.DefaultSkillsDir)
+	central := resolveIn(root, config.StoreDir(root))
 	src := filepath.Join(central, name)
 	fi, err := os.Lstat(src)
 	if err != nil || !fi.IsDir() || !skill.FindSkillMD(src) {
@@ -129,14 +129,14 @@ func (s *Server) handleSkillLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dest, linked, err := linkInstalledSkill(root, req.Name, target.SkillsDir)
+	dest, linked, err := linkInstalledSkill(root, req.Name, linkDir(target, cfg.Store()))
 	switch {
 	case errors.Is(err, errNotInStore):
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"error": fmt.Sprintf("%s is not installed in this project's skill store (%s)", req.Name, config.DefaultSkillsDir),
+			"error": fmt.Sprintf("%s is not installed in this project's skill store (%s)", req.Name, config.StoreDir(root)),
 			"code":  "not_installed",
 		})
 		return

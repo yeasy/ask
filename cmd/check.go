@@ -40,7 +40,7 @@ format problems.
 
 TARGET
   A skill directory (contains SKILL.md) is scanned directly. Any other
-  directory is scanned as a project: every skill in .agent/skills, skills/,
+  directory is scanned as a project: every skill in .agents/skills, skills/,
   agent directories (.claude/skills, ...) and the tree below it is checked.
   Without an argument the current directory is used.
   Remote repositories are scanned only when asked for explicitly: pass an
@@ -585,7 +585,7 @@ func installedSkillRoots(projectRoot string, global bool) []string {
 		}
 		return dedupeStrings(roots)
 	}
-	add(config.DefaultSkillsDir)
+	add(config.StoreDir(projectRoot))
 	if cwd, err := os.Getwd(); err == nil && sameDir(cwd, projectRoot) {
 		// ask.yaml is resolved relative to the working directory.
 		if cfg, err := config.LoadConfig(); err == nil && cfg != nil {

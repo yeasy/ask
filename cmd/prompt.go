@@ -39,7 +39,7 @@ If no paths are specified, scans installed skills in default locations.
 
 Examples:
   ask skill prompt                          # Scan all installed skills
-  ask skill prompt .agent/skills/pdf        # Single skill
+  ask skill prompt .agents/skills/pdf       # Single skill
   ask skill prompt ./skills/a ./skills/b    # Multiple skills`,
 	Run: runPrompt,
 }
@@ -124,7 +124,7 @@ func discoverInstalledSkills() []string {
 
 	// Locations to scan
 	searchDirs := []string{
-		filepath.Join(cwd, config.DefaultSkillsDir),
+		filepath.Join(cwd, config.StoreDir(cwd)),
 		filepath.Join(cwd, "skills"),
 	}
 

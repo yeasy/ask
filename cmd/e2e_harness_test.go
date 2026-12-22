@@ -138,6 +138,21 @@ func newE2E(t *testing.T) *e2e {
 	t.Setenv("HOME", e.Home)
 	t.Setenv("USERPROFILE", e.Home)
 	t.Chdir(e.Project)
+	// Most tests cover projects of earlier releases, whose agents all use
+	// links. newSharedE2E covers the current layout.
+	if err := os.MkdirAll(filepath.Join(e.Project, ".agent", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// newSharedE2E is newE2E for a new project, whose store is .agents/skills.
+func newSharedE2E(t *testing.T) *e2e {
+	t.Helper()
+	e := newE2E(t)
+	if err := os.RemoveAll(filepath.Join(e.Project, ".agent")); err != nil {
+		t.Fatal(err)
+	}
 	return e
 }
 

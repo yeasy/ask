@@ -296,11 +296,11 @@ func newPlan(opts InstallOptions) (*plan, error) {
 		p.targetDirs = opts.Config.GetActiveSkillsDirs(wd)
 		p.scopeLabel = "project"
 	} else {
-		p.targetDirs = []string{config.DefaultSkillsDir}
+		p.targetDirs = []string{config.StoreDir(".")}
 		p.scopeLabel = "project"
 	}
 
-	p.centralDir = config.DefaultSkillsDir
+	p.centralDir = config.StoreDir(".")
 	if opts.Global {
 		dir, err := config.GetSkillsDirByScope(true)
 		if err != nil {
@@ -1209,6 +1209,9 @@ func sanitizeSkillName(raw string) string {
 
 // resolveAgentFromDir tries to identify the agent name from a skills directory path
 func resolveAgentFromDir(dir string) string {
+	if dir == config.StoreDir(".") {
+		return "agent (default)"
+	}
 	for _, agentName := range config.GetSupportedAgentNames() {
 		agentType, ok := config.ResolveAgentType(agentName)
 		if !ok {
@@ -1218,9 +1221,6 @@ func resolveAgentFromDir(dir string) string {
 		if strings.HasSuffix(dir, agentCfg.ProjectDir) || strings.HasSuffix(dir, agentCfg.GlobalDir) {
 			return agentName
 		}
-	}
-	if strings.HasSuffix(dir, config.DefaultSkillsDir) {
-		return "agent (default)"
 	}
 	return ""
 }

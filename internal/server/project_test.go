@@ -191,7 +191,7 @@ func TestConfigUpdate_EnableAgentKeepsDefaultTarget(t *testing.T) {
 		targets[tt.Name] = tt
 	}
 	if a, ok := targets["agent"]; !ok || !a.Enabled || a.SkillsDir != config.DefaultSkillsDir {
-		t.Errorf("default .agent/skills target lost: %+v", cfg.ToolTargets)
+		t.Errorf("default .agents/skills target lost: %+v", cfg.ToolTargets)
 	}
 	if c, ok := targets["claude"]; !ok || !c.Enabled || c.SkillsDir != ".claude/skills" {
 		t.Errorf("claude target not enabled: %+v", cfg.ToolTargets)
@@ -248,8 +248,8 @@ func TestConfigReportsAllAgents(t *testing.T) {
 	if store.Name != config.StoreTargetName || store.DisplayName != config.StoreDisplayName {
 		t.Errorf("first entry = %+v, want the project store", store)
 	}
-	if !containsString(store.SharedWith, config.DisplayName("antigravity")) {
-		t.Errorf("store shared_with = %v, want Antigravity", store.SharedWith)
+	if !containsString(store.SharedWith, config.DisplayName("amp")) {
+		t.Errorf("store shared_with = %v, want Amp", store.SharedWith)
 	}
 	if info.StoreTarget != config.StoreTargetName || info.DisplayNames["copilot"] != config.DisplayName("copilot") {
 		t.Errorf("store_target = %q, display_names[copilot] = %q", info.StoreTarget, info.DisplayNames["copilot"])
@@ -263,9 +263,9 @@ func TestConfigReportsAllAgents(t *testing.T) {
 func setupLinkedProject(t *testing.T, enableCentral bool) (home, root string) {
 	home = isolatedHome(t)
 	root = filepath.Join(home, "proj")
-	writeFile(t, filepath.Join(root, ".agent/skills/foo/SKILL.md"), "---\nname: foo\ndescription: Foo skill\nversion: 1.2.0\n---\n# Foo\n")
-	writeFile(t, filepath.Join(root, ".agent/skills/foo/docs/guide.md"), "guide")
-	symlink(t, "../../.agent/skills/foo", filepath.Join(root, ".claude/skills/foo"))
+	writeFile(t, filepath.Join(root, ".agents/skills/foo/SKILL.md"), "---\nname: foo\ndescription: Foo skill\nversion: 1.2.0\n---\n# Foo\n")
+	writeFile(t, filepath.Join(root, ".agents/skills/foo/docs/guide.md"), "guide")
+	symlink(t, "../../.agents/skills/foo", filepath.Join(root, ".claude/skills/foo"))
 
 	// A symlink escaping every skills root must be ignored.
 	outside := filepath.Join(home, "elsewhere/evil")
@@ -275,7 +275,7 @@ func setupLinkedProject(t *testing.T, enableCentral bool) (home, root string) {
 	writeConfig(t, root, config.Config{
 		Version: "1.2",
 		ToolTargets: []config.ToolTarget{
-			{Name: "agent", SkillsDir: ".agent/skills", Enabled: enableCentral},
+			{Name: "agent", SkillsDir: ".agents/skills", Enabled: enableCentral},
 			{Name: "claude", SkillsDir: ".claude/skills", Enabled: true},
 		},
 	})
@@ -338,9 +338,9 @@ func TestSkillFiles_IntermediateSymlinkEscape(t *testing.T) {
 	home, root := setupLinkedProject(t, true)
 	secretDir := filepath.Join(home, "secrets")
 	writeFile(t, filepath.Join(secretDir, "token.txt"), "s3cr3t")
-	symlink(t, secretDir, filepath.Join(root, ".agent/skills/foo/sub"))
+	symlink(t, secretDir, filepath.Join(root, ".agents/skills/foo/sub"))
 	// A link that stays inside the skill is fine.
-	symlink(t, "docs", filepath.Join(root, ".agent/skills/foo/alias"))
+	symlink(t, "docs", filepath.Join(root, ".agents/skills/foo/alias"))
 	s := newProjectServer(t, root)
 
 	for _, p := range []string{"sub/token.txt", "../../../secrets/token.txt", "/etc/passwd", "sub"} {
@@ -386,7 +386,7 @@ func TestSkills_DeterministicOrder(t *testing.T) {
 	root := filepath.Join(home, "proj")
 	names := []string{"zeta", "Alpha", "mike", "bravo", "echo", "delta"}
 	for _, n := range names {
-		writeFile(t, filepath.Join(root, ".agent/skills", n, "SKILL.md"), "# "+n)
+		writeFile(t, filepath.Join(root, ".agents/skills", n, "SKILL.md"), "# "+n)
 	}
 	s := newProjectServer(t, root)
 

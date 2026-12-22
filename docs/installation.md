@@ -28,7 +28,7 @@ The scripts download the latest release for your OS and architecture, verify it 
 
 | | Default location | Options |
 |---|---|---|
-| `install.sh` | `/usr/local/bin` if writable, otherwise `~/.local/bin` | `ASK_VERSION=1.15.0`, `ASK_INSTALL_DIR=<dir>` |
+| `install.sh` | `/usr/local/bin` if writable, otherwise `~/.local/bin` | `ASK_VERSION=1.16.0`, `ASK_INSTALL_DIR=<dir>` |
 | `install.ps1` | `%LOCALAPPDATA%\Programs\ask` (added to your user `PATH`) | `$env:ASK_VERSION`, `$env:ASK_INSTALL_DIR` |
 
 Run the same command again to upgrade.
@@ -60,7 +60,7 @@ brew upgrade --cask yeasy/tap/ask
 Release archives are named `ask_<version>_<os>_<arch>.tar.gz` and listed in `checksums.txt`. Verify the download before installing:
 
 ```bash
-VERSION=1.15.0
+VERSION=1.16.0
 ARCH=amd64   # or arm64
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/ask_${VERSION}_linux_${ARCH}.tar.gz
 curl -LO https://github.com/yeasy/ask/releases/download/v${VERSION}/checksums.txt
@@ -119,7 +119,7 @@ sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-mi
 Since 1.12.4 every archive, package and desktop app also has a signed **build provenance attestation**, which proves the file was built by ASK's release workflow from a specific commit of `yeasy/ask`. Verify it with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh attestation verify ask_1.15.0_darwin_arm64.tar.gz --repo yeasy/ask
+gh attestation verify ask_1.16.0_darwin_arm64.tar.gz --repo yeasy/ask
 ```
 
 The install scripts verify checksums automatically.

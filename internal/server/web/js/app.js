@@ -86,7 +86,7 @@
             target_agent: 'Target agent', all_agents: 'All enabled agents', all_repos: 'All repos', filter_agents: 'All agents',
             project_only: 'Project only', details: 'Details', conflict: 'Name in use', missing: 'Files missing',
             first_skill: 'Choose your first skill', pdf: 'Work with PDFs', docx: 'Edit Word documents',
-            'webapp-testing': 'Test a web app', grade: 'Trust grade',
+            'webapp-testing': 'Test a web app', grade: 'Trust grade', 'security-warnings': 'Security warnings',
             updated: 'Updated', unchanged: 'Already installed', installing: 'Installing…', view: 'Source ↗',
             installed_skills: 'Installed skills',
             configured_repos: 'Configured repos',
@@ -148,7 +148,7 @@
             target_agent: '目标智能体', all_agents: '所有已启用的智能体', all_repos: '全部仓库', filter_agents: '全部智能体',
             project_only: '仅当前项目', details: '查看详情', conflict: '已存在同名技能', missing: '未找到文件',
             first_skill: '选择第一个技能', pdf: '处理 PDF 文件', docx: '编辑 Word 文档',
-            'webapp-testing': '测试网页应用', grade: '信任评级',
+            'webapp-testing': '测试网页应用', grade: '信任评级', 'security-warnings': '安全警告',
             updated: '已更新', unchanged: '已安装，无需更新', installing: '正在安装…', view: '查看来源 ↗',
             installed_skills: '已安装技能',
             configured_repos: '配置仓库',
@@ -1273,6 +1273,15 @@
         }
     }
 
+    // The security warnings of an installed skill as bullet lines ('' if none).
+    function warningLines(data) {
+        const warnings = data && Array.isArray(data.warnings) ? data.warnings : [];
+        if (!warnings.length) return '';
+        const lines = warnings.map((w) => `• ${w}`);
+        if (data.more_warnings > 0) lines.push(`• +${data.more_warnings}`);
+        return [`${tr('security-warnings')}:`, ...lines].join('\n');
+    }
+
     async function performInstall(form) {
         const name = byId('install-skill-name').value.trim();
         const agent = byId('install-skill-agent').value;
@@ -1289,8 +1298,11 @@
                 await refreshAfterSkillChange();
                 const skill = state.skills.find((s) => s.name === result.name);
                 const detail = [skill && agentSummary(skill), result.grade && `${tr('grade')} ${result.grade}`].filter(Boolean).join(' · ');
+                const warnings = warningLines(result);
                 toast(`${tr(result.outcome) || tr('installed')} ${result.name || name}`, {
-                    type: 'success', detail, timeout: 8000,
+                    type: warnings ? 'warning' : 'success',
+                    detail: [detail, warnings].filter(Boolean).join('\n'),
+                    timeout: warnings ? 20000 : 8000,
                     action: skill ? { label: tr('details'), run: () => openDetailModal(skill.name) } : null,
                 });
             } catch (err) {
@@ -1642,8 +1654,9 @@
                     try {
                         const res = await api('/api/skills/import', { method: 'POST', body: { src_path: item.path } });
                         const name = (res && res.name) || item.path;
-                        imported.push({ name, grade: res && res.grade });
-                        setScanStatus(idx, 'ok', res && res.grade ? `Imported · Grade ${res.grade}` : 'Imported');
+                        const warnings = warningLines(res);
+                        imported.push({ name, grade: res && res.grade, warnings });
+                        setScanStatus(idx, warnings ? 'warning' : 'ok', res && res.grade ? `Imported · Grade ${res.grade}` : 'Imported', warnings);
                         check.checked = false;
                         wasDisabled.set(check, true); // done; keep it out of the next import
                         const row = byId(`scan-row-${idx}`);
@@ -1678,10 +1691,11 @@
         if (!total) return;
         if (total === 1) {
             if (imported.length) {
-                const { name, grade } = imported[0];
+                const { name, grade, warnings } = imported[0];
                 toast(`Imported ${name}`, {
-                    type: 'success',
-                    detail: `${grade ? `Trust grade ${grade}. ` : ''}Recorded in ask.lock and linked into your agents.`,
+                    type: warnings ? 'warning' : 'success',
+                    detail: `${grade ? `Trust grade ${grade}. ` : ''}Recorded in ask.lock and linked into your agents.${warnings ? `\n${warnings}` : ''}`,
+                    timeout: warnings ? 20000 : undefined,
                 });
             } else {
                 const { err, view } = failed[0];
@@ -1691,6 +1705,7 @@
         }
         const lines = [];
         if (imported.length) lines.push(`Imported: ${imported.map((i) => i.name).join(', ')}`);
+        imported.filter((i) => i.warnings).forEach((i) => lines.push(`${i.name}: ${i.warnings}`));
         failed.forEach(({ err, view, path }) => {
             const name = (err.data && err.data.name) || String(path).split(/[/\\]/).filter(Boolean).pop() || path;
             lines.push(`${name}: ${view.badge}`);
@@ -1706,8 +1721,9 @@
         const title = parts.length ? `${head} · ${parts.join(', ')}` : head;
         let type = 'success';
         if (problems) type = imported.length ? 'warning' : 'error';
-        else if (!imported.length) type = 'warning';
-        toast(title, { type, detail: lines.join('\n') });
+        else if (!imported.length || imported.some((i) => i.warnings)) type = 'warning';
+        const timeout = imported.some((i) => i.warnings) ? 20000 : undefined;
+        toast(title, { type, detail: lines.join('\n'), timeout });
     }
 
     // ------------------------------------------------------------------

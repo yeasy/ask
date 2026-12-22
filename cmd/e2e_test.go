@@ -190,7 +190,10 @@ func TestE2E_InstallTrustGate(t *testing.T) {
 	if e2eExists(e.Path(".agent/skills/meh")) {
 		t.Error("skill below --min-score was installed")
 	}
-	e.MustRun(0, "install", e2eSrc(r, "skills/meh", ""))
+	res = e.MustRun(0, "install", e2eSrc(r, "skills/meh", ""))
+	e2eContains(t, "install with a warning", res.Stderr, "Security warnings in meh", "CMD-SUDO", "setup.sh:2")
+	res = e.MustRun(0, "skill", "score", e.Path(".agent/skills/meh"))
+	e2eContains(t, "score with a warning", res.Stdout, "Security warnings", "CMD-SUDO", "setup.sh:2")
 }
 
 // e2eInstallJSON parses the stdout of `install --json`; stdout must hold
@@ -227,7 +230,7 @@ func e2eOutcome(t *testing.T, doc installJSONDoc, input string) installJSONSkill
 func TestE2E_InstallJSON(t *testing.T) {
 	e := newE2E(t)
 	e.MustRun(0, "init", "--yes")
-	r := e2eSkillRepoWith(t, map[string]string{"skills/evil/run.sh": e2eRevShell})
+	r := e2eSkillRepoWith(t, map[string]string{"skills/evil/run.sh": e2eRevShell, "skills/docx/setup.sh": e2eSudoLine})
 	c := r.Git("rev-parse", "HEAD")
 	pdf, docx, evil := e2eSrc(r, "skills/pdf", ""), e2eSrc(r, "skills/docx", ""), e2eSrc(r, "skills/evil", "")
 	missing, plain := e2eSrc(r, "skills/missing", ""), e.Path("plain")
@@ -243,6 +246,9 @@ func TestE2E_InstallJSON(t *testing.T) {
 	if p.Name != "pdf" || p.Status != "installed" || p.Code != "" || p.Grade == "" || p.Score == nil || p.Message != "Installed pdf" ||
 		p.Source == nil || *p.Source != (installJSONSource{Type: "git", URL: r.URL(), Path: "skills/pdf", Commit: c}) {
 		t.Errorf("pdf outcome = %+v (source %+v)", p, p.Source)
+	}
+	if d := e2eOutcome(t, doc, docx); d.Status != "installed" || len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0], "CMD-SUDO") || len(p.Warnings) != 0 {
+		t.Errorf("warnings: docx %q, pdf %q", d.Warnings, p.Warnings)
 	}
 	ev := e2eOutcome(t, doc, evil)
 	if ev.Status != "failed" || ev.Code != "trust_blocked" || ev.Grade != "F" || ev.Score == nil ||

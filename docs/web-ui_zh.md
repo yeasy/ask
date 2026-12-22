@@ -18,7 +18,7 @@ ask service start         # 在后台运行（见 `ask service`）
 服务器会先绑定 `127.0.0.1:8125`，成功后才对外公布；端口被占用时报错并以非零状态退出。随后它会打印包含项目和**私有登录链接**的横幅，并通过一个短期存在的私有跳转文件（权限 0600，30 秒后删除）在浏览器中打开该链接（除非指定 `--no-open`），因此令牌绝不会出现在进程命令行中：
 
 ```
-  ASK Web UI v1.15.0
+  ASK Web UI v1.16.0
   ──────────────────
 
   Project   /home/me/my-project
@@ -114,8 +114,8 @@ make build-desktop   # 产物位于 build/bin/
 - 安装经 SkillHub 解析的名称时返回 `409` 且带 `"code": "confirmation_required"`；UI 会询问您，确认后再重试。
 - `GET /api/project/guide?lang=zh` 预览，可加 `target=CLAUDE.md` 选择现有指南。向同一地址提交 `POST` 与预览的 `{"revision":"…"}` 应用建议。服务端重新生成内容，预览过期返回 `409`。
 - `GET /api/skills/search` 返回 `{"results": [...], "source": "local" | "remote", "warnings": [...]}`；可安装的结果带有精确的 `install` 引用。若为空，请先同步来源。`GET /api/skills` 的每一项同样带有 `install` 引用。
-- `POST /api/skills/install` 接受技能名称、`owner/repo[/path][@ref]` 或 `https://` URL；参数形式的输入和本地路径会被拒绝。单个技能安装成功时还会返回 `name`、`outcome` 和可选的 `grade`。
+- `POST /api/skills/install` 接受技能名称、`owner/repo[/path][@ref]` 或 `https://` URL；参数形式的输入和本地路径会被拒绝。单个技能安装成功时还会返回 `name`、`outcome` 和可选的 `grade`，以及至多三条安全警告 `warnings`（其余数量见 `more_warnings`）。
 - `POST /api/skills/link` 携带 `{"name": "…", "agent": "…"}`，把已安装的技能链接到另一个已启用的 Agent，无需重新下载。若目标位置已有并非 ASK 创建的内容，返回 `409`；若技能未安装，返回 `404` 及 `"code": "not_installed"`。若提供了 `project_root` 和 `skills_dir`，目标与确认时不一致会返回 `409`。
 - 卸载未安装的技能返回 `404`。
-- `POST /api/skills/import` 通过安装器安装扫描到的本地文件夹。失败时带有 `code`：`already_installed` 或 `conflict`（`409`），`trust_blocked`（`422`，附带 `grade`、`score` 和至多三条 `blockers`），`not_a_skill` 或 `invalid_name`（`422`），`policy_blocked`（`403`）。
+- `POST /api/skills/import` 通过安装器安装扫描到的本地文件夹，并像安装接口一样返回 `warnings`。失败时带有 `code`：`already_installed` 或 `conflict`（`409`），`trust_blocked`（`422`，附带 `grade`、`score` 和至多三条 `blockers`），`not_a_skill` 或 `invalid_name`（`422`），`policy_blocked`（`403`）。
 - `GET /api/config` 包含 `display_names`（Agent 键名 → 产品名称）、`store_target`、`project_root` 及其以 `~` 缩写的 `project_root_display`，以及每个工具目标的 `display_name` 和 `shared_with`（例如存储目标与 `antigravity` 共享）。`GET /api/repos` 返回的仓库带有 `last_synced`。

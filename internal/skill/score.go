@@ -138,7 +138,9 @@ type ScoreResult struct {
 	Categories []ScoreCategory `json:"categories"`
 	// Blockers explains hard failures (CRITICAL findings, failed scan) that
 	// force grade F regardless of the weighted score.
-	Blockers []string  `json:"blockers,omitempty"`
+	Blockers []string `json:"blockers,omitempty"`
+	// Warnings lists the WARNING security findings, one entry per rule.
+	Warnings []string  `json:"warnings,omitempty"`
 	Summary  string    `json:"summary"`
 	ScoredAt time.Time `json:"scored_at"`
 }
@@ -209,6 +211,7 @@ func ScoreSkill(skillPath string, publisher *PublisherInfo) (*ScoreResult, error
 		trans = scoreFindingsCategory("Transparency", weightTransparency, transFindings,
 			"No exfiltration, obfuscation or prompt-injection patterns detected")
 		limit = math.Min(capGrade(&sec, secFindings), capGrade(&trans, transFindings))
+		result.Warnings = describeWarnings(append(transFindings, secFindings...))
 	}
 	result.Categories = append(result.Categories, sec, trans)
 	result.Categories = append(result.Categories, scoreQuality(skillPath, check))
@@ -272,6 +275,29 @@ func locationOf(f Finding) string {
 		return fmt.Sprintf("%s:%d", f.File, f.Line)
 	}
 	return f.File
+}
+
+// describeWarnings renders the WARNING findings, one entry per rule with its
+// first location and the number of others.
+func describeWarnings(findings []Finding) []string {
+	first, count := []Finding{}, map[string]int{}
+	for _, f := range findings {
+		if f.Severity != SeverityWarning {
+			continue
+		}
+		if count[f.RuleID]++; count[f.RuleID] == 1 {
+			first = append(first, f)
+		}
+	}
+	var out []string
+	for _, f := range first {
+		where := locationOf(f)
+		if n := count[f.RuleID] - 1; n > 0 {
+			where += fmt.Sprintf(" and %d more", n)
+		}
+		out = append(out, fmt.Sprintf("%s: %s (%s)", f.RuleID, f.Description, where))
+	}
+	return out
 }
 
 // scoreFindingsCategory applies the finding-based deductions documented above.

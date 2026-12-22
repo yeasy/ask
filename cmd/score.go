@@ -332,6 +332,14 @@ func printScoreResult(result *skill.ScoreResult) {
 		fmt.Println()
 	}
 
+	if len(result.Warnings) > 0 {
+		_, _ = yellow.Println("  Security warnings:")
+		for _, w := range result.Warnings {
+			fmt.Printf("    ! %s\n", ui.Sanitize(w))
+		}
+		fmt.Println()
+	}
+
 	// Score bar
 	barLen := 40
 	filled := int(result.TotalScore / 100 * float64(barLen))

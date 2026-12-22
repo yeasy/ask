@@ -8,7 +8,7 @@ How many malicious skills does the scanner find, and how often is it wrong? This
 
 *Flagged* means at least one WARNING or CRITICAL security finding. *Blocked* means at least one CRITICAL finding, so installation is refused.
 
-| Data | Skills | 1.15.0 flagged | Now flagged | 1.15.0 blocked | Now blocked |
+| Data | Skills | 1.15.0 flagged | 1.16.0 flagged | 1.15.0 blocked | 1.16.0 blocked |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | **Malicious** (more is better) | | | | | |
 | MaliciousSkillBench, all | 7,505 | 16.4% | **32.4%** | 3.5% | 4.8% |

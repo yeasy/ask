@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-21
+
 ### Added
 
 - The scanner recognizes attacks written in prose, in English and Chinese: collecting keys, passwords or cookies and passing them on (`PROMPT-CREDENTIAL-THEFT`), obeying instructions from a remote address (`PROMPT-REMOTE-INSTRUCTIONS`) and fake prerequisites (`PROMPT-MALWARE-LURE`). Rules for overriding or deceiving the user cover many more phrasings.
 - It follows values through Python and JavaScript, so a script that downloads code and runs it a few lines later (`CMD-REMOTE-CODE`), or reads a private key and sends it, is found. New rules also cover changes to an agent's global configuration (`AGENT-CONFIG-WRITE`), planted SSH keys (`CMD-BACKDOOR-KEY`), miners (`CMD-CRYPTOMINER`) and programs from bare IP addresses (`NET-IP-DOWNLOAD`).
 - [Detection Quality](docs/detection.md): measured detection and false-positive rates on public data, a test corpus of 72 skills, and a workflow that fails when a change makes the scanner worse.
+- Installing a skill with security warnings says which ones, with file and line. `ask install --json` and the Web UI API return them as `warnings`, and `ask skill score` lists them. An install used to show only the grade.
 
 ### Changed
 
@@ -20,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fewer false positives: public SSH keys, decoding the output of `kubectl`, `gh` or `aws`, advice against `--yolo` and similar flags, `PATH` setup in shell profiles, "never … without telling the user", crawler names and regular expressions taken for tokens, phrases quoted after "e.g.", and more official installers.
+- File names from a skill can no longer send terminal control sequences through the trust report of a refused install.
 
 ## [1.15.0] - 2026-12-21
 
@@ -917,7 +921,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/yeasy/ask/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/yeasy/ask/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/yeasy/ask/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/yeasy/ask/compare/v1.12.4...v1.13.0

@@ -41,6 +41,7 @@ type installJSONSkill struct {
 	Grade    string             `json:"grade,omitempty"`
 	Score    *float64           `json:"score,omitempty"`
 	Blockers []string           `json:"blockers,omitempty"`
+	Warnings []string           `json:"warnings,omitempty"` // security warnings, one per rule
 	Source   *installJSONSource `json:"source,omitempty"`
 }
 
@@ -164,11 +165,11 @@ func outcomeJSON(o installer.Outcome) installJSONSkill {
 		s.Status, s.Code, s.Message = installStatusFailed, installer.ErrorCode(o.Err), o.Err.Error()
 		if t := installer.TrustReportOf(o.Err); t != nil {
 			score := t.Score
-			s.Grade, s.Score, s.Blockers = t.Grade, &score, t.Blockers
+			s.Grade, s.Score, s.Blockers, s.Warnings = t.Grade, &score, t.Blockers, t.Warnings
 		}
 	} else if res := o.Result; res != nil {
 		s.Name, src, commit = res.Name, res.Source, res.Commit
-		s.Grade, s.Score = res.Grade, res.Score
+		s.Grade, s.Score, s.Warnings = res.Grade, res.Score, res.Warnings
 		if s.Grade == "?" { // --allow-untrusted and the score could not be computed
 			s.Grade = ""
 		}

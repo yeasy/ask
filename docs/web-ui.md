@@ -18,7 +18,7 @@ ask service start         # Run it in the background (see `ask service`)
 The server binds to `127.0.0.1:8125` before it announces anything, and reports a port conflict with a non-zero exit. It then prints a banner with the project and a **private sign-in link**, and opens the link in your browser (unless `--no-open`) through a short-lived private redirect file (mode 0600, deleted after 30 seconds), so the token never appears on a process command line:
 
 ```
-  ASK Web UI v1.15.0
+  ASK Web UI v1.16.0
   ──────────────────
 
   Project   /home/me/my-project
@@ -114,8 +114,8 @@ The server only listens on the loopback interface. Only the browser that opened 
 - Installing a SkillHub-resolved name returns `409` with `"code": "confirmation_required"`; the UI asks you and retries with confirmation.
 - `GET /api/project/guide` previews changes. Optionally add `?target=CLAUDE.md` to select an existing guide. POST the preview’s `{"revision":"…"}` to the same URL to apply server-generated text. A stale preview returns `409`.
 - `GET /api/skills/search` returns `{"results": [...], "source": "local" | "remote", "warnings": [...]}`; installable results carry an exact `install` reference. If empty, sync the source first. Items of `GET /api/skills` carry an `install` reference too.
-- `POST /api/skills/install` accepts a skill name, `owner/repo[/path][@ref]` or an `https://` URL; flags and local paths are rejected. A single successful installation also reports `name`, `outcome` and, if known, `grade`.
+- `POST /api/skills/install` accepts a skill name, `owner/repo[/path][@ref]` or an `https://` URL; flags and local paths are rejected. A single successful installation also reports `name`, `outcome` and, if known, `grade`, plus up to three security `warnings` (`more_warnings` counts the rest).
 - `POST /api/skills/link` with `{"name": "…", "agent": "…"}` links an installed skill into another enabled agent without downloading it again. It answers `409` if something not created by ASK is already there and `404` with `"code": "not_installed"` if the skill is not installed. The optional `project_root` and `skills_dir` must still match the reviewed destination or the request returns `409`.
 - Uninstalling a skill that is not installed returns `404`.
-- `POST /api/skills/import` installs a scanned local folder through the installer. Failures carry a `code`: `already_installed` or `conflict` (`409`), `trust_blocked` (`422`, with `grade`, `score` and up to three `blockers`), `not_a_skill` or `invalid_name` (`422`), `policy_blocked` (`403`).
+- `POST /api/skills/import` installs a scanned local folder through the installer and reports `warnings` like the install endpoint. Failures carry a `code`: `already_installed` or `conflict` (`409`), `trust_blocked` (`422`, with `grade`, `score` and up to three `blockers`), `not_a_skill` or `invalid_name` (`422`), `policy_blocked` (`403`).
 - `GET /api/config` includes `display_names` (agent key → product name), `store_target`, `project_root` with its `~`-abbreviated `project_root_display` and, per tool target, `display_name` and `shared_with` (for example the store target is shared with `antigravity`). Repositories from `GET /api/repos` include `last_synced`.

@@ -124,8 +124,10 @@ type Result struct {
 	Integrity string
 	Grade     string
 	// Score is the trust score (0-100) when the skill was scored this run.
-	Score  *float64
-	Status Status
+	Score *float64
+	// Warnings lists the security warnings found when the skill was scored.
+	Warnings []string
+	Status   Status
 }
 
 // Outcome pairs a request with its result or error.
@@ -731,7 +733,7 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 		return nil, integrityError(name, req, src, co.commit, integrity)
 	}
 
-	grade, score, err := p.trustGate(name, stage)
+	gate, err := p.trustGate(name, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -781,7 +783,7 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 	if err != nil {
 		return nil, err
 	}
-	res := &Result{Name: name, Source: req.Source, Commit: co.commit, Integrity: integrity, Grade: grade, Score: score, Status: StatusInstalled}
+	res := &Result{Name: name, Source: req.Source, Commit: co.commit, Integrity: integrity, Grade: gate.grade, Score: gate.score, Warnings: gate.warnings, Status: StatusInstalled}
 	if swap.Replaced() {
 		res.Status = StatusUpdated
 	}
@@ -843,9 +845,18 @@ func notASkillError(src repository.Source, dir string) error {
 	return &Error{Code: CodeNotASkill, Err: errors.New(msg)}
 }
 
-// trustGate scores the exact files about to be installed, returning the
-// grade and (when it could be computed) the score.
-func (p *plan) trustGate(name, dir string) (string, *float64, error) {
+// gateResult is the outcome of a passed trust gate. score is nil when the
+// score could not be computed.
+type gateResult struct {
+	grade    string
+	score    *float64
+	warnings []string
+}
+
+// trustGate scores the exact files about to be installed and refuses them
+// below the minimum grade. Warnings of an accepted skill are printed, so the
+// user learns why it is not graded A.
+func (p *plan) trustGate(name, dir string) (gateResult, error) {
 	allow := p.opts.AllowUntrusted || p.opts.SkipScore
 	minGrade := skill.GradeD
 	if p.opts.MinScore != "" {
@@ -854,7 +865,7 @@ func (p *plan) trustGate(name, dir string) (string, *float64, error) {
 		case skill.GradeA, skill.GradeB, skill.GradeC, skill.GradeD, skill.GradeF:
 			minGrade = g
 		default:
-			return "", nil, codedf(CodeInvalidInput, "invalid --min-score %q: use one of A, B, C, D, F", p.opts.MinScore)
+			return gateResult{}, codedf(CodeInvalidInput, "invalid --min-score %q: use one of A, B, C, D, F", p.opts.MinScore)
 		}
 	}
 
@@ -862,29 +873,43 @@ func (p *plan) trustGate(name, dir string) (string, *float64, error) {
 	if err != nil {
 		if allow {
 			warnUntrusted(name, fmt.Sprintf("its trust score could not be computed (%v)", err))
-			return "?", nil, nil
+			return gateResult{grade: "?"}, nil
 		}
-		return "", nil, codedf(CodeTrustBlocked, "could not compute the trust score for %s: %w (use --allow-untrusted to install anyway)", name, err)
+		return gateResult{}, codedf(CodeTrustBlocked, "could not compute the trust score for %s: %w (use --allow-untrusted to install anyway)", name, err)
 	}
-	grade, score := string(res.Grade), res.TotalScore
+	grade := string(res.Grade)
+	passed := gateResult{grade: grade, score: &res.TotalScore, warnings: res.Warnings}
 	if res.Grade != skill.GradeF && !skill.GradeBelowThreshold(res.Grade, minGrade) {
-		return grade, &score, nil
+		printWarnings(name, res.Warnings)
+		return passed, nil
 	}
 
-	fmt.Fprintf(os.Stderr, "\nTrust score for %s: %.0f/100 (Grade %s)\n  %s\n", name, res.TotalScore, grade, res.Summary)
+	fmt.Fprintf(os.Stderr, "\nTrust score for %s: %.0f/100 (Grade %s)\n  %s\n", name, res.TotalScore, grade, ui.Sanitize(res.Summary))
 	for _, cat := range res.Categories {
 		fmt.Fprint(os.Stderr, categoryReport(cat))
 	}
+	printWarnings(name, res.Warnings)
 	if allow {
 		warnUntrusted(name, fmt.Sprintf("it scored grade %s", grade))
-		return grade, &score, nil
+		return passed, nil
 	}
 	threshold := string(minGrade)
-	report := &TrustReport{Grade: grade, Score: res.TotalScore, Blockers: append([]string(nil), res.Blockers...)}
+	report := &TrustReport{Grade: grade, Score: res.TotalScore, Blockers: res.Blockers, Warnings: res.Warnings}
 	if res.Grade == skill.GradeF {
-		return "", nil, &Error{Code: CodeTrustBlocked, Trust: report, Err: fmt.Errorf("refusing to install %s: trust grade F (%.0f/100) is always blocked; review the findings above (ask check) and pass --allow-untrusted only if you trust this code", name, res.TotalScore)}
+		return gateResult{}, &Error{Code: CodeTrustBlocked, Trust: report, Err: fmt.Errorf("refusing to install %s: trust grade F (%.0f/100) is always blocked; review the findings above (ask check) and pass --allow-untrusted only if you trust this code", name, res.TotalScore)}
 	}
-	return "", nil, &Error{Code: CodeTrustBlocked, Trust: report, Err: fmt.Errorf("refusing to install %s: trust grade %s is below the minimum grade %s; review the findings above, lower --min-score, or pass --allow-untrusted", name, grade, threshold)}
+	return gateResult{}, &Error{Code: CodeTrustBlocked, Trust: report, Err: fmt.Errorf("refusing to install %s: trust grade %s is below the minimum grade %s; review the findings above, lower --min-score, or pass --allow-untrusted", name, grade, threshold)}
+}
+
+// printWarnings lists the security warnings of a skill on stderr.
+func printWarnings(name string, warnings []string) {
+	if len(warnings) == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "! Security warnings in %s:\n", name)
+	for _, w := range warnings {
+		fmt.Fprintf(os.Stderr, "    %s\n", ui.Sanitize(w))
+	}
 }
 
 // categoryReport renders a weak or skipped score category for the trust-gate

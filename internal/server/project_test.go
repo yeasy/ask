@@ -705,7 +705,7 @@ done
 if [ "$json" != yes ]; then echo "--json missing" >&2; exit 2; fi
 for a in "$@"; do
   if [ "$a" = "--yes" ]; then
-    echo '{"schema_version":"1","ok":true,"skills":[{"name":"pdf","status":"installed","message":"Installed pdf"}],"summary":{"installed":1}}'
+    echo '{"schema_version":"1","ok":true,"skills":[{"name":"pdf","status":"installed","message":"Installed pdf","grade":"C","warnings":["W1","W2","W3","W4"]}],"summary":{"installed":1}}'
     exit 0
   fi
 done
@@ -738,8 +738,17 @@ exit 1
 	if rr.Code != http.StatusOK {
 		t.Fatalf("confirmed install: status = %d (%s)", rr.Code, rr.Body.String())
 	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil || body["name"] != "pdf" || body["outcome"] != "installed" {
+	var done struct {
+		Name     string   `json:"name"`
+		Outcome  string   `json:"outcome"`
+		Warnings []string `json:"warnings"`
+		More     int      `json:"more_warnings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &done); err != nil || done.Name != "pdf" || done.Outcome != "installed" {
 		t.Errorf("missing resolved install outcome: %s", rr.Body.String())
+	}
+	if len(done.Warnings) != 3 || done.More != 1 {
+		t.Errorf("warnings = %q and %d more, want three and one more", done.Warnings, done.More)
 	}
 }
 

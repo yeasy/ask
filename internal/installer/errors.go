@@ -51,6 +51,7 @@ type TrustReport struct {
 	Grade    string
 	Score    float64
 	Blockers []string
+	Warnings []string
 }
 
 // codedf formats an error message (with %w support) under code.

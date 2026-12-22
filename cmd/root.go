@@ -132,7 +132,7 @@ func agentsConfigured(cfg *config.Config) bool {
 const sharedStoreNote = "Codex, Cursor, Copilot, Gemini CLI and others find it in .agents/skills. For Claude Code, add --agent claude."
 
 // Version is the current version of the application
-const Version = "1.15.0"
+const Version = "1.16.0"
 
 // Top-level aliases (Docker-style)
 var installRootCmd = &cobra.Command{

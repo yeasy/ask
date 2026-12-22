@@ -608,7 +608,7 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, fmt.Sprintf("Failed to install %s", req.Name), err)
 		return
 	}
-	resp := map[string]string{"status": "success", "message": "Installed " + req.Name}
+	resp := map[string]any{"status": "success", "message": "Installed " + req.Name}
 	// A configured repository can expand to several skills. Only offer a
 	// shortcut to the installed skill when the command resolved a single one.
 	var report cliInstallDoc
@@ -618,6 +618,7 @@ func (s *Server) handleSkillInstall(w http.ResponseWriter, r *http.Request) {
 		if isGrade(o.Grade) {
 			resp["grade"] = o.Grade
 		}
+		addWarnings(resp, o)
 		if o.Status == cliStatusUnchanged {
 			resp["message"] = o.Name + " is already installed"
 		}

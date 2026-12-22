@@ -43,7 +43,8 @@ func Fetch(req Request, root string, opts InstallOptions) (*Result, string, erro
 	res := &Result{Name: name, Source: req.Source, Commit: co.commit}
 
 	if req.Source.IsLocal() {
-		res.Grade, res.Score, err = p.trustGate(name, srcDir)
+		gate, err := p.trustGate(name, srcDir)
+		res.Grade, res.Score, res.Warnings = gate.grade, gate.score, gate.warnings
 		return res, srcDir, err
 	}
 
@@ -63,9 +64,11 @@ func Fetch(req Request, root string, opts InstallOptions) (*Result, string, erro
 	if res.Integrity, err = filesystem.HashDir(stage); err != nil {
 		return nil, "", err
 	}
-	if res.Grade, res.Score, err = p.trustGate(name, stage); err != nil {
+	gate, err := p.trustGate(name, stage)
+	if err != nil {
 		return nil, "", err
 	}
+	res.Grade, res.Score, res.Warnings = gate.grade, gate.score, gate.warnings
 
 	// One directory per version; the same content is kept, so that an agent
 	// still using it is not disturbed.

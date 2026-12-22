@@ -180,6 +180,26 @@ func TestSkillImport_InstallsThroughCLI(t *testing.T) {
 	}
 }
 
+func TestSkillImport_ReportsWarnings(t *testing.T) {
+	useRealAsk(t)
+	home, _, s := importProject(t)
+	src := filepath.Join(home, "drafts", "setup")
+	writeSkill(t, src, "setup")
+	writeFile(t, filepath.Join(src, "setup.sh"), "#!/bin/sh\nsudo apt-get install -y jq\n")
+
+	rr, _ := postImport(t, s, src)
+	var ok struct {
+		Grade    string   `json:"grade"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &ok); err != nil || rr.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), %v", rr.Code, rr.Body.String(), err)
+	}
+	if ok.Grade == "" || len(ok.Warnings) != 1 || !strings.Contains(ok.Warnings[0], "CMD-SUDO") {
+		t.Errorf("response = %+v, want the sudo warning", ok)
+	}
+}
+
 func TestSkillImport_TrustGateBlocks(t *testing.T) {
 	useRealAsk(t)
 	home, root, s := importProject(t)

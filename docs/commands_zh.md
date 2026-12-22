@@ -188,7 +188,7 @@ ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # 替换为�
 - 当且仅当命令以 0 退出时 `ok` 为 `true`。`skills` 为每个请求的技能（恢复时为每个 `ask.lock` 条目）给出一项；`input` 为原样的参数（恢复时为技能名）。
 - `status` 为 `installed`、`updated`（替换了已有副本）、`unchanged`（此时 `code` 为 `already_installed`）或 `failed`。
 - `failed` 时的 `code` 为以下之一：`conflict`、`local_modifications`、`trust_blocked`、`not_a_skill`、`invalid_name`、`policy_blocked`、`confirmation_required`（经 SkillHub 解析的名称，需加 `--yes` 重试）、`canceled`、`not_found`（仓库、版本、路径或名称不存在）、`network`（无法访问远程仓库或 SkillHub）、`integrity_mismatch`、`unsafe_symlink`、`invalid_input` 或 `failed`（其他情况）。遇到未知的 code 请按 `failed` 处理。
-- `message` 为安装器给出的可读说明。技能经过评分时，`grade` 和 `score` 为信任等级与分数（0–100）；`blockers` 列出导致 `trust_blocked` 的发现。`source` 包含 `type`（`git` 或 `local`）、`url`，以及（如有）`path`、`ref` 和 `commit`。
+- `message` 为安装器给出的可读说明。技能经过评分时，`grade` 和 `score` 为信任等级与分数（0–100）；`blockers` 列出导致 `trust_blocked` 的发现，`warnings` 列出该技能的安全警告（每条规则一项），安装成功时也会给出。`source` 包含 `type`（`git` 或 `local`）、`url`，以及（如有）`path`、`ref` 和 `commit`。
 - 在尝试任何技能之前就失败时（例如未知的 `--agent`、离线模式或没有可恢复的内容），`skills` 为空，并设置 `"error": {"code": "…", "message": "…"}`。
 - 在 `schema_version` `"1"` 内只会新增字段和 code；请忽略未知字段。
 
@@ -662,7 +662,7 @@ ask serve --no-open    # 不自动打开浏览器
 - 按 Ctrl+C 时优雅关闭
 
 ```
-  ASK Web UI v1.15.0
+  ASK Web UI v1.16.0
   ──────────────────
 
   Project   /home/me/my-project

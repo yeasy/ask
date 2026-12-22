@@ -61,6 +61,7 @@ type cliInstallOutcome struct {
 	Grade    string   `json:"grade"`
 	Score    *float64 `json:"score"`
 	Blockers []string `json:"blockers"`
+	Warnings []string `json:"warnings"`
 }
 
 // parseInstallDoc returns the outcome of the single skill a server request
@@ -80,7 +81,7 @@ func parseInstallDoc(stdout []byte) (cliInstallOutcome, bool) {
 	return cliInstallOutcome{}, false
 }
 
-// maxImportBlockers bounds how many trust-gate blockers are returned.
+// maxImportBlockers bounds how many trust-gate blockers or warnings are returned.
 const maxImportBlockers = 3
 
 // isSafeSkillDirName reports whether name can be used as a single directory
@@ -209,11 +210,12 @@ func (s *Server) handleSkillImport(w http.ResponseWriter, r *http.Request) {
 			Detail: fmt.Sprintf("Nothing was changed. To pick up edits to the folder, uninstall %s, then import it again.", name),
 		})
 	case cliStatusInstalled, cliStatusUpdated:
-		resp := map[string]string{
+		resp := map[string]any{
 			"status":  "success",
 			"name":    name,
 			"message": fmt.Sprintf("Imported %s", name),
 		}
+		addWarnings(resp, o)
 		if isGrade(o.Grade) {
 			resp["grade"] = o.Grade
 		}
@@ -347,6 +349,22 @@ func (s *Server) writeImportFailure(w http.ResponseWriter, src, display string, 
 			Error:  fmt.Sprintf("Failed to import %s", display),
 			Detail: conciseReason(reason),
 		})
+	}
+}
+
+// addWarnings adds the top security warnings of an installed skill to a
+// success response.
+func addWarnings(resp map[string]any, o cliInstallOutcome) {
+	shown := make([]string, 0, maxImportBlockers)
+	for _, w := range o.Warnings[:min(len(o.Warnings), maxImportBlockers)] {
+		shown = append(shown, truncateRunes(sanitizeOutput(w), 200))
+	}
+	if len(shown) == 0 {
+		return
+	}
+	resp["warnings"] = shown
+	if more := len(o.Warnings) - len(shown); more > 0 {
+		resp["more_warnings"] = more
 	}
 }
 

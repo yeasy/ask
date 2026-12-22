@@ -188,7 +188,7 @@ Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.3
 - `ok` is `true` exactly when the command exits 0. `skills` has one entry per requested skill (per `ask.lock` entry on restore); `input` is the argument as given (the skill name on restore).
 - `status` is `installed`, `updated` (an existing copy was replaced), `unchanged` (with `code` `already_installed`) or `failed`.
 - `code` (for `failed`) is one of `conflict`, `local_modifications`, `trust_blocked`, `not_a_skill`, `invalid_name`, `policy_blocked`, `confirmation_required` (a SkillHub-resolved name; re-run with `--yes`), `canceled`, `not_found` (repository, version, path or name), `network` (the remote or SkillHub could not be reached), `integrity_mismatch`, `unsafe_symlink`, `invalid_input` or `failed` (anything else). Treat an unknown code like `failed`.
-- `message` is the installer's human-readable explanation. `grade` and `score` are the trust grade and score (0–100) when the skill was scored; `blockers` lists the findings behind a `trust_blocked` refusal. `source` has `type` (`git` or `local`), `url`, and, when set, `path`, `ref` and `commit`.
+- `message` is the installer's human-readable explanation. `grade` and `score` are the trust grade and score (0–100) when the skill was scored; `blockers` lists the findings behind a `trust_blocked` refusal, `warnings` the security warnings of the skill (one per rule), also when it was installed. `source` has `type` (`git` or `local`), `url`, and, when set, `path`, `ref` and `commit`.
 - A failure before any skill is attempted (for example an unknown `--agent`, offline mode, or nothing to restore) leaves `skills` empty and sets `"error": {"code": "…", "message": "…"}`.
 - Fields and codes are only added within `schema_version` `"1"`; ignore unknown fields.
 
@@ -662,7 +662,7 @@ ask serve --no-open    # Don't open the browser
 - Shuts down gracefully on Ctrl+C
 
 ```
-  ASK Web UI v1.15.0
+  ASK Web UI v1.16.0
   ──────────────────
 
   Project   /home/me/my-project

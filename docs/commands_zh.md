@@ -661,7 +661,7 @@ ask serve --no-open    # 不自动打开浏览器
 - 按 Ctrl+C 时优雅关闭
 
 ```
-  ASK Web UI v1.14.0
+  ASK Web UI v1.15.0
   ──────────────────
 
   Project   /home/me/my-project

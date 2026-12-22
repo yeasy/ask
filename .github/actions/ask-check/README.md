@@ -56,7 +56,7 @@ jobs:
 ```yaml
 - uses: yeasy/ask/.github/actions/ask-check@main
   with:
-    version: 'v1.14.0'
+    version: 'v1.15.0'
 ```
 
 ### Use findings count in later steps

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-21
+
 ### Added
 - `ask migrate` moves the skills of an existing project from `.agent/skills` to `.agents/skills`. `--dry-run` shows the changes, conflicts change nothing, and a failure restores the previous state.
 - `ask use <skill> [task]` tries a skill once without installing it. `--agent claude|codex|gemini|opencode` starts that agent; otherwise ASK prints a prompt for any agent. The trust gate applies as for installs.
@@ -901,7 +903,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/yeasy/ask/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/yeasy/ask/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/yeasy/ask/compare/v1.12.4...v1.13.0
 [1.12.4]: https://github.com/yeasy/ask/compare/v1.12.3...v1.12.4

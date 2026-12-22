@@ -113,7 +113,9 @@ graph TD
     S -->|no| B{Exactly one match<br/>in local index?}
     B -->|yes| Repo
     B -->|several| Amb[Error: list candidates]
-    B -->|none| Hub[SkillHub lookup<br/>Remote = needs confirmation]
+    B -->|none| Reg{Listed in a<br/>configured registry?}
+    Reg -->|yes| GH
+    Reg -->|no| Hub[SkillHub lookup<br/>Remote = needs confirmation]
 ```
 
 它取代了早期版本中几处各自拼接 URL 的代码，那些代码可能记录下无法克隆、甚至可被攻击者抢注的 URL。只有当输入与已配置仓库的名称或 URL 完全一致时，才会安装整个仓库。缓存中过期（超过 24 小时）的仓库在使用前会通过共享的缓存克隆刷新。
@@ -266,6 +268,7 @@ ASK 1.15 之前创建的项目以 `.agent/skills` 作为存储目录（记录在
 ~/.ask/
 ├── config.yaml, ask.lock, skills/   # 全局范围（--global）
 ├── repos/                           # 仓库缓存与索引（内含 .locks/）
+├── use/                             # ask use 下载的技能，一周未使用即删除
 ├── cache/                           # GitHub API / 搜索缓存
 ├── locks/                           # 进程间锁
 ├── askcheck.yaml                    # 个人的受信任扫描配置（可选）

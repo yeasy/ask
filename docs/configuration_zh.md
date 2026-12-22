@@ -261,6 +261,7 @@ ask search browser
 | :--- | :--- |
 | `~/.ask/config.yaml`、`~/.ask/ask.lock`、`~/.ask/skills/` | 全局范围 |
 | `~/.ask/repos/` | 搜索索引，包含各来源的 `SKILL.md` 文件（`ask repo sync`）；每个仓库的锁位于 `~/.ask/repos/.locks/` |
+| `~/.ask/use/` | `ask use` 下载的技能，一周未使用即删除 |
 | `~/.ask/cache/` | GitHub API 与搜索缓存 |
 | `~/.ask/locks/` | 更新 `ask.yaml` / `ask.lock` 及后台同步时使用的进程间锁 |
 | `~/.ask/askcheck.yaml` | 个人的受信任扫描器配置 |

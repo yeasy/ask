@@ -48,7 +48,7 @@ ask search <name>
 ask install anthropics/skills/skills/<name>
 ```
 
-如果提示中还有 **SkillHub could not be checked**，说明 SkillHub 服务暂时不可用。本地索引中的技能和明确指定的来源仍可正常安装。
+如果提示中还有 **SkillHub could not be checked**，说明 SkillHub 服务暂时不可用。本地索引和已配置注册表中的技能，以及明确指定的来源，仍可正常安装。
 
 ### “skill name … is ambiguous”
 

@@ -56,7 +56,7 @@ jobs:
 ```yaml
 - uses: yeasy/ask/.github/actions/ask-check@main
   with:
-    version: 'v1.7.5'
+    version: 'v1.14.0'
 ```
 
 ### Use findings count in later steps
@@ -68,6 +68,34 @@ jobs:
     fail-on-findings: 'false'
 
 - run: echo "Found ${{ steps.scan.outputs.findings-count }} issues"
+```
+
+## Show the Result in Your README
+
+Put the scan in its own workflow file named `ASK Security Check`, for example `.github/workflows/ask-check.yml`:
+
+```yaml
+name: ASK Security Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: yeasy/ask/.github/actions/ask-check@main
+```
+
+Then add the badge, replacing `OWNER/REPO`. GitHub updates it after each run, so it shows "failing" when the scan finds a problem:
+
+```markdown
+[![ASK Security Check](https://github.com/OWNER/REPO/actions/workflows/ask-check.yml/badge.svg?branch=main)](https://github.com/OWNER/REPO/actions/workflows/ask-check.yml)
 ```
 
 ## Inputs

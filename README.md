@@ -35,6 +35,10 @@
 
 ---
 
+<p align="center">
+  <img src="docs/images/demo.svg" alt="Searching for a PDF skill and installing it, listing the agents that can use it, and ASK refusing a skill that contains a reverse shell" width="800"/>
+</p>
+
 ## 💡 Why ASK
 
 You find a great skill on Claude, but you also use Cursor.
@@ -195,7 +199,7 @@ jobs:
           severity: warning   # fail on warnings and criticals
 ```
 
-The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release against `checksums.txt`, and exposes `findings-count`, `critical-count` and `report-path` outputs. See [its README](.github/actions/ask-check/README.md).
+The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release against `checksums.txt`, and exposes `findings-count`, `critical-count` and `report-path` outputs. See [its README](.github/actions/ask-check/README.md), which also shows how to add a badge with the latest scan result to your own skill repository.
 
 ## 📋 Commands
 
@@ -204,6 +208,7 @@ The action runs on Linux and macOS (x64/ARM64), verifies the downloaded release 
 | :--- | :--- |
 | `ask skill search [keyword]` | Search the local index first and show matching sources (`--limit`, `--min-stars`) |
 | `ask skill install <source>` | Install skill(s) (aliases: `add`, `i`); no arguments restores `ask.lock` |
+| `ask use <skill> [task]` | Try a skill once without installing it (`--agent claude` starts the agent) |
 | `ask skill list` | List installed skills with version, source and agents |
 | `ask skill uninstall <name>` | Remove a skill completely (`--agent` to unlink from one agent only) |
 | `ask skill update` | Update skills (`--latest` for newer tags, `--dry-run`) |
@@ -323,16 +328,21 @@ Sample reports from scanning popular skill repositories with ASK 1.12 (`ask chec
 
 ## 🆚 Comparison
 
-|  | ASK | Claude Native | Cursor Rules |
-| :--- | :---: | :---: | :---: |
-| **Multi-agent support** | ✅ 19 agents | Claude only | Cursor only |
-| **Version locking** | ✅ `ask.lock` | ❌ | ❌ |
-| **Security scanning** | ✅ 61 rules + trust gate | ❌ | ❌ |
-| **Offline mode** | ✅ | ❌ | ❌ |
-| **Team sharing** | ✅ lock file | ❌ | ❌ |
-| **Private repos / Enterprise** | ✅ | ❌ | ❌ |
-| **CLI interface** | ✅ | ❌ | ❌ |
-| **Curated registry** | ✅ | ❌ | ❌ |
+ASK and [`skills`](https://github.com/vercel-labs/skills), the CLI from Vercel Labs behind skills.sh, both install Agent Skills into `.agents/skills`, lock commits and content hashes, and can run a skill without installing it. They differ here:
+
+|  | ASK | `skills` 1.12.1 |
+| :--- | :--- | :--- |
+| **Runs on** | Single binary and git | Node.js 22.20+ and git |
+| **Agents** | 19 | 78 |
+| **Security check** | Scans the files being installed on your machine: any source, including private and local, also offline | Looks up skills.sh audit results, for public GitHub repositories |
+| **Scan your own skills** | `ask check`, with SARIF, JSON, HTML and Markdown reports and a GitHub Action | Not documented |
+| **Source allow-list** | ✅ `allowed_sources` | Not documented |
+| **Graphical interface** | Web UI and desktop app | Not documented |
+| **Telemetry** | None | Anonymous, can be turned off |
+| **Finding skills** | Local index of the repositories you configure, plus registries | The skills.sh directory |
+| **Skills shipped in npm packages** | ❌ | ✅ `skills sync` |
+
+Checked against the `skills` documentation on 2026-12-21. Corrections are welcome.
 
 ## 🤝 Contributing
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for details.

@@ -64,7 +64,7 @@ Topic searches use the GitHub Search API, which has low rate limits (see [below]
 
 ### SkillHub (`skillhub`)
 
-A `skillhub` source searches [SkillHub](https://www.skillhub.club). Independently of configured sources, a bare skill name that is not in the local index may be resolved through SkillHub's API when installing; such installs require confirmation (an interactive prompt or `--yes`), because the name was matched remotely rather than chosen by you.
+A `skillhub` source searches [SkillHub](https://www.skillhub.club). Independently of configured sources, a bare skill name that is in neither the local index nor a configured registry may be resolved through SkillHub's API when installing; such installs require confirmation (an interactive prompt or `--yes`), because the name was matched remotely rather than chosen by you.
 
 ---
 
@@ -111,7 +111,7 @@ Every argument to `ask install` is turned into a canonical source (clone URL, pa
 2. **URL** — `https://github.com/owner/repo[.git]`, `…/tree/<ref>/<path>`, `…/blob/<ref>/<path>/SKILL.md`, `git@github.com:owner/repo.git`, `github.com/owner/repo/path`, or another HTTPS Git host.
 3. **Configured repository** — `<repo-name>/<skill>[@ref]`, for example `anthropics/pdf`. Repository names are matched exactly (longest name first, since names may contain `/`); the skill is located through the local index or the repository tree.
 4. **GitHub path** — `owner/repo[/path][@ref]`.
-5. **Bare name** — `<skill>[@ref]`: must match exactly one skill in the local index (`ask repo sync`). Ambiguous names list the candidates. A name found only on SkillHub needs confirmation.
+5. **Bare name** — `<skill>[@ref]`: must match exactly one skill in the local index (`ask repo sync`). Ambiguous names list the candidates. A name missing from the index is looked up in the configured registries, then on SkillHub. A name found only on SkillHub needs confirmation.
 
 A whole configured repository is installed only when the argument is exactly its name or URL (for example `ask install anthropics`), never on a prefix match. What was requested is recorded in `ask.yaml`; the resolved commit and content hash in `ask.lock` (see [Configuration](configuration.md#asklock)).
 

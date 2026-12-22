@@ -35,6 +35,10 @@
 
 ---
 
+<p align="center">
+  <img src="docs/images/demo.svg" alt="搜索并安装 PDF 技能，查看可用的智能体，以及 ASK 拒绝安装含反弹 Shell 的技能" width="800"/>
+</p>
+
 ## 💡 为什么选择 ASK
 
 你在 Claude 上找到一个好用的 Skill，但你也用 Cursor。
@@ -195,7 +199,7 @@ jobs:
           severity: warning   # 出现警告或严重问题即失败
 ```
 
-该 Action 支持 Linux 和 macOS（x64/ARM64），会用 `checksums.txt` 校验下载的发布包，并提供 `findings-count`、`critical-count` 和 `report-path` 输出。详见[其 README](.github/actions/ask-check/README.md)。
+该 Action 支持 Linux 和 macOS（x64/ARM64），会用 `checksums.txt` 校验下载的发布包，并提供 `findings-count`、`critical-count` 和 `report-path` 输出。详见[其 README](.github/actions/ask-check/README.md)，其中也说明了如何在您自己的技能仓库里添加徽章，显示最近一次扫描结果。
 
 ## 📋 命令参考
 
@@ -204,6 +208,7 @@ jobs:
 | :--- | :--- |
 | `ask skill search [keyword]` | 优先搜索本地索引，显示匹配的技能来源（`--limit`、`--min-stars`） |
 | `ask skill install <source>` | 安装 Skill（别名：`add`、`i`）；不带参数时按 `ask.lock` 恢复 |
+| `ask use <skill> [task]` | 免安装试用技能（`--agent claude` 直接启动智能体） |
 | `ask skill list` | 列出已安装的 Skill 及其版本、来源和 Agent |
 | `ask skill uninstall <name>` | 完全卸载 Skill（`--agent` 只取消某个 Agent 的链接） |
 | `ask skill update` | 更新 Skill（`--latest` 升级到更新的标签，`--dry-run` 预览） |
@@ -323,16 +328,21 @@ ask completion fish > ~/.config/fish/completions/ask.fish
 
 ## 🆚 对比
 
-|  | ASK | Claude 原生 | Cursor Rules |
-| :--- | :---: | :---: | :---: |
-| **多智能体支持** | ✅ 19 个 | 仅 Claude | 仅 Cursor |
-| **版本锁定** | ✅ `ask.lock` | ❌ | ❌ |
-| **安全扫描** | ✅ 61 条规则 + 信任门禁 | ❌ | ❌ |
-| **离线模式** | ✅ | ❌ | ❌ |
-| **团队共享** | ✅ lock 文件 | ❌ | ❌ |
-| **私有仓库 / 企业级** | ✅ | ❌ | ❌ |
-| **CLI 工具** | ✅ | ❌ | ❌ |
-| **精选注册表** | ✅ | ❌ | ❌ |
+[`skills`](https://github.com/vercel-labs/skills) 是 Vercel Labs 推出的命令行工具，与 skills.sh 配套。它和 ASK 都把技能装到 `.agents/skills`，都锁定提交和内容哈希，也都能免安装试用技能。区别如下：
+
+|  | ASK | `skills` 1.12.1 |
+| :--- | :--- | :--- |
+| **运行环境** | 单个可执行文件和 git | Node.js 22.20+ 和 git |
+| **智能体数量** | 19 | 78 |
+| **安全检查** | 在本机扫描即将安装的文件，私有仓库和本地技能同样适用，离线可用 | 查询 skills.sh 的审计结果，仅限 GitHub 公开仓库 |
+| **扫描自己的技能** | `ask check`，可输出 SARIF、JSON、HTML 和 Markdown 报告，并提供 GitHub Action | 文档未提及 |
+| **来源白名单** | ✅ `allowed_sources` | 文档未提及 |
+| **图形界面** | Web UI 和桌面应用 | 文档未提及 |
+| **遥测** | 无 | 匿名上报，可关闭 |
+| **查找技能** | 已配置仓库的本地索引，以及注册表 | skills.sh 目录 |
+| **npm 包自带的技能** | ❌ | ✅ `skills sync` |
+
+以上依据 2026-12-21 的 `skills` 官方文档整理，如有出入欢迎指正。
 
 ## 🤝 贡献参与
 欢迎提交 PR 或 Issue！详见 [CONTRIBUTING.md](CONTRIBUTING.md)。

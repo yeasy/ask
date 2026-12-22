@@ -24,7 +24,7 @@ const (
 	// defaultSearchLimit is the maximum number of results for quick search.
 	defaultSearchLimit = "50"
 	// httpClientTimeout is the timeout for HTTP client requests.
-	httpClientTimeout = 30 * time.Second
+	httpClientTimeout = 10 * time.Second
 )
 
 // slugRe restricts slugs to the characters SkillHub uses.

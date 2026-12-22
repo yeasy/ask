@@ -113,7 +113,9 @@ graph TD
     S -->|no| B{Exactly one match<br/>in local index?}
     B -->|yes| Repo
     B -->|several| Amb[Error: list candidates]
-    B -->|none| Hub[SkillHub lookup<br/>Remote = needs confirmation]
+    B -->|none| Reg{Listed in a<br/>configured registry?}
+    Reg -->|yes| GH
+    Reg -->|no| Hub[SkillHub lookup<br/>Remote = needs confirmation]
 ```
 
 It replaces several ad-hoc URL builders from earlier releases, which could record uncloneable or attacker-registrable URLs. A configured repository is expanded as a whole only on an exact name or URL match. Stale cached repositories (older than 24 hours) are refreshed through the shared cache clone before they are used.
@@ -266,6 +268,7 @@ Where symlinks are not supported, skills are copied into agent directories inste
 ~/.ask/
 ├── config.yaml, ask.lock, skills/   # Global scope (--global)
 ├── repos/                           # Repository cache + index (.locks/ inside)
+├── use/                             # Skills fetched by ask use, deleted after a week without use
 ├── cache/                           # GitHub API / search cache
 ├── locks/                           # Inter-process locks
 ├── askcheck.yaml                    # Personal trusted scanner config (optional)

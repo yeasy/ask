@@ -48,7 +48,7 @@ ask search <name>
 ask install anthropics/skills/skills/<name>
 ```
 
-If the message adds that **SkillHub could not be checked**, the SkillHub service is unavailable. Skills in the local index and explicit sources still install normally.
+If the message adds that **SkillHub could not be checked**, the SkillHub service is unavailable. Skills in the local index, configured registries and explicit sources still install normally.
 
 ### "skill name … is ambiguous"
 

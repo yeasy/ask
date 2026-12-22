@@ -224,7 +224,7 @@ func TestSearchCards(t *testing.T) {
 	got := searchCards([]searchRow{
 		{Name: "pdf", InstallRef: "github.com/acme/tools/pdf", Stars: 12, Installed: true, Description: strings.Repeat("文档", 30)},
 		{Name: "bare", Source: "tools"},
-	}, 40)
+	}, 40, false)
 	if tableWidth(got) > 40 {
 		t.Errorf("cards exceed the terminal width:\n%s", got)
 	}
@@ -232,5 +232,32 @@ func TestSearchCards(t *testing.T) {
 		if !strings.Contains(got, s) {
 			t.Errorf("missing %q in:\n%s", s, got)
 		}
+	}
+}
+
+func TestPromptSelection(t *testing.T) {
+	rows := []searchRow{{Name: "a"}, {Name: "b"}, {Name: "c"}}
+	for _, tt := range []struct{ in, want, message string }{
+		{"\n", "", ""},
+		{"", "", ""},
+		{"2\n", "b", ""},
+		{" 3, 1 3\n", "ca", ""},
+		{"4\n1\n", "a", `"4" is not a number from 1 to 3`},
+		{"x\x1b[2J\n", "", `is not a number`},
+	} {
+		var out strings.Builder
+		got := ""
+		for _, r := range promptSelection(strings.NewReader(tt.in), &out, rows) {
+			got += r.Name
+		}
+		if got != tt.want || !strings.Contains(out.String(), tt.message) || strings.Contains(out.String(), "\x1b") {
+			t.Errorf("%q: got %q\n%s", tt.in, got, out.String())
+		}
+	}
+	if table := searchTable(rows, true); !strings.HasPrefix(table, "#  NAME") || !strings.Contains(table, "\n2  b") {
+		t.Errorf("numbered table:\n%s", table)
+	}
+	if cards := searchCards(rows, 40, true); !strings.HasPrefix(cards, "1. a\n") {
+		t.Errorf("numbered cards:\n%s", cards)
 	}
 }

@@ -80,6 +80,8 @@ Local search and install completions use the configured sources and their select
 
 By default, ASK searches the local cache, running `ask repo sync` on first use if the index is missing. If there are no matches, it queries the sources that the cache does not cover (registries, topics, and repositories not synced within a day), up to five in parallel. Caches older than three days refresh in the background. With `--local` or `--offline`, even an empty or stale cache stays offline. Run `ask repo sync` when online to refresh it. Neither option can be combined with `--remote`.
 
+In a terminal, results are numbered. Type one or more numbers (`1` or `1 3`) to install those skills through the usual trust gate, or press Enter to skip. Piped output and `--json` have no numbers and no prompt.
+
 Spaces, hyphens and underscores are equivalent, so `react best practices` finds `react-best-practices`. Exact names rank first, followed by prefixes, names containing the phrase, names containing every word, names containing some words, and description matches. Within each group, higher GitHub star counts rank first. Use `--min-stars` to set a minimum. Terminals too narrow for the table show each result on separate lines. `--json` prints every match unless `--limit` is given.
 
 - `SOURCE` shows a GitHub install path when available, otherwise the source name. For skills with the same name, review the path and use it directly, for example `ask install github.com/anthropics/skills/skills/pdf`.
@@ -111,7 +113,7 @@ ask skill install                 # Restore everything recorded in ask.lock (or 
 | Local directory | `./my-skill`, `~/skills/my-skill` |
 | A whole configured repository (exact name or URL) | `anthropics`, or `--repo anthropics` |
 
-A bare name must match exactly one skill in the local index; an ambiguous name lists the candidates. Names found only on [SkillHub](https://www.skillhub.club) are resolved remotely and need confirmation (an interactive prompt, or `--yes`). A target without a `SKILL.md` is rejected (the error lists nested skills if there are any).
+A bare name must match exactly one skill in the local index; an ambiguous name lists the candidates. A name missing from the index is looked up in the configured registries, such as the default `featured` one. Names found only on [SkillHub](https://www.skillhub.club) are resolved remotely and need confirmation (an interactive prompt, or `--yes`). A target without a `SKILL.md` is rejected (the error lists nested skills if there are any).
 
 **Examples:**
 
@@ -189,6 +191,27 @@ Installing requires git 2.25 or newer (2.31+ for private repositories; below 2.3
 - `message` is the installer's human-readable explanation. `grade` and `score` are the trust grade and score (0–100) when the skill was scored; `blockers` lists the findings behind a `trust_blocked` refusal. `source` has `type` (`git` or `local`), `url`, and, when set, `path`, `ref` and `commit`.
 - A failure before any skill is attempted (for example an unknown `--agent`, offline mode, or nothing to restore) leaves `skills` empty and sets `"error": {"code": "…", "message": "…"}`.
 - Fields and codes are only added within `schema_version` `"1"`; ignore unknown fields.
+
+---
+
+### ask use
+
+Try a skill once without installing it. The project, `ask.yaml` and `ask.lock` stay unchanged.
+
+```bash
+ask use anthropics/pdf "Summarize report.pdf" --agent claude  # Start Claude Code with the skill and a task
+ask use anthropics/pdf | pbcopy                               # Copy a prompt for any other agent
+ask use ./my-skill --agent codex                              # Try a skill you are writing
+```
+
+The skill can be given in any form `ask install` accepts for a single skill. It passes the same source policy and trust gate as an install.
+
+**Flags:**
+- `--agent, -a`: Start this agent: `claude`, `codex`, `gemini` or `opencode`. Without it, ASK prints a prompt containing the skill on stdout; progress goes to stderr
+- `--yes, -y`: Do not ask before using a skill found through SkillHub
+- `--min-score`, `--allow-untrusted`: Same as for [`ask skill install`](#ask-skill-install)
+
+Fetched files are kept in `~/.ask/use` and deleted after a week without use. Local skills are used in place.
 
 ---
 

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,6 +67,21 @@ func testResolver(t *testing.T) *Resolver {
 		}
 	}))
 	t.Cleanup(hub.Close)
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/yeasy/awesome-agent-skills/main/registry/index.json" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"skills":[
+			{"name":"listed","url":"https://github.com/acme/tools/tree/main/skills/listed"},
+			{"name":"twice","url":"https://github.com/acme/tools/tree/main/skills/twice"},
+			{"name":"twice","url":"https://github.com/other/tools/tree/main/twice"},
+			{"name":"broken","url":"not a url"}]}`))
+	}))
+	t.Cleanup(registry.Close)
+	origBase := rawBaseURL
+	rawBaseURL = registry.URL
+	t.Cleanup(func() { rawBaseURL = origBase })
 
 	return &Resolver{
 		Config:      cfg,
@@ -228,4 +244,32 @@ func setHome(t *testing.T, dir string) {
 	t.Helper()
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
+}
+
+func TestResolveThroughRegistry(t *testing.T) {
+	setHome(t, t.TempDir())
+	r := testResolver(t)
+	src, err := r.Resolve(context.Background(), "listed")
+	if err != nil || src.URL != "https://github.com/acme/tools.git" || src.Path != "skills/listed" || src.Ref != "main" || src.Remote || src.Origin != `registry "featured"` {
+		t.Errorf("listed = %+v, %v", src, err)
+	}
+	if src, err = r.Resolve(context.Background(), "listed@v2"); err != nil || src.Ref != "v2" {
+		t.Errorf("listed@v2 = %+v, %v", src, err)
+	}
+	if _, err = r.Resolve(context.Background(), "twice"); err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "other/tools/twice") {
+		t.Errorf("twice: %v", err)
+	}
+	// Unusable entries and unreachable registries fall through to SkillHub.
+	if _, err = r.Resolve(context.Background(), "broken"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("broken: %v", err)
+	}
+	r.Config.Repos = append(r.Config.Repos, config.Repo{Name: "gone", Type: "registry", URL: "acme/gone/index.json"})
+	if src, err = r.Resolve(context.Background(), "remote-only"); err != nil || !src.Remote {
+		t.Errorf("remote-only = %+v, %v", src, err)
+	}
+	// Without AllowRemote (such as ask check --remote), nothing is looked up.
+	r.AllowRemote = false
+	if _, err = r.Resolve(context.Background(), "listed"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no remote lookups: %v", err)
+	}
 }

@@ -195,7 +195,8 @@ type Resolver struct {
 	Config *config.Config
 	// Cache is the local repository index; nil disables index lookups.
 	Cache *cache.ReposCache
-	// AllowRemote permits resolving unknown bare names through SkillHub.
+	// AllowRemote permits resolving bare names missing from the index through
+	// the configured registries, then SkillHub.
 	AllowRemote bool
 	// Refresh updates stale cached repositories before using them.
 	Refresh bool
@@ -232,7 +233,8 @@ var bareNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 //     "anthropics" repo), located through the local index or the GitHub tree
 //   - owner/repo[/path][@ref]
 //   - <skill>[@ref]  bare name: exactly one match in the local index, or, if
-//     AllowRemote, a SkillHub entry (flagged Remote: it needs confirmation)
+//     AllowRemote, in the configured registries, or else a SkillHub entry
+//     (flagged Remote: it needs confirmation)
 func (r *Resolver) Resolve(ctx context.Context, input string) (Source, error) {
 	in := strings.TrimSpace(input)
 	if in == "" {
@@ -526,7 +528,8 @@ func (r *Resolver) configRepoForCacheDir(dir string) (*config.Repo, bool) {
 	return nil, false
 }
 
-// resolveBareName resolves "<skill>" via the local index, then SkillHub.
+// resolveBareName resolves "<skill>" via the local index, the configured
+// registries, then SkillHub.
 func (r *Resolver) resolveBareName(ctx context.Context, name, ref string) (Source, error) {
 	if r.Cache != nil {
 		matches, _ := r.Cache.SearchSkills(name)
@@ -563,7 +566,55 @@ func (r *Resolver) resolveBareName(ctx context.Context, name, ref string) (Sourc
 	if !r.AllowRemote || config.IsOffline() {
 		return Source{}, kindErrorf(ErrNotFound, "skill %q not found in the local index%s: run `ask repo sync` to refresh it, `ask search %s` to find it, or install by explicit source (owner/repo/path)", name, r.didYouMean(name), name)
 	}
+	if src, ok, err := r.resolveInRegistries(name, ref); ok || err != nil {
+		return src, err
+	}
 	return r.resolveSkillHub(ctx, name, ref)
+}
+
+// resolveInRegistries looks name up in the configured registries, such as the
+// default "featured" one. An unreachable registry is skipped.
+func (r *Resolver) resolveInRegistries(name, ref string) (Source, bool, error) {
+	if r.Config == nil {
+		return Source{}, false, nil
+	}
+	var found Source
+	var labels []string
+	seen := map[string]bool{}
+	for _, repo := range r.Config.Repos {
+		if repo.Type != "registry" {
+			continue
+		}
+		skills, err := FetchSkillsFromRegistry(repo.URL, "")
+		if err != nil {
+			ui.Debug(fmt.Sprintf("registry %s: %v", repo.Name, err))
+			continue
+		}
+		for _, s := range skills {
+			if s.Name != name {
+				continue
+			}
+			spec, err := github.ParseSpec(s.HTMLURL)
+			if err != nil {
+				continue
+			}
+			if ref != "" {
+				spec.Ref = ref
+			}
+			src := fromSpec(spec)
+			if seen[src.Display()] {
+				continue
+			}
+			seen[src.Display()] = true
+			src.Origin = fmt.Sprintf("registry %q", repo.Name)
+			found = src
+			labels = append(labels, src.Display())
+		}
+	}
+	if len(labels) > 1 {
+		return Source{}, false, fmt.Errorf("skill name %q is ambiguous; registries list several: %s; install one of these instead", name, strings.Join(labels, ", "))
+	}
+	return found, len(labels) == 1, nil
 }
 
 // didYouMean suggests similarly named skills of the local index as an error

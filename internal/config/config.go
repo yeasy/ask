@@ -352,8 +352,6 @@ func DefaultConfig() Config {
 // maxConfigFileSize limits the config file size to prevent OOM on malformed files
 const maxConfigFileSize = 1024 * 1024 // 1MB
 
-// loadConfigFromPath loads and merges a config from the given file path.
-// Uses Lstat pre-check for symlinks, then open-then-fstat for size validation.
 // readConfigFile reads a configuration file, which may come from an untrusted
 // project: links, special files and oversized files are refused.
 func readConfigFile(path string) ([]byte, error) {
@@ -385,6 +383,7 @@ func readConfigFile(path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxConfigFileSize))
 }
 
+// loadConfigFromPath loads and merges a config from the given file path.
 func loadConfigFromPath(path string) (*Config, error) {
 	data, err := readConfigFile(path)
 	if err != nil {

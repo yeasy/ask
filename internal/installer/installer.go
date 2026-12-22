@@ -347,30 +347,39 @@ func (p *plan) enterprise() *config.EnterpriseConfig {
 	return p.opts.Config.Enterprise
 }
 
-// preflight applies policy and compares the request with ask.lock. It
-// returns a non-nil result when nothing needs to be fetched, or the commit
-// to pin the fetch to.
-func (p *plan) preflight(req *Request) (*Result, string, error) {
+// authorize applies the source policy and, for sources found through a remote
+// registry, asks for confirmation. verb is what is about to happen.
+func (p *plan) authorize(req *Request, verb string) error {
 	src := req.Source
 	label := src.Display()
 
 	if ent := p.enterprise(); ent != nil && len(ent.AllowedSources) > 0 {
 		if src.IsLocal() {
-			return nil, "", codedf(CodePolicyBlocked, "enterprise policy: installing from local directories is not allowed (allowed sources: %s)", strings.Join(ent.AllowedSources, ", "))
+			return codedf(CodePolicyBlocked, "enterprise policy: installing from local directories is not allowed (allowed sources: %s)", strings.Join(ent.AllowedSources, ", "))
 		}
 		if !config.IsSourceAllowed(src.PolicyPath(), ent.AllowedSources) {
-			return nil, "", codedf(CodePolicyBlocked, "enterprise policy: source %s is not allowed (allowed sources: %s)", src.PolicyPath(), strings.Join(ent.AllowedSources, ", "))
+			return codedf(CodePolicyBlocked, "enterprise policy: source %s is not allowed (allowed sources: %s)", src.PolicyPath(), strings.Join(ent.AllowedSources, ", "))
 		}
 	}
 
 	if src.Remote && !p.opts.Yes {
-		prompt := fmt.Sprintf("%q was resolved via %s to %s. Install it?", req.Input, src.Origin, label)
+		prompt := fmt.Sprintf("%q was resolved via %s to %s. %s it?", req.Input, src.Origin, label, verb)
 		if p.opts.Confirm == nil {
-			return nil, "", codedf(CodeConfirmationRequired, "%q was resolved via a remote registry (%s) to %s; re-run with --yes to confirm, or install it by explicit source: ask install %s", req.Input, src.Origin, label, label)
+			return codedf(CodeConfirmationRequired, "%q was resolved via a remote registry (%s) to %s; re-run with --yes to confirm, or install it by explicit source: ask install %s", req.Input, src.Origin, label, label)
 		}
 		if !p.opts.Confirm(prompt) {
-			return nil, "", codedf(CodeCanceled, "installation of %s canceled", label)
+			return codedf(CodeCanceled, "installation of %s canceled", label)
 		}
+	}
+	return nil
+}
+
+// preflight applies policy and compares the request with ask.lock. It
+// returns a non-nil result when nothing needs to be fetched, or the commit
+// to pin the fetch to.
+func (p *plan) preflight(req *Request) (*Result, string, error) {
+	if err := p.authorize(req, "Install"); err != nil {
+		return nil, "", err
 	}
 
 	name := p.nameFor(*req)
@@ -632,20 +641,15 @@ func uniqueNonEmpty(paths []string) []string {
 	return out
 }
 
-// installOne verifies, stages, commits and records one skill from a checkout.
-func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*Result, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	src := req.Source
-
-	// verify: path containment and SKILL.md
-	srcDir := co.root
+// locate returns the directory of src's skill in the checkout, after checking
+// path containment and that it has a SKILL.md.
+func (c *checkoutDir) locate(ctx context.Context, src repository.Source) (string, error) {
+	dir := c.root
 	if src.Path != "" {
-		d, err := git.ContainedPath(co.root, src.Path)
+		d, err := git.ContainedPath(c.root, src.Path)
 		if err != nil {
-			if link := co.symlinkAncestor(ctx, src.Path); link != "" {
-				return nil, codedf(CodeUnsafeSymlink, "%s: %q is a symbolic link in the repository; ASK does not follow symlinks (they could point outside the repository), so it cannot be installed", src.Display(), link)
+			if link := c.symlinkAncestor(ctx, src.Path); link != "" {
+				return "", codedf(CodeUnsafeSymlink, "%s: %q is a symbolic link in the repository; ASK does not follow symlinks (they could point outside the repository), so it cannot be installed", src.Display(), link)
 			}
 			code := CodeUnsafeSymlink // resolves outside the repository
 			switch {
@@ -654,15 +658,29 @@ func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*R
 			case git.ValidateSubdir(src.Path) != nil:
 				code = CodeInvalidInput
 			}
-			return nil, codedf(code, "%s: %w", src.Display(), err)
+			return "", codedf(code, "%s: %w", src.Display(), err)
 		}
-		srcDir = d
+		dir = d
 	}
-	if fi, err := os.Stat(srcDir); err != nil || !fi.IsDir() {
-		return nil, codedf(CodeNotFound, "%s: path %q not found in the repository", src.Display(), src.Path)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return "", codedf(CodeNotFound, "%s: path %q not found in the repository", src.Display(), src.Path)
 	}
-	if !skill.FindSkillMD(srcDir) {
-		return nil, notASkillError(src, srcDir)
+	if !skill.FindSkillMD(dir) {
+		return "", notASkillError(src, dir)
+	}
+	return dir, nil
+}
+
+// installOne verifies, stages, commits and records one skill from a checkout.
+func (p *plan) installOne(ctx context.Context, req Request, co *checkoutDir) (*Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	src := req.Source
+
+	srcDir, err := co.locate(ctx, src)
+	if err != nil {
+		return nil, err
 	}
 
 	name, desc := p.nameFor(req), ""

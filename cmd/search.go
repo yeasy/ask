@@ -1,18 +1,23 @@
 package cmd
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/mattn/go-runewidth"
 	"github.com/spf13/cobra"
@@ -39,6 +44,7 @@ var searchCmd = &cobra.Command{
 
 By default, uses local cache if available (fastest), otherwise fetches from remote.
 Every word must appear in the name or description, in any order.
+In a terminal, results are numbered and you can install them by number.
 Use --local to force local-only search.
 Use --remote to force remote API search.`,
 	Example: `  # Search (local-first, then remote)
@@ -122,7 +128,87 @@ func runSearch(cmd *cobra.Command, args []string) {
 		}
 		return
 	}
-	displaySearchResults(rows, keyword == "", limit, global)
+	ask := stdinIsTerminal() && ui.StdoutWidth() > 0
+	shown := displaySearchResults(rows, keyword == "", limit, global, ask)
+	if ask {
+		if picked := promptSelection(os.Stdin, os.Stdout, shown); len(picked) > 0 {
+			os.Exit(installPicked(picked, global))
+		}
+	}
+}
+
+// promptSelection asks which of the numbered rows to install. An empty line
+// selects none.
+func promptSelection(in io.Reader, out io.Writer, rows []searchRow) []searchRow {
+	reader := bufio.NewReader(in)
+	for {
+		_, _ = fmt.Fprint(out, "Install by number (such as 1 or 1 3), or press Enter to skip: ")
+		line, err := reader.ReadString('\n')
+		picked, parseErr := parseSelection(line, len(rows))
+		if parseErr == nil {
+			selected := make([]searchRow, len(picked))
+			for i, n := range picked {
+				selected[i] = rows[n-1]
+			}
+			return selected
+		}
+		_, _ = fmt.Fprintln(out, ui.Sanitize(parseErr.Error()))
+		if err != nil {
+			return nil // end of input
+		}
+	}
+}
+
+// parseSelection reads numbers from 1 to count separated by spaces or commas.
+func parseSelection(line string, count int) ([]int, error) {
+	var picked []int
+	for _, field := range strings.FieldsFunc(line, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		n, err := strconv.Atoi(field)
+		if err != nil || n < 1 || n > count {
+			return nil, fmt.Errorf("%q is not a number from 1 to %d", field, count)
+		}
+		if !slices.Contains(picked, n) {
+			picked = append(picked, n)
+		}
+	}
+	return picked, nil
+}
+
+// installPicked installs the selected results and returns the exit code.
+func installPicked(rows []searchRow, global bool) int {
+	args := []string{"install"}
+	if global {
+		args = append(args, "--global")
+	}
+	code := 0
+	var refs []string
+	for _, row := range rows {
+		if row.InstallRef == "" {
+			fmt.Fprintf(os.Stderr, "✗ %s: this source cannot be installed from search results; see `ask install --help`\n", ui.Sanitize(row.Name))
+			code = 1
+			continue
+		}
+		refs = append(refs, row.InstallRef)
+	}
+	if len(refs) == 0 {
+		return code
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return 1
+	}
+	// #nosec G204 -- re-invokes this binary; install refs match safeSearchRef.
+	c := exec.Command(exe, append(args, refs...)...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	var exit *exec.ExitError
+	if err := c.Run(); errors.As(err, &exit) {
+		return max(exit.ExitCode(), 1)
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return 1
+	}
+	return code
 }
 
 // searchCache searches the local cache, creating it on first use. It also
@@ -386,7 +472,9 @@ func searchRows(repos []github.Repository, cfg *config.Config, keyword string, m
 	return rows
 }
 
-func displaySearchResults(rows []searchRow, overview bool, limit int, global bool) {
+// displaySearchResults prints the first limit rows and returns them. With
+// numbered, each row starts with its number, for promptSelection.
+func displaySearchResults(rows []searchRow, overview bool, limit int, global, numbered bool) []searchRow {
 	total := len(rows)
 	if limit > 0 {
 		rows = rows[:min(limit, total)]
@@ -394,9 +482,9 @@ func displaySearchResults(rows []searchRow, overview bool, limit int, global boo
 	if overview {
 		fmt.Println("Popular Skills:")
 	}
-	table := searchTable(rows)
+	table := searchTable(rows, numbered)
 	if width := ui.StdoutWidth(); width > 0 && tableWidth(table) > width {
-		fmt.Print(searchCards(rows, width))
+		fmt.Print(searchCards(rows, width, numbered))
 	} else {
 		fmt.Print(table)
 	}
@@ -411,20 +499,27 @@ func displaySearchResults(rows []searchRow, overview bool, limit int, global boo
 	default:
 		fmt.Printf("\nFound %d %s.\n", total, plural(total, "skill", "skills"))
 	}
-	if ref := rows[0].InstallRef; ref != "" && !rows[0].Installed {
+	if ref := rows[0].InstallRef; !numbered && ref != "" && !rows[0].Installed {
 		scope := ""
 		if global {
 			scope = " --global"
 		}
 		fmt.Printf("Install the first result: ask install%s %s\n", scope, ref)
 	}
+	return rows
 }
 
-func searchTable(rows []searchRow) string {
+func searchTable(rows []searchRow, numbered bool) string {
 	var out strings.Builder
 	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
+	if numbered {
+		_, _ = fmt.Fprint(w, "#\t")
+	}
 	_, _ = fmt.Fprintln(w, "NAME\tSOURCE\tINSTALLED\tSTARS\tDESCRIPTION")
-	for _, row := range rows {
+	for i, row := range rows {
+		if numbered {
+			_, _ = fmt.Fprintf(w, "%d\t", i+1)
+		}
 		installed := ""
 		if row.Installed {
 			installed = "✓"
@@ -450,11 +545,14 @@ func tableWidth(table string) int {
 // searchCards lists results on separate lines for terminals too narrow for
 // the table, which would wrap in the middle of its columns. The source is
 // never shortened: it is what users review and copy.
-func searchCards(rows []searchRow, width int) string {
+func searchCards(rows []searchRow, width int, numbered bool) string {
 	var out strings.Builder
 	for i, row := range rows {
 		if i > 0 {
 			out.WriteByte('\n')
+		}
+		if numbered {
+			fmt.Fprintf(&out, "%d. ", i+1)
 		}
 		out.WriteString(ui.Sanitize(row.Name))
 		if row.Stars > 0 {

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 	"github.com/yeasy/ask/internal/config"

@@ -37,6 +37,10 @@ ask install ./my-skill                              # local directory
 ask install anthropics/skills/skills/pdf@v2.0.0 --force   # replace a different version
 ask install <name> --yes                            # confirm a name resolved via SkillHub
 
+# Try a skill once without installing it (same trust gate; prompt on stdout, progress on stderr)
+ask use anthropics/pdf
+ask use anthropics/pdf "Summarize report.pdf" --agent claude   # claude, codex, gemini or opencode
+
 # Restore exactly what ask.lock records
 ask install
 ask lock-install
@@ -68,7 +72,7 @@ ask outdated                     # same as: ask skill outdated
 ask skill outdated --json
 ```
 
-Local search and completions use only configured repository directories. Search ranks exact names, prefixes, names with the phrase, names with every word, names with some words, then description matches. More stars rank higher within each group. Check SOURCE to distinguish duplicate names. Search JSON includes the source name and, when available, an install_ref to pass as one argument to ask install. Verify the path before installing. Bare names require a unique local index match or confirmation for SkillHub. Neither --local nor --offline syncs the cache or allows --remote.
+Local search and completions use only configured repository directories. Search ranks exact names, prefixes, names with the phrase, names with every word, names with some words, then description matches. More stars rank higher within each group. Check SOURCE to distinguish duplicate names. Search JSON includes the source name and, when available, an install_ref to pass as one argument to ask install. Verify the path before installing. Bare names require a unique match in the local index or a configured registry, or confirmation for SkillHub. Neither --local nor --offline syncs the cache or allows --remote.
 
 Search and list JSON return [] for no results. Listing never initializes a project. With a missing or empty manifest, ask list looks for SKILL.md in visible first-level skill directories under .agents/skills or ~/.ask/skills (--global).
 

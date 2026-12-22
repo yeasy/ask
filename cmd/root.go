@@ -33,6 +33,8 @@ Skill Commands (ask skill <command>):
   publish     Validate and prepare skill for publishing
   prompt      Generate XML skill listing for agent prompts
 
+  use         Try a skill once without installing it (ask use)
+
 Repository Commands (ask repo <command>):
   list        List configured repositories or skills in a repo
   add         Add a custom skill repository

@@ -64,7 +64,7 @@ repos:
 
 ### SkillHub（`skillhub`）
 
-`skillhub` 类型的来源会搜索 [SkillHub](https://www.skillhub.club)。此外，无论是否配置了该来源，安装时如果单独的技能名不在本地索引中，都可能通过 SkillHub 的 API 解析；这类安装需要确认（交互式提示或 `--yes`），因为名称是远程匹配的，而不是由您明确指定的。
+`skillhub` 类型的来源会搜索 [SkillHub](https://www.skillhub.club)。此外，无论是否配置了该来源，安装时如果本地索引和已配置的注册表中都没有该技能名，都可能通过 SkillHub 的 API 解析；这类安装需要确认（交互式提示或 `--yes`），因为名称是远程匹配的，而不是由您明确指定的。
 
 ---
 
@@ -111,7 +111,7 @@ ask repo add platform/skills --base-url https://ghe.example.com/api/v3
 2. **URL** —— `https://github.com/owner/repo[.git]`、`…/tree/<ref>/<path>`、`…/blob/<ref>/<path>/SKILL.md`、`git@github.com:owner/repo.git`、`github.com/owner/repo/path`，或其他 HTTPS Git 主机。
 3. **已配置的仓库** —— `<repo-name>/<skill>[@ref]`，例如 `anthropics/pdf`。仓库名称精确匹配（由于名称可能包含 `/`，优先匹配最长的名称）；技能通过本地索引或仓库目录树定位。
 4. **GitHub 路径** —— `owner/repo[/path][@ref]`。
-5. **单独的技能名** —— `<skill>[@ref]`：必须在本地索引（`ask repo sync`）中恰好匹配一个技能。名称有歧义时会列出候选项。只能在 SkillHub 上找到的名称需要确认。
+5. **单独的技能名** —— `<skill>[@ref]`：必须在本地索引（`ask repo sync`）中恰好匹配一个技能。名称有歧义时会列出候选项。索引中没有的名称依次到已配置的注册表和 SkillHub 查找。只能在 SkillHub 上找到的名称需要确认。
 
 只有当参数与某个已配置仓库的名称或 URL 完全一致时（例如 `ask install anthropics`），才会安装整个仓库，绝不会按前缀匹配。您请求的内容记录在 `ask.yaml` 中；解析出的提交和内容哈希记录在 `ask.lock` 中（见[配置](configuration_zh.md#asklock)）。
 

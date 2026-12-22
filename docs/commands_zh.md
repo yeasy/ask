@@ -80,6 +80,8 @@ ask search automation --limit 0  # 显示全部结果，默认只显示前 20 �
 
 默认先查本地缓存，首次使用且没有索引时会运行 `ask repo sync`。没有匹配时，再联网查询缓存未覆盖的来源（注册表、Topic 以及一天内未同步的仓库），最多并行查询 5 个。缓存超过三天时，ASK 会在后台刷新。`--local` 或 `--offline` 只读缓存，即使缓存为空或已过期也不会联网。需要刷新时，在联网后运行 `ask repo sync`。`--remote` 不能与这两个选项同时使用。
 
+在终端中，搜索结果带有编号。输入一个或多个编号（`1` 或 `1 3`）即可安装对应技能，信任门禁照常生效；直接按回车则跳过。通过管道输出或使用 `--json` 时，不显示编号，也不提问。
+
 空格、连字符和下划线等价，因此 `react best practices` 能找到 `react-best-practices`。结果依次为：名称完全匹配、前缀匹配、名称包含整个短语、名称包含每个词、名称包含部分词、仅描述匹配。同一组内优先显示 GitHub 星标较多的技能。`--min-stars` 可指定最低星标数。终端宽度放不下表格时，每项结果分行显示。未指定 `--limit` 时，`--json` 输出全部匹配项。
 
 - `SOURCE` 优先显示可用于安装的 GitHub 路径，否则显示来源名称。遇到同名技能时，核对路径后再安装，例如 `ask install github.com/anthropics/skills/skills/pdf`。
@@ -111,7 +113,7 @@ ask skill install                 # 按 ask.lock（或 ask.yaml）恢复全部�
 | 本地目录 | `./my-skill`、`~/skills/my-skill` |
 | 整个已配置仓库（名称或 URL 完全一致） | `anthropics`，或 `--repo anthropics` |
 
-单独的技能名必须在本地索引中恰好匹配一个技能；名称有歧义时会列出所有候选。只能在 [SkillHub](https://www.skillhub.club) 上找到的名称会通过远程解析，需要确认（交互式提示或 `--yes`）。不含 `SKILL.md` 的目标会被拒绝（如果其中有嵌套技能，错误信息会列出它们）。
+单独的技能名必须在本地索引中恰好匹配一个技能；名称有歧义时会列出所有候选。索引中没有的名称会到已配置的注册表（如默认的 `featured`）中查找。只能在 [SkillHub](https://www.skillhub.club) 上找到的名称会通过远程解析，需要确认（交互式提示或 `--yes`）。不含 `SKILL.md` 的目标会被拒绝（如果其中有嵌套技能，错误信息会列出它们）。
 
 **示例：**
 
@@ -189,6 +191,27 @@ ask skill install anthropics/skills/skills/pdf@v2.0.0 --force      # 替换为�
 - `message` 为安装器给出的可读说明。技能经过评分时，`grade` 和 `score` 为信任等级与分数（0–100）；`blockers` 列出导致 `trust_blocked` 的发现。`source` 包含 `type`（`git` 或 `local`）、`url`，以及（如有）`path`、`ref` 和 `commit`。
 - 在尝试任何技能之前就失败时（例如未知的 `--agent`、离线模式或没有可恢复的内容），`skills` 为空，并设置 `"error": {"code": "…", "message": "…"}`。
 - 在 `schema_version` `"1"` 内只会新增字段和 code；请忽略未知字段。
+
+---
+
+### ask use
+
+免安装试用技能。项目文件、`ask.yaml` 和 `ask.lock` 都不会改动。
+
+```bash
+ask use anthropics/pdf "总结 report.pdf" --agent claude  # 启动 Claude Code，并带上技能和任务
+ask use anthropics/pdf | pbcopy                          # 复制提示词，粘贴到其他智能体
+ask use ./my-skill --agent codex                         # 试用正在编写的技能
+```
+
+技能的写法与 `ask install` 安装单个技能时相同，来源策略和信任门禁也相同。
+
+**参数：**
+- `--agent, -a`：要启动的智能体，可选 `claude`、`codex`、`gemini`、`opencode`。不指定时，ASK 把包含技能内容的提示词写到标准输出，进度信息写到标准错误
+- `--yes, -y`：使用经 SkillHub 找到的技能前不再询问
+- `--min-score`、`--allow-untrusted`：与 [`ask skill install`](#ask-skill-install) 相同
+
+下载的文件保存在 `~/.ask/use`，一周未使用即删除。本地技能直接从原目录读取。
 
 ---
 

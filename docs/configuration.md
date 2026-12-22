@@ -261,6 +261,7 @@ To add custom sources, see [Skill Sources](skill-sources.md).
 | :--- | :--- |
 | `~/.ask/config.yaml`, `~/.ask/ask.lock`, `~/.ask/skills/` | Global scope |
 | `~/.ask/repos/` | Search index: the `SKILL.md` files of each source (`ask repo sync`); per-repository locks in `~/.ask/repos/.locks/` |
+| `~/.ask/use/` | Skills fetched by `ask use`, deleted after a week without use |
 | `~/.ask/cache/` | GitHub API and search cache |
 | `~/.ask/locks/` | Inter-process locks for `ask.yaml` / `ask.lock` updates and the background sync |
 | `~/.ask/askcheck.yaml` | Personal trusted scanner configuration |

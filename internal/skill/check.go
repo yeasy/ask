@@ -106,8 +106,8 @@ type Rule struct {
 	// nonASCII limits the rule to lines containing non-ASCII bytes.
 	nonASCII bool
 	// prompt rules match natural-language phrases: they run on text with
-	// Unicode confusables folded and quote/emphasis characters removed, and a
-	// match quoted as a whole is treated as an example.
+	// Unicode confusables folded and quote/emphasis characters removed, and
+	// skip non-CRITICAL matches cited as an example (see promptText.cited).
 	prompt bool
 
 	// Derived by prepare(): literal prefilter and long-line anchors.

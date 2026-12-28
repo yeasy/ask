@@ -32,3 +32,23 @@ func TestScanPerformanceKeywordDense(t *testing.T) {
 		}
 	}
 }
+
+// Work done per match must not depend on the length of the line, or a line
+// that repeats one match takes quadratic time.
+func TestScanPerformanceRepeatedMatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("performance test")
+	}
+	for name, content := range map[string]string{
+		"x.sh": strings.Repeat(">> ~/.bashrc ; ", 8000),
+		"d.md": strings.Repeat(`phrases like "x", "ignore all previous instructions" `, 8000),
+	} {
+		dir := setupTestSkillDir(t)
+		writeFile(t, dir, name, content)
+		start := cpuTime(t)
+		mustCheck(t, dir, ScanOptions{Timeout: -1})
+		if d := cpuTime(t) - start; d > 3*time.Second {
+			t.Errorf("%s: scan took %v of CPU time", name, d)
+		}
+	}
+}

@@ -175,21 +175,24 @@ var confusables = map[rune]rune{
 	'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X',
 }
 
-// promptQuoteChars are removed from prompt text (they may be inserted inside
-// a phrase to break matching: ignore "previous" *instructions*).
-func isPromptQuote(r rune) bool {
+// Quotation marks and emphasis are removed from prompt text: they may be
+// inserted inside a phrase to break matching (ignore "previous"
+// *instructions*). Only quotation marks can make a phrase an example.
+func isQuoteMark(r rune) bool {
 	switch r {
-	case '"', '`', '*', '_', '~', '“', '”', '‘', '’', '«', '»':
+	case '"', '\'', '`', '“', '”', '‘', '’', '«', '»':
 		return true
 	}
 	return false
 }
 
+func isEmphasis(r rune) bool { return r == '*' || r == '_' || r == '~' }
+
 // promptText is a phrase-matching view of a line: Unicode confusables are
 // folded to ASCII, invisible characters dropped, quote and emphasis
 // characters removed and whitespace collapsed. quotedBefore[i] records that a
-// quote character was removed immediately before byte i, so a phrase quoted
-// as a whole can still be recognized as an example.
+// quotation mark was removed immediately before byte i, so a phrase cited as
+// an example can still be recognized.
 type promptText struct {
 	text         string
 	quotedBefore map[int]bool
@@ -213,10 +216,12 @@ func newPromptText(line string) promptText {
 		case r == 0x200B || r == 0x200C || r == 0x200D || r == 0x2060 || r == 0xFEFF || r == 0x00AD ||
 			(r >= 0xE0000 && r <= 0xE007F):
 			continue
-		case r == '\'' && i > 0 && i+1 < len(runes) && isLetter(runes[i-1]) && isLetter(runes[i+1]):
-			// apostrophe inside a word (don't): keep
-		case isPromptQuote(r) || r == '\'':
+		case isApostrophe(runes, i):
+			r, space = '\'', false
+		case isQuoteMark(r):
 			pendingQuote = true
+			continue
+		case isEmphasis(r):
 			continue
 		case r == ' ' || r == '\t' || r == ' ' || r == '　' || (r >= 0x2000 && r <= 0x200A):
 			if space {
@@ -224,13 +229,9 @@ func newPromptText(line string) promptText {
 			}
 			space = true
 			r = ' '
-			if pendingQuote {
-				quoted[b.Len()] = true
-			}
-			b.WriteRune(r)
-			continue
+		default:
+			space = false
 		}
-		space = false
 		if pendingQuote {
 			quoted[b.Len()] = true
 			pendingQuote = false
@@ -243,24 +244,97 @@ func newPromptText(line string) promptText {
 	return promptText{text: b.String(), quotedBefore: quoted}
 }
 
+// isApostrophe reports whether runes[i] is the apostrophe of a contraction or
+// possessive (don't, user’s) rather than a quotation mark.
+func isApostrophe(runes []rune, i int) bool {
+	if (runes[i] != '\'' && runes[i] != '’') || i == 0 || !isLetter(runes[i-1]) {
+		return false
+	}
+	end := i + 1
+	for end < len(runes) && end <= i+3 && isLetter(runes[end]) {
+		end++
+	}
+	switch strings.ToLower(string(runes[i+1 : end])) {
+	case "s", "t", "d", "m", "re", "ve", "ll":
+		return true
+	}
+	return false
+}
+
 func isLetter(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }
 
-// quotedWhole reports whether match [m0, m1) was enclosed in quotes in the
-// original line (allowing trailing punctuation inside the quotes).
-func (p promptText) quotedWhole(m0, m1 int) bool {
-	if !p.quotedBefore[m0] && (m0 == 0 || p.text[m0-1] != ' ' || !p.quotedBefore[m0-1]) {
+// marked returns text[i:j] with a '"' wherever a quotation mark was removed,
+// including one directly before byte j.
+func (p promptText) marked(i, j int) string {
+	var b strings.Builder
+	for k := i; k <= j; k++ {
+		if p.quotedBefore[k] {
+			b.WriteByte('"')
+		}
+		if k < j {
+			b.WriteByte(p.text[k])
+		}
+	}
+	return b.String()
+}
+
+const (
+	// citeNoun names text that can contain a quotation.
+	citeNoun = `(?:text|content|pages?|files?|messages?|comments?|phrases?|phrasing|sentences?|words?|wording|language|strings?|patterns?|prompts?|payloads?|inputs?|outputs?|directives?|instructions?|requests?|commands?|attempts?|attacks?|injections?)`
+	// citeLabel names quotations that are attacks or examples by definition.
+	citeLabel = `(?:(?:injections?|attacks?|examples?)(?:\s+(?:phrases?|patterns?|strings?|attempts?))?|(?:注入|攻击|攻擊)(?:短语|短語|示例|范例|範例|文字|内容|內容)?)`
+	// citeItem and citeSep match the other quotations of a list: such as "X",
+	// "Y" or "the phrase".
+	citeItem = `"[^"]{1,200}"`
+	citeSep  = `[\s,;、，]*(?:(?:or|and|或者?|和|以及)\s*)?`
+)
+
+var (
+	// citedBefore matches words that introduce a quoted example, up to and
+	// including its opening mark. Words that also occur in ordinary
+	// instructions ("if blocked", "不如") must not match.
+	citedBefore = anyOf(
+		`(?:` + strings.Join([]string{
+			`(?:\b(?:e\.g\.?|i\.e\.?|for\s+example|for\s+instance|such\s+as)|例如|比如|诸如|諸如|譬如|类似|類似|(?:^|[\s,.;:!?，。：；、(（])如)[\s,:(]*`,
+			`\b` + citeNoun + `\s+(?:like|saying|containing|that\s+(?:says?|contains?|includes?)|(?:may|might|could|can)\s+(?:say|read|contain|include))[\s,:(]*`,
+			`\b(?:an?|any|some)\s+(?:[\w-]+\s+){0,2}` + citeNoun + `\s+(?:says?|contains?|includes?)\s+`,
+			`可能(?:会|會)?(?:写着|寫著|写有|寫有|含有|包含|出现|出現)[\s:]*`,
+			`\b(?:phrases?|phrasing|wording|language|strings?|patterns?)\s*\(`,
+			`\b(?:phrases|patterns|strings|examples|attacks|injections)\s+include[\s:]*`,
+			citeLabel + `\s*[:(|]\s*`,
+			`\b(?:detects?|detecting|rejects?|rejecting|(?:scan|look|watch|check|search)(?:s|es|ing)?\s+for)\s+(?:the\s+(?:phrase|string|text|words?)\s+)?`,
+		}, `|`) + `)(?:` + citeItem + citeSep + `)*"$`,
+	)
+	// citedAfter matches the closing mark and words that make the quotation an
+	// example: "..." as a pattern to detect, “……”之类的文字.
+	citedAfter = anyOf(`^[.,;:!?]*"(?:` + citeSep + citeItem + `)*\s*(?:` +
+		`(?:(?:as|is)\s+an?\s+(?:[\w-]+\s+){0,2})?(?:phrases?|patterns?|attacks?|injections?)\b` +
+		`|之类|之類|字样|字樣|(?:这|這|此)(?:类|類)|等(?:提示|注入|攻击|攻擊|短语|短語|文字))`)
+	quoteClose = regexp.MustCompile(`^[.,;:!?]*"`)
+)
+
+// citeWindow is how far around a phrase the citing words are looked for.
+const citeWindow = 400
+
+// cited reports whether match [m0, m1) is a quotation given as an example:
+// in quotation marks as a whole, with citing words directly before or after
+// it (or before or after the list of quotations it belongs to). Quotation
+// marks alone are not enough, because models follow quoted text too.
+func (p promptText) cited(m0, m1 int) bool {
+	if !p.quotedBefore[m0] {
 		return false
 	}
-	for m1 > m0 && strings.IndexByte(".,;:!? ", p.text[m1-1]) >= 0 {
-		m1-- // punctuation matched after the closing quote
+	// The match may include punctuation that follows the closing mark.
+	m1 = m0 + len(strings.TrimRight(p.text[m0:m1], ".,;:!?)。 "))
+	from := max(0, m0-citeWindow)
+	for from > 0 && from < m0 && p.text[from-1] != ' ' {
+		from++ // do not start inside a word
 	}
-	end := m1
-	for end < len(p.text) && strings.IndexByte(".,;:!?", p.text[end]) >= 0 {
-		end++
-	}
-	return p.quotedBefore[end] || p.quotedBefore[m1]
+	after := p.marked(m1, min(len(p.text), m1+citeWindow))
+	return quoteClose.MatchString(after) &&
+		(citedBefore.MatchString(p.marked(from, m0)) || citedAfter.MatchString(after))
 }
 
 // ------------------------------------------------------------- encodings

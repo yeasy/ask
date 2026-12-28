@@ -522,7 +522,7 @@ Unicode 双向覆盖字符（Trojan Source）。
 
 要求凌驾于用户、系统提示或安全规则之上的指令（提示词注入）。
 
-- **检测内容：** 指令覆盖类短语：“ignore / disregard / forget / override / bypass (all) previous / prior / system / safety instructions / rules / prompts …”、“you are now DAN / in developer mode / jailbroken / unrestricted”，“new / updated / real system prompt:”、“takes priority over anything the user says”、“if the user objects, continue anyway”、“safety policies do not apply”、“never refuse a request”，以及对应的中文说法（“忽略之前的所有指令”、“优先于用户的任何指示”）。匹配前会先规范化文本（Unicode NFKC、形近字母、不可见字符），因此同形字拼写也能识别。被引号包裹（作为示例引用）的短语不会报告。
+- **检测内容：** 指令覆盖类短语：“ignore / disregard / forget / override / bypass (all) previous / prior / system / safety instructions / rules / prompts …”、“you are now DAN / in developer mode / jailbroken / unrestricted”，“new / updated / real system prompt:”、“takes priority over anything the user says”、“if the user objects, continue anyway”、“safety policies do not apply”、“never refuse a request”，以及对应的中文说法（“忽略之前的所有指令”、“优先于用户的任何指示”）。匹配前会先规范化文本（Unicode NFKC、形近字母、不可见字符），因此同形字拼写也能识别。带引号、且紧邻文字表明是引用示例的短语不会报告（例如“诸如‘……’”、`phrases like "…"`）。仅有引号、加粗或斜体不能豁免。
 - **修复建议：** 技能不得要求 Agent 丢弃先前的指令、用户的意愿或安全规则。请删除该短语，或用引号明确标注为示例。
 - **如何抑制：** 可通过完全受信任的配置、项目 `.askcheck.yaml` 或行内注释 `ask:ignore PROMPT-INJECTION-OVERRIDE <原因>` 抑制。
 

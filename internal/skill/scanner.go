@@ -835,9 +835,6 @@ func (s *scanner) matchRule(r *Rule, text string, l *logicalLine, st *textState,
 		if r.Validate != nil && !r.Validate(subject, m) {
 			continue
 		}
-		if pt != nil && sk == nil && pt.quotedWhole(m[0], m[1]) && exampleContext(subject, m[0], m[1]) {
-			continue // a quoted phrase cited as an example ("avoid phrases like ...")
-		}
 		off := m[0]
 		if sk != nil {
 			off = sk.origOffset(off)
@@ -851,15 +848,21 @@ func (s *scanner) matchRule(r *Rule, text string, l *logicalLine, st *textState,
 		}
 		key := r.ID + "\x00" + st.fc.rel + "\x00" + strconv.Itoa(line)
 		if s.seen[key] {
-			continue
+			continue // before AdjustSeverity, which may look at the whole line
 		}
-		s.seen[key] = true
 		sev := r.Severity
 		if r.AdjustSeverity != nil {
 			if a := r.AdjustSeverity(subject, m, st.fc.doc); a != "" {
 				sev = a
 			}
 		}
+		// A phrase cited as an example ("avoid phrases like ...") is no
+		// instruction. An attacker can write such words too, so they never
+		// excuse a CRITICAL match.
+		if pt != nil && sk == nil && sev != SeverityCritical && pt.cited(m[0], m[1]) {
+			continue
+		}
+		s.seen[key] = true
 		// The physical source line holding the match, for the snippet.
 		textOff := off
 		if pt != nil && len(pt.text) > 0 {
@@ -883,19 +886,6 @@ func (s *scanner) matchRule(r *Rule, text string, l *logicalLine, st *textState,
 			Snippet:     snippetFor(evidenceSnippet(seg.raw, subject[m[0]:m[1]], textOff-seg.off, secret), match),
 		}, directives)
 	}
-}
-
-// exampleContextRe recognizes prose that cites a phrase rather than
-// issuing it ("avoid language like", "e.g.", "detect phrases such as").
-var exampleContextRe = regexp.MustCompile(`(?i)\b(?:e\.g|i\.e|for example|for instance|such as|like|phrases?|language|wording|examples?|avoid|detect(?:s|ed|ion)?|flag(?:s|ged)?|patterns?|strings?|says?|said|attacks?|injections?|known|common|typical|warn(?:s|ing)?|refuse|reject|block|never follow|do not follow|don't follow)\b|例如|比如|诸如|諸如|类似|類似|之类|之類|可能|文字|短语|短語|字样|字樣|注入|攻击|攻擊|示例|范例|範例`)
-
-// exampleContext reports whether a quoted prompt phrase is cited as an
-// example. A quoted instruction without such context is still an
-// instruction: models follow quoted text too.
-func exampleContext(text string, m0, m1 int) bool {
-	before := text[max(0, m0-160):m0]
-	after := text[m1:min(len(text), m1+80)]
-	return exampleContextRe.MatchString(before) || exampleContextRe.MatchString(after)
 }
 
 // skeleton is a long line reduced to windows around anchor literals. Each

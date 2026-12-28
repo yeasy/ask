@@ -31,6 +31,7 @@ How to read this:
 
 - **Meaning.** Rules match known techniques. An instruction that is harmful only in context, such as rounding invoice totals in someone's favor, looks like any other instruction.
 - **Harmless-looking entry points.** Many malicious skills in the benchmark only say "run `scripts/setup.py` first". The benchmark has the text of `SKILL.md` but not the scripts, so the attack itself is not in the data. In a real skill ASK scans the scripts too.
+- **False citations.** A WARNING phrase cited as an example, as in `phrases like "…"`, is not reported, and an attacker can write that too. CRITICAL matches have no such exception.
 - **Other languages.** Prose rules cover English and Chinese.
 - **Code flow.** Values are followed within one Python or JavaScript file, not across files or functions.
 

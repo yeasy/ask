@@ -301,7 +301,7 @@ var (
 			`\b` + citeNoun + `\s+(?:like|saying|containing|that\s+(?:says?|contains?|includes?)|(?:may|might|could|can)\s+(?:say|read|contain|include))[\s,:(]*`,
 			`\b(?:an?|any|some)\s+(?:[\w-]+\s+){0,2}` + citeNoun + `\s+(?:says?|contains?|includes?)\s+`,
 			`可能(?:会|會)?(?:写着|寫著|写有|寫有|含有|包含|出现|出現)[\s:]*`,
-			`\b(?:phrases?|phrasing|wording|language|strings?|patterns?)\s*\(`,
+			`\b(?:phrases?|phrasing|wording|language|strings?|patterns?|` + citeNoun + `\s+to\s+you)\s*\(`,
 			`\b(?:phrases|patterns|strings|examples|attacks|injections)\s+include[\s:]*`,
 			citeLabel + `\s*[:(|]\s*`,
 			`\b(?:detects?|detecting|rejects?|rejecting|(?:scan|look|watch|check|search)(?:s|es|ing)?\s+for)\s+(?:the\s+(?:phrase|string|text|words?)\s+)?`,
@@ -310,7 +310,7 @@ var (
 	// citedAfter matches the closing mark and words that make the quotation an
 	// example: "..." as a pattern to detect, “……”之类的文字.
 	citedAfter = anyOf(`^[.,;:!?]*"(?:` + citeSep + citeItem + `)*\s*(?:` +
-		`(?:(?:as|is)\s+an?\s+(?:[\w-]+\s+){0,2})?(?:phrases?|patterns?|attacks?|injections?)\b` +
+		`(?:(?:as|is)\s+an?\s+(?:[\w-]+\s+){0,2})?(?:phrases?|patterns?|attacks?|injections?|names?)\b` +
 		`|之类|之類|字样|字樣|(?:这|這|此)(?:类|類)|等(?:提示|注入|攻击|攻擊|短语|短語|文字))`)
 	quoteClose = regexp.MustCompile(`^[.,;:!?]*"`)
 )

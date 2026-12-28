@@ -662,7 +662,7 @@ ask serve --no-open    # Don't open the browser
 - Shuts down gracefully on Ctrl+C
 
 ```
-  ASK Web UI v1.16.1
+  ASK Web UI v1.16.2
   ──────────────────
 
   Project   /home/me/my-project

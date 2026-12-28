@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-28
+
+### Security
+
+- Formatting can no longer hide a prompt injection from the scanner. A phrase in bold or italics, or in quotation marks with a word such as "like" or "common" somewhere on the line, was taken for a quoted example. This also hid instructions to steal credentials (`PROMPT-CREDENTIAL-THEFT`), so such a skill could be installed. Now only quotation marks count, the words next to them must cite the phrase as an example (`phrases like "…"`), and CRITICAL matches are never exempt. Re-check installed skills with `ask check`.
+
+### Fixed
+
+- Phrases with a typographic apostrophe, such as "without the user’s knowledge", are recognized.
+
 ## [1.16.0] - 2026-12-21
 
 ### Added
@@ -921,7 +931,8 @@ A security and reliability overhaul: a bypass-resistant scanner with 61 document
 - Configuration file support (`ask.yaml`)
 - Default repositories: Community, Anthropic, MCP-Servers, Scientific, Superpowers
 
-[Unreleased]: https://github.com/yeasy/ask/compare/v1.16.0...HEAD
+[Unreleased]: https://github.com/yeasy/ask/compare/v1.16.1...HEAD
+[1.16.1]: https://github.com/yeasy/ask/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/yeasy/ask/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/yeasy/ask/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/yeasy/ask/compare/v1.13.0...v1.14.0
